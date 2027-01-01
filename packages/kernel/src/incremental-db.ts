@@ -137,6 +137,14 @@ export class IncrementalDb implements Db {
     return this.#recomputeCount;
   }
 
+  discardDerivedInputs(...inputs: readonly InputSlot<unknown, unknown>[]): boolean {
+    if (this.#frames.length !== 0) return false;
+    this.#memo.clear();
+    for (const input of inputs) this.#inputs.delete(input);
+    this.#revision++;
+    return true;
+  }
+
   /** Read a leaf input, recording the current query's dependency on it along
    * with the observed value (Req 2.1). Reading an unset input throws. */
   getInput<K, V>(input: InputSlot<K, V>, key: K): V {
@@ -418,15 +426,15 @@ function deepEqual(a: unknown, b: unknown): boolean {
     }
     return true;
   }
-  const objA = a as Record<string, unknown>;
-  const objB = b as Record<string, unknown>;
-  const keysA = Object.keys(objA);
-  const keysB = Object.keys(objB);
+  const objA = a as Record<PropertyKey, unknown>;
+  const objB = b as Record<PropertyKey, unknown>;
+  const keysA = ownEnumerableKeys(objA);
+  const keysB = ownEnumerableKeys(objB);
   if (keysA.length !== keysB.length) {
     return false;
   }
   for (const k of keysA) {
-    if (!Object.prototype.hasOwnProperty.call(objB, k)) {
+    if (!Object.prototype.propertyIsEnumerable.call(objB, k)) {
       return false;
     }
     if (!deepEqual(objA[k], objB[k])) {
@@ -434,6 +442,11 @@ function deepEqual(a: unknown, b: unknown): boolean {
     }
   }
   return true;
+}
+
+function ownEnumerableKeys(value: object): PropertyKey[] {
+  return [...Object.keys(value), ...Object.getOwnPropertySymbols(value)
+    .filter((key) => Object.prototype.propertyIsEnumerable.call(value, key))];
 }
 
 /** Byte-for-byte equality for typed-array/DataView IR payloads. */

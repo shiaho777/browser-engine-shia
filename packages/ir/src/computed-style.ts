@@ -20,6 +20,17 @@
 import type { Branded } from "./brand.js";
 import type { Color, Edges, Px } from "./values.js";
 
+export const NATIVE_BUTTON_APPEARANCE: unique symbol = Symbol("native-button-appearance");
+export const STANDARD_FONT_FAMILY: unique symbol = Symbol("standard-font-family");
+export const EFFECTIVE_ZOOM: unique symbol = Symbol("effective-zoom");
+export const ZOOMED_LENGTHS: unique symbol = Symbol("zoomed-lengths");
+export const DEFAULT_MARKER_TEXT_STYLE = Object.freeze({ fontVariantNumeric: "tabular-nums", unicodeBidi: "isolate" });
+
+export interface NativeButtonAppearance {
+  readonly scheme: "light" | "dark";
+  readonly state: "normal" | "hovered" | "pressed" | "disabled";
+}
+
 /** The cascade product for one element. Nominally branded.
  *
  * The Phase 1 property subset is spelled out explicitly; the open index
@@ -36,8 +47,36 @@ export type ComputedStyle = Branded<
     readonly color: Color;
     readonly fontSize: Px;
     readonly margin: Edges<Px>;
+    readonly [NATIVE_BUTTON_APPEARANCE]?: NativeButtonAppearance;
+    readonly [STANDARD_FONT_FAMILY]?: true;
+    readonly [EFFECTIVE_ZOOM]?: number;
+    readonly [ZOOMED_LENGTHS]?: Readonly<Record<string, unknown>>;
     // ... remaining properties injected by the generator
     readonly [k: string]: unknown;
   },
   "ComputedStyle"
 >;
+
+const stylesWithZoom = new WeakMap<ComputedStyle, ComputedStyle>();
+
+export function containsPaint(style: ComputedStyle): boolean {
+  const value = style["contain"];
+  return style["contentVisibility"] === "auto" || value === "strict" || value === "content" || value === "paint" ||
+    typeof value === "string" && value !== "none" && /(?:^|\s)paint(?:\s|$)/.test(value);
+}
+
+export function effectiveZoom(style: ComputedStyle | null | undefined): number {
+  return style?.[EFFECTIVE_ZOOM] ?? 1;
+}
+
+export function styleWithZoom(style: ComputedStyle): ComputedStyle {
+  const lengths = style[ZOOMED_LENGTHS];
+  if (lengths === undefined) return style;
+  let zoomed = stylesWithZoom.get(style);
+  if (zoomed === undefined) {
+    const { [ZOOMED_LENGTHS]: _, ...rest } = style;
+    zoomed = Object.freeze({ ...rest, ...lengths });
+    stylesWithZoom.set(style, zoomed);
+  }
+  return zoomed;
+}

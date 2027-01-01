@@ -24,7 +24,7 @@
 export const PACKAGE_NAME = "@browser-engine/generator" as const;
 
 // ---- data tables (the "data" half of Platform-as-Data) --------------------
-export { CSS_PROPERTIES } from "./css-properties.data.js";
+export { CSS_PROPERTIES, FONT_SIZE_KEYWORDS } from "./css-properties.data.js";
 export {
   DOM_INTERFACES,
   arg,
@@ -33,6 +33,7 @@ export {
   nullable,
   operation,
   sequence,
+  promiseOf,
 } from "./dom-interfaces.idl.js";
 export { defineProperty, toCamelCase } from "./css-property-def.js";
 export type {
@@ -50,6 +51,7 @@ export type {
   IdlOperation,
   IdlPrimitive,
   IdlSequence,
+  IdlPromise,
   IdlType,
 } from "./dom-interfaces.idl.js";
 
@@ -57,12 +59,14 @@ export type {
 export { color, edges, integer, keyword, length, lengthOr, number, string, transform } from "./value-grammar.js";
 export type {
   ColorGrammar,
+  DecorationThickness,
   EdgesGrammar,
   IntegerGrammar,
   KeywordGrammar,
   LengthGrammar,
   LengthOrAuto,
   LengthOrKeywordGrammar,
+  LengthPercentagePairOrAuto,
   LengthSizing,
   NumberGrammar,
   StringGrammar,
@@ -76,6 +80,11 @@ export {
   isSpecifiedLength,
   ok,
   parseColor,
+  parseCssTime,
+  parseCssColor,
+  selectCssColor,
+  serializeCssColor,
+  usedColorScheme,
   parseDisplay,
   parseEdgesLength,
   parseInteger,
@@ -86,10 +95,14 @@ export {
   parseString,
   parseTransform,
 } from "./value-runtime.js";
-export type { CalcNode, ParseResult, SpecifiedCalc, SpecifiedLength } from "./value-runtime.js";
+export type { CalcNode, CssColor, ParseResult, SpecifiedCalc, SpecifiedLength } from "./value-runtime.js";
+export { parseAnimationRangeList, isAnimationRangeName, parseCssAnimationTimeline, serializeCssAnimationTimeline } from "./value-runtime.js";
+export type { AnimationTimelineAxis, CssAnimationTimeline } from "./value-runtime.js";
+export { serializeTextWrap, serializeWhiteSpace } from "./value-runtime.js";
+export { computeRegisteredValue, defineCustomProperty, parsePropertySyntax } from "./custom-property.js";
 
 // ---- CSS shorthand expansion (ROADMAP Phase 2) ----------------------------
-export { expandShorthand, expandDeclarations, shorthandLonghands, serializeFlexFlow } from "./shorthand-expansion.js";
+export { BORDER_SHORTHAND_NAMES, LINE_SHORTHAND_NAMES, boxShorthandLonghands, expandShorthand, expandDeclarations, shorthandLonghands, serializeBorderShorthand, serializeBoxShorthand, serializeLineShorthand, serializeFlexFlow, serializeListStyle, serializeTextDecoration, FONT_SYNTHESIS_COMPONENTS } from "./shorthand-expansion.js";
 export { canonicalGridAreas, canonicalGridLine, isGridLineProperty, serializeGrid, serializeGridArea, serializeGridPlacement, serializeGridTemplate } from "./grid-shorthand.js";
 export { canonicalTrackList, resolveTrackList, trackListValid } from "./grid-tracks.js";
 export type { TrackResolve } from "./grid-tracks.js";
@@ -149,3 +162,16 @@ export {
   type MemberDescriptor,
   type OperationDescriptor,
 } from "./generated/dom-surface.js";
+import { PROPERTY_PARSERS as generatedParsers } from "./generated/css-parsing.js";
+import { expandShorthand as expandCssShorthand, shorthandLonghands as cssShorthandLonghands } from "./shorthand-expansion.js";
+
+export function supportsCssDeclaration(property: string, value: string): boolean {
+  const text = value.trim();
+  if (text === "" || property === "") return false;
+  if (property.startsWith("--")) return true;
+  const parser = Object.hasOwn(generatedParsers, property) ? generatedParsers[property] : undefined;
+  const shorthand = cssShorthandLonghands(property);
+  if (parser === undefined && shorthand === null) return false;
+  if (/^(inherit|initial|unset|revert|revert-layer)$/i.test(text) || /var\(\s*--[^,\s)]+\s*[,)]/i.test(text)) return true;
+  return shorthand === null ? parser?.(text).ok === true : expandCssShorthand(property, text) !== null;
+}

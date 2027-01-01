@@ -6,7 +6,7 @@
  * Regenerate with `npm run generate --workspace @browser-engine/generator`.
  */
 import type { Color, Edges, FlexDirection, FloatValue, PositionValue, Px } from "@browser-engine/ir";
-import type { LengthOrAuto, LengthSizing, TransformValue } from "../value-grammar.js";
+import type { DecorationThickness, LengthOrAuto, LengthPercentagePairOrAuto, LengthSizing, TransformValue } from "../value-grammar.js";
 
 /**
  * The typed fields the cascade produces, one per CSS property in the data table.
@@ -16,8 +16,8 @@ import type { LengthOrAuto, LengthSizing, TransformValue } from "../value-gramma
 export interface GeneratedComputedStyleFields {
   readonly color: Color;
   readonly display: string;
-  readonly width: LengthOrAuto;
-  readonly height: LengthOrAuto;
+  readonly width: LengthSizing;
+  readonly height: LengthSizing;
   readonly margin: Edges<Px>;
   readonly backgroundColor: Color;
   readonly fontSize: Px;
@@ -34,10 +34,10 @@ export interface GeneratedComputedStyleFields {
   readonly transform: TransformValue;
   readonly zIndex: number | "auto";
   readonly padding: Edges<Px>;
-  readonly marginTop: number | "auto";
-  readonly marginRight: number | "auto";
-  readonly marginBottom: number | "auto";
-  readonly marginLeft: number | "auto";
+  readonly marginTop: LengthOrAuto;
+  readonly marginRight: LengthOrAuto;
+  readonly marginBottom: LengthOrAuto;
+  readonly marginLeft: LengthOrAuto;
   readonly paddingTop: Px;
   readonly paddingRight: Px;
   readonly paddingBottom: Px;
@@ -56,6 +56,7 @@ export interface GeneratedComputedStyleFields {
   readonly backgroundPosition: string;
   readonly visibility: string;
   readonly overflow: string;
+  readonly overflowClipMargin: { box: string; offset: Px };
   readonly cursor: string;
   readonly fontFamily: string;
   readonly fontWeight: number;
@@ -65,6 +66,8 @@ export interface GeneratedComputedStyleFields {
   readonly textDecorationLine: string;
   readonly textTransform: string;
   readonly whiteSpace: string;
+  readonly whiteSpaceCollapse: string;
+  readonly whiteSpaceTrim: string;
   readonly letterSpacing: Px;
   readonly flexWrap: string;
   readonly justifyContent: string;
@@ -109,12 +112,12 @@ export interface GeneratedComputedStyleFields {
   readonly backgroundOrigin: string;
   readonly backgroundSize: string;
   readonly borderCollapse: string;
-  readonly borderSpacing: Px;
+  readonly borderSpacing: string;
   readonly tableLayout: string;
   readonly captionSide: string;
   readonly emptyCells: string;
-  readonly columnGap: Px;
-  readonly rowGap: Px;
+  readonly columnGap: Px | "normal";
+  readonly rowGap: Px | "normal";
   readonly tabSize: number;
   readonly borderTopLeftRadius: Px;
   readonly borderTopRightRadius: Px;
@@ -134,23 +137,40 @@ export interface GeneratedComputedStyleFields {
   readonly textShadow: string;
   readonly clipPath: string;
   readonly mask: string;
+  readonly maskImage: string;
+  readonly maskPosition: string;
+  readonly maskSize: string;
+  readonly maskRepeat: string;
+  readonly maskOrigin: string;
+  readonly maskClip: string;
   readonly mixBlendMode: string;
   readonly backgroundBlendMode: string;
   readonly willChange: string;
   readonly transformOrigin: string;
   readonly perspectiveOrigin: string;
   readonly transitionProperty: string;
-  readonly transitionDuration: number;
-  readonly transitionDelay: number;
+  readonly transitionDuration: string;
+  readonly transitionDelay: string;
   readonly transitionTimingFunction: string;
+  readonly transitionBehavior: string;
   readonly animationName: string;
-  readonly animationDuration: number;
-  readonly animationDelay: number;
+  readonly animationDuration: string;
+  readonly animationDelay: string;
   readonly animationTimingFunction: string;
-  readonly animationIterationCount: number;
+  readonly animationIterationCount: string;
   readonly animationDirection: string;
   readonly animationFillMode: string;
   readonly animationPlayState: string;
+  readonly animationComposition: string;
+  readonly animationTimeline: string;
+  readonly animationRangeStart: string;
+  readonly animationRangeEnd: string;
+  readonly scrollTimelineName: string;
+  readonly scrollTimelineAxis: string;
+  readonly viewTimelineName: string;
+  readonly viewTimelineAxis: string;
+  readonly viewTimelineInset: string;
+  readonly timelineScope: string;
   readonly perspective: Px;
   readonly transformStyle: string;
   readonly backfaceVisibility: string;
@@ -176,7 +196,10 @@ export interface GeneratedComputedStyleFields {
   readonly overflowX: string;
   readonly overflowY: string;
   readonly scrollBehavior: string;
-  readonly overscrollBehavior: string;
+  readonly overscrollBehaviorX: string;
+  readonly overscrollBehaviorY: string;
+  readonly overscrollBehaviorInline: string;
+  readonly overscrollBehaviorBlock: string;
   readonly scrollPaddingBlock: Edges<Px>;
   readonly scrollMarginBlock: Edges<Px>;
   readonly scrollSnapType: string;
@@ -201,12 +224,14 @@ export interface GeneratedComputedStyleFields {
   readonly fontVariantPosition: string;
   readonly fontVariantEastAsian: string;
   readonly fontVariantAlternates: string;
-  readonly textDecorationThickness: Px;
-  readonly textUnderlineOffset: Px;
-  readonly marginBlockStart: Px;
-  readonly marginBlockEnd: Px;
-  readonly marginInlineStart: Px;
-  readonly marginInlineEnd: Px;
+  readonly textDecorationThickness: DecorationThickness;
+  readonly textDecorationInset: LengthPercentagePairOrAuto;
+  readonly textUnderlineOffset: DecorationThickness;
+  readonly textUnderlinePosition: string;
+  readonly marginBlockStart: LengthOrAuto;
+  readonly marginBlockEnd: LengthOrAuto;
+  readonly marginInlineStart: LengthOrAuto;
+  readonly marginInlineEnd: LengthOrAuto;
   readonly paddingBlockStart: Px;
   readonly paddingBlockEnd: Px;
   readonly paddingInlineStart: Px;
@@ -267,11 +292,19 @@ export interface GeneratedComputedStyleFields {
   readonly strokeLinecap: string;
   readonly strokeLinejoin: string;
   readonly strokeMiterlimit: number;
+  readonly d: string;
   readonly strokeDasharray: string;
   readonly strokeDashoffset: Px;
   readonly paintOrder: string;
   readonly fillRule: string;
   readonly clipRule: string;
+  readonly svgX: LengthOrAuto;
+  readonly svgY: LengthOrAuto;
+  readonly cx: LengthOrAuto;
+  readonly cy: LengthOrAuto;
+  readonly r: LengthOrAuto;
+  readonly rx: LengthOrAuto;
+  readonly ry: LengthOrAuto;
   readonly stopColor: Color;
   readonly stopOpacity: number;
   readonly floodColor: Color;
@@ -316,7 +349,11 @@ export interface GeneratedComputedStyleFields {
   readonly fontSizeAdjust: string;
   readonly fontOpticalSizing: string;
   readonly fontVariationSettings: string;
+  readonly fontPalette: string;
   readonly lineBreak: string;
+  readonly textWrap: string;
+  readonly textWrapMode: string;
+  readonly textWrapStyle: string;
   readonly textAlignLast: string;
   readonly textJustify: string;
   readonly textCombineUpright: string;
@@ -325,16 +362,21 @@ export interface GeneratedComputedStyleFields {
   readonly textEmphasisStyle: string;
   readonly textEmphasisPosition: string;
   readonly fontSynthesis: string;
+  readonly fontSynthesisWeight: string;
+  readonly fontSynthesisStyle: string;
+  readonly fontSynthesisSmallCaps: string;
+  readonly fontSynthesisPosition: string;
   readonly unicodeBidi: string;
   readonly rubyAlign: string;
   readonly rubyPosition: string;
+  readonly rubyOverhang: string;
   readonly textSizeAdjust: string;
   readonly caretShape: string;
   readonly fieldSizing: string;
   readonly forcedColorAdjust: string;
   readonly printColorAdjust: string;
   readonly all: string;
-  readonly zoom: string;
+  readonly zoom: number;
   readonly containIntrinsicSize: string;
   readonly shapeOutside: string;
   readonly shapeMargin: Px;
@@ -358,7 +400,6 @@ export interface GeneratedComputedStyleFields {
   readonly grid: string;
   readonly gridTemplate: string;
   readonly gridTemplateAreas: string;
-  readonly outline: string;
   readonly columns: string;
   readonly columnRule: string;
   readonly overflowBlock: string;
@@ -410,6 +451,7 @@ export const COMPUTED_STYLE_FIELD_NAMES: readonly string[] = [
   "backgroundPosition",
   "visibility",
   "overflow",
+  "overflowClipMargin",
   "cursor",
   "fontFamily",
   "fontWeight",
@@ -419,6 +461,8 @@ export const COMPUTED_STYLE_FIELD_NAMES: readonly string[] = [
   "textDecorationLine",
   "textTransform",
   "whiteSpace",
+  "whiteSpaceCollapse",
+  "whiteSpaceTrim",
   "letterSpacing",
   "flexWrap",
   "justifyContent",
@@ -488,6 +532,12 @@ export const COMPUTED_STYLE_FIELD_NAMES: readonly string[] = [
   "textShadow",
   "clipPath",
   "mask",
+  "maskImage",
+  "maskPosition",
+  "maskSize",
+  "maskRepeat",
+  "maskOrigin",
+  "maskClip",
   "mixBlendMode",
   "backgroundBlendMode",
   "willChange",
@@ -497,6 +547,7 @@ export const COMPUTED_STYLE_FIELD_NAMES: readonly string[] = [
   "transitionDuration",
   "transitionDelay",
   "transitionTimingFunction",
+  "transitionBehavior",
   "animationName",
   "animationDuration",
   "animationDelay",
@@ -505,6 +556,16 @@ export const COMPUTED_STYLE_FIELD_NAMES: readonly string[] = [
   "animationDirection",
   "animationFillMode",
   "animationPlayState",
+  "animationComposition",
+  "animationTimeline",
+  "animationRangeStart",
+  "animationRangeEnd",
+  "scrollTimelineName",
+  "scrollTimelineAxis",
+  "viewTimelineName",
+  "viewTimelineAxis",
+  "viewTimelineInset",
+  "timelineScope",
   "perspective",
   "transformStyle",
   "backfaceVisibility",
@@ -530,7 +591,10 @@ export const COMPUTED_STYLE_FIELD_NAMES: readonly string[] = [
   "overflowX",
   "overflowY",
   "scrollBehavior",
-  "overscrollBehavior",
+  "overscrollBehaviorX",
+  "overscrollBehaviorY",
+  "overscrollBehaviorInline",
+  "overscrollBehaviorBlock",
   "scrollPaddingBlock",
   "scrollMarginBlock",
   "scrollSnapType",
@@ -556,7 +620,9 @@ export const COMPUTED_STYLE_FIELD_NAMES: readonly string[] = [
   "fontVariantEastAsian",
   "fontVariantAlternates",
   "textDecorationThickness",
+  "textDecorationInset",
   "textUnderlineOffset",
+  "textUnderlinePosition",
   "marginBlockStart",
   "marginBlockEnd",
   "marginInlineStart",
@@ -621,11 +687,19 @@ export const COMPUTED_STYLE_FIELD_NAMES: readonly string[] = [
   "strokeLinecap",
   "strokeLinejoin",
   "strokeMiterlimit",
+  "d",
   "strokeDasharray",
   "strokeDashoffset",
   "paintOrder",
   "fillRule",
   "clipRule",
+  "svgX",
+  "svgY",
+  "cx",
+  "cy",
+  "r",
+  "rx",
+  "ry",
   "stopColor",
   "stopOpacity",
   "floodColor",
@@ -670,7 +744,11 @@ export const COMPUTED_STYLE_FIELD_NAMES: readonly string[] = [
   "fontSizeAdjust",
   "fontOpticalSizing",
   "fontVariationSettings",
+  "fontPalette",
   "lineBreak",
+  "textWrap",
+  "textWrapMode",
+  "textWrapStyle",
   "textAlignLast",
   "textJustify",
   "textCombineUpright",
@@ -679,9 +757,14 @@ export const COMPUTED_STYLE_FIELD_NAMES: readonly string[] = [
   "textEmphasisStyle",
   "textEmphasisPosition",
   "fontSynthesis",
+  "fontSynthesisWeight",
+  "fontSynthesisStyle",
+  "fontSynthesisSmallCaps",
+  "fontSynthesisPosition",
   "unicodeBidi",
   "rubyAlign",
   "rubyPosition",
+  "rubyOverhang",
   "textSizeAdjust",
   "caretShape",
   "fieldSizing",
@@ -712,7 +795,6 @@ export const COMPUTED_STYLE_FIELD_NAMES: readonly string[] = [
   "grid",
   "gridTemplate",
   "gridTemplateAreas",
-  "outline",
   "columns",
   "columnRule",
   "overflowBlock",

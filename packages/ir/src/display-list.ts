@@ -22,6 +22,11 @@ export interface BorderSide {
   readonly color: Color;
 }
 
+export interface FontAxisValue {
+  readonly tag: string;
+  readonly value: number;
+}
+
 /**
  * A positioned, shaped glyph (produced by the text shaper, e.g. HarfBuzz —
  * RFC 0002). `glyphId` is a REAL font-local glyph index; `faceIndex` names the
@@ -33,17 +38,87 @@ export interface Glyph {
   readonly faceIndex: number;
   readonly advance: Px;
   readonly offset: Point;
+  readonly rotation?: 90 | -90;
+  readonly variations?: readonly FontAxisValue[];
+}
+
+/** One frame of an animated image. `pixels` is the full composited bitmap. */
+export interface ImageFrame {
+  /**
+   * How long this frame stays up, in milliseconds. `0` is sampled as 100,
+   * which is how browsers treat a GIF delay of zero.
+   */
+  readonly delayMs: number;
+  /** RGBA8888 straight-alpha, same size as the image. */
+  readonly pixels: Uint8ClampedArray;
+}
+
+export interface ImageIntrinsicSize {
+  readonly width: number;
+  readonly height: number;
+  readonly aspectRatio?: number;
+  readonly relativeWidth?: true;
+  readonly relativeHeight?: true;
+}
+
+export interface ImageAnimation {
+  readonly delaysMs: Float64Array;
+  readonly retainedBytes: number;
+  pixelsAt(index: number): Uint8ClampedArray | undefined;
 }
 
 /** A decoded raster image (produced by a reused decode library). */
 export interface DecodedImage {
+  readonly solidColor?: Color;
+  readonly opaqueRects?: readonly {
+    readonly left: number;
+    readonly top: number;
+    readonly right: number;
+    readonly bottom: number;
+    readonly color: Color;
+  }[];
   readonly width: number;
   readonly height: number;
-  /** RGBA8888 straight-alpha, length === width * height * 4 */
+  readonly intrinsicSize?: ImageIntrinsicSize;
+  readonly sourceSize?: { readonly width: number; readonly height: number };
+  /**
+   * RGBA8888 straight-alpha, length === width * height * 4.
+   * For an animated image this is frame 0, the same buffer as `frames[0]`.
+   */
   readonly pixels: Uint8ClampedArray;
   /** Sniffed container format ("png" | "jpeg" | "webp" | …) for diagnostics. */
   readonly format?: string;
+  /**
+   * Every frame, including frame 0. Absent, or shorter than 2, means a still
+   * image — callers keep using `pixels`.
+   */
+  readonly frames?: readonly ImageFrame[];
+  readonly animation?: ImageAnimation;
+  /**
+   * How many times to play `frames`. `0` or absent means forever. After a
+   * finite run, sampling holds the last frame.
+   */
+  readonly loopCount?: number;
 }
+
+type ImageViewportRasterizer = (width: number, height: number) => DecodedImage | undefined;
+const imageViewportRasterizers = new WeakMap<DecodedImage, ImageViewportRasterizer>();
+
+export function registerImageViewportRasterizer(image: DecodedImage, rasterize: ImageViewportRasterizer): void {
+  imageViewportRasterizers.set(image, rasterize);
+}
+
+export function copyImageViewportRasterizer(source: DecodedImage, target: DecodedImage): void {
+  const rasterize = imageViewportRasterizers.get(source);
+  if (rasterize !== undefined) registerImageViewportRasterizer(target, rasterize);
+}
+
+export function rasterImageViewport(image: DecodedImage, width: number, height: number): DecodedImage {
+  if (!(width > 0 && height > 0)) return image;
+  return imageViewportRasterizers.get(image)?.(width, height) ?? image;
+}
+
+export type ImageSampling = "nearest" | "linear";
 
 /** A 2D affine transform `[a, b, c, d, e, f]`. */
 export type Matrix = readonly [
@@ -54,6 +129,26 @@ export type Matrix = readonly [
   e: number,
   f: number,
 ];
+
+export interface TilePattern {
+  readonly area: Rect;
+  readonly step: { readonly x: Px; readonly y: Px };
+  readonly repeatX: boolean;
+  readonly repeatY: boolean;
+  readonly radius?: Px;
+}
+
+export interface ImageTileCommand extends TilePattern {
+  readonly op: "tile";
+  readonly src: DecodedImage;
+  readonly tile: { readonly width: Px; readonly height: Px };
+  readonly origin: Point;
+  readonly sampling?: ImageSampling;
+}
+
+export interface ImageMaskCommand extends ImageTileCommand {
+  readonly unclipped?: true;
+}
 
 /** A backend-agnostic paint command. Skia/Canvas/SVG backends each interpret these. */
 export type PaintCmd =
@@ -71,6 +166,8 @@ export type PaintCmd =
        * glyph into `[at + offset, advance × fontSize]`.
        */
       readonly fontSize: Px;
+      readonly fontPalette?: string;
+      readonly ascentEm?: number;
       readonly fontWeight?: number;
       /** `italic` or `oblique` asks the backend for a synthetic shear. `normal` stays upright. */
       readonly fontStyle?: "normal" | "italic" | "oblique";
@@ -87,6 +184,7 @@ export type PaintCmd =
   | {
       readonly op: "linear-gradient";
       readonly rect: Rect;
+      readonly pattern?: TilePattern;
       /** CSS angle in degrees. `0` is up, `90` is to the right, `180` is down. */
       readonly angle: number;
       readonly stops: readonly { readonly color: Color; readonly offset: number }[];
@@ -94,34 +192,49 @@ export type PaintCmd =
   | {
       readonly op: "radial-gradient";
       readonly rect: Rect;
-      /** First stop at the center, last stop at the farthest corner. */
+      readonly pattern?: TilePattern;
+      /** First stop at the center, last stop at the ending shape. */
+      readonly stops: readonly { readonly color: Color; readonly offset: number }[];
+      /**
+       * Center in the same space as `rect`. Absent ⇒ the box center, and the
+       * ending shape is the ellipse through the farthest corner.
+       */
+      readonly cx?: number;
+      readonly cy?: number;
+      /** Ending radii in CSS pixels. Absent with `cx`/`cy` ⇒ that default ellipse. */
+      readonly rx?: number;
+      readonly ry?: number;
+    }
+  | {
+      readonly op: "conic-gradient";
+      readonly rect: Rect;
+      readonly pattern?: TilePattern;
+      /** First stop at `from`, then clockwise. `0` is up. */
+      readonly from: number;
+      /** Center in the same space as `rect`. */
+      readonly cx: number;
+      readonly cy: number;
       readonly stops: readonly { readonly color: Color; readonly offset: number }[];
     }
-  | { readonly op: "image"; readonly rect: Rect; readonly src: DecodedImage; readonly radius?: Px }
   | {
-      readonly op: "tile";
-      /**
-       * Painting area — the tiled image is clipped to this rect
-       * (`background-clip`'s box; the position origin lives separately).
-       */
-      readonly area: Rect;
-      /** Source image, drawn scaled to `tile` size. */
+      readonly op: "image";
+      readonly rect: Rect;
       readonly src: DecodedImage;
-      /** Concrete tile dimensions (post `background-size`). */
-      readonly tile: { readonly width: Px; readonly height: Px };
-      /** Document-space position of the first tile (`background-position`). */
-      readonly origin: Point;
-      /**
-       * Advance between tiles per axis — equal to `tile` for `repeat`/`round`,
-       * tile-plus-gap for `space`. Ignored on a `no-repeat` axis.
-       */
-      readonly step: { readonly x: Px; readonly y: Px };
-      /** `false` ⇒ a single tile is drawn on that axis (no repetition). */
-      readonly repeatX: boolean;
-      readonly repeatY: boolean;
       readonly radius?: Px;
+      readonly sampling?: ImageSampling;
+      /** Source crop in image pixels. Absent ⇒ the whole bitmap. */
+      readonly srcRect?: Rect;
     }
-  | { readonly op: "push-clip"; readonly rect: Rect; readonly radius?: Px }
+  | ImageTileCommand
+  | {
+      readonly op: "push-clip";
+      readonly rect: Rect;
+      readonly radius?: Px;
+      /** Optional hole subtracted from the clip (CSS box-shadow outset ring:
+       * the element's own border box is excluded so the shadow shows only
+       * OUTSIDE the box). */
+      readonly exclude?: Rect;
+    }
   | { readonly op: "pop-clip" }
   | {
       readonly op: "push-layer";
@@ -129,13 +242,19 @@ export type PaintCmd =
       readonly transform: Matrix;
       /** CSS `filter` functions to apply to the layer before compositing (e.g. `blur(4px) grayscale(1)`); absent / `"none"` ⇒ no filter. */
       readonly filter?: string;
+      /** How the layer composites onto the backdrop. Absent / `"normal"` ⇒ source-over. */
+      readonly blend?: string;
+      readonly mask?: ImageMaskCommand;
     }
   | { readonly op: "pop-layer" };
 
+export type GradientCommand = Extract<PaintCmd, { op: "linear-gradient" | "radial-gradient" | "conic-gradient" }>;
 /** The abstract paint output. Nominally branded. */
 export type DisplayList = Branded<
   {
     readonly commands: readonly PaintCmd[];
+    readonly nextImageFrameMs?: number;
+    readonly textInputArea?: Rect;
   },
   "DisplayList"
 >;

@@ -155,7 +155,7 @@ void test("Req 6.2: emitted parser names every property + a parse function", () 
   }
   // a real per-property function delegating to a runtime primitive
   assert.match(file.contents, /export function parseColorValue/);
-  assert.match(file.contents, /parseColor\(value\)/);
+  assert.match(file.contents, /parseCssColor\(value\)/);
   assert.match(file.contents, /parseEdgesLength\(value\)/);
   assert.match(file.contents, /export function parsePropertyValue/);
 });

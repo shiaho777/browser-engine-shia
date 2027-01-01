@@ -26,8 +26,8 @@ import type {
   StyleSheet,
 } from "@browser-engine/ir";
 
-import { cascade } from "./index.js";
-import { CSS_PROPERTIES } from "@browser-engine/generator";
+import { cascade, computedCustomProperty, createComputedStyleResolver, overridesAnimation } from "./index.js";
+import { CSS_PROPERTIES, defineCustomProperty } from "@browser-engine/generator";
 
 // ---------------------------------------------------------------------------
 // IR builders — assemble frozen DomTree / StyleSheet inputs by hand.
@@ -113,6 +113,79 @@ const DOM = buildDom([
   { id: 2, kind: "element", tag: "span", parent: 1, children: [] },
 ]);
 
+void test("plain inline styles share inheritance while generated and blockified boxes stay distinct", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "main", parent: 0, children: [2, 7] },
+    { id: 2, kind: "element", tag: "p", parent: 1, children: [3, 4, 5, 6] },
+    { id: 3, kind: "text", text: "before", parent: 2 },
+    { id: 4, kind: "element", tag: "span", parent: 2 },
+    { id: 5, kind: "element", tag: "span", parent: 2, attrs: { class: "inserted" } },
+    { id: 6, kind: "element", tag: "button", parent: 2 },
+    { id: 7, kind: "element", tag: "div", parent: 1, attrs: { style: "display: flex" }, children: [8, 9] },
+    { id: 8, kind: "text", text: "flex text", parent: 7 },
+    { id: 9, kind: "element", tag: "span", parent: 7 },
+  ]);
+  const sheet = buildSheet([
+    { selector: "*", specificity: [0, 0, 0], declarations: [{ property: "overlay", value: "none", important: true }] },
+    { selector: "p", specificity: [0, 0, 1], declarations: [{ property: "color", value: "red" }] },
+    { selector: ".inserted::before", specificity: [0, 1, 1], declarations: [{ property: "content", value: "'new'" }] },
+  ]);
+  const styleOf = createComputedStyleResolver(dom, [sheet]);
+  assert.equal(styleOf(nodeId(3)), styleOf(nodeId(4)));
+  assert.deepEqual(styleOf(nodeId(4)).color, RED);
+  assert.equal(styleOf(nodeId(5))["beforeContent"], "new");
+  assert.equal(styleOf(nodeId(6)).display, "inline-block");
+  assert.equal(styleOf(nodeId(8)).display, "inline");
+  assert.equal(styleOf(nodeId(9)).display, "block");
+});
+
+void test("custom property rollback reveals the earlier origin and layer on elements and pseudo-elements", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", children: [1], parent: null },
+    { id: 1, kind: "element", tag: "div", parent: 0, children: [2, 3] },
+    { id: 2, kind: "element", tag: "span", parent: 1, attrs: { style: "--tone: revert; color: var(--tone)" } },
+    { id: 3, kind: "element", tag: "p", parent: 1 },
+  ]);
+  const user = buildSheet([
+    { selector: "span", specificity: [0, 0, 1], declarations: [{ property: "--tone", value: "blue" }] },
+  ]);
+  const author = buildSheet([
+    { selector: "span", specificity: [0, 0, 1], declarations: [{ property: "--tone", value: "red" }] },
+    { selector: "p", specificity: [0, 0, 1], layer: ["base"], declarations: [{ property: "--tone", value: "green" }] },
+    { selector: "p", specificity: [0, 0, 1], layer: ["override"], declarations: [{ property: "--tone", value: "revert-layer" }] },
+    { selector: "p::before", specificity: [0, 0, 2], layer: ["base"], declarations: [{ property: "--tone", value: "red" }] },
+    { selector: "p::before", specificity: [0, 0, 2], layer: ["override"], declarations: [
+      { property: "--tone", value: "revert-layer" }, { property: "color", value: "var(--tone)" },
+    ] },
+  ]);
+  const styleOf = createComputedStyleResolver(dom, [user, author], undefined, ["user", "author"], [["base"], ["override"]]);
+  assert.deepEqual(styleOf(nodeId(2)).color, BLUE);
+  const paragraph = styleOf(nodeId(3));
+  assert.equal(computedCustomProperty(paragraph, "--tone"), "green");
+  assert.deepEqual((paragraph["beforeStyle"] as { color?: Color }).color, RED);
+});
+
+void test("generated content uses the registered custom property computed on its own pseudo-element", () => {
+  const registration = defineCustomProperty("--caption", "*", false, "none");
+  assert.ok(registration);
+  const base = buildSheet([
+    { selector: "span", specificity: [0, 0, 1], declarations: [{ property: "--caption", value: '"host"' }] },
+    { selector: "span::before", specificity: [0, 0, 2], declarations: [
+      { property: "content", value: "var(--caption)" }, { property: "display", value: "block" },
+    ] },
+    { selector: "span::after", specificity: [0, 0, 2], declarations: [
+      { property: "--caption", value: '"pseudo  text"' }, { property: "content", value: "var(--caption)" },
+    ] },
+  ]);
+  const sheet = deepFreeze({ ...base, propertyRegistrations: [registration] });
+  const style = cascade(DOM, [sheet], nodeId(2));
+  assert.equal(computedCustomProperty(style, "--caption"), '"host"');
+  assert.equal(style["beforeContent"], undefined);
+  assert.equal(style["beforeBox"], undefined);
+  assert.equal(style["afterContent"], "pseudo  text");
+});
+
 // ---------------------------------------------------------------------------
 // Req 11.1 — a matching rule produces the property's computed value.
 // ---------------------------------------------------------------------------
@@ -147,6 +220,24 @@ void test("::first-letter font-size resolves em against the element and does not
   assert.deepEqual(style.color, BLUE);
   assert.equal(Number((style as unknown as Record<string, unknown>)["firstLetterFontSize"]), 40);
   assert.deepEqual((style as unknown as Record<string, unknown>)["firstLetterColor"], RED);
+});
+
+void test("::before and ::after supply content without restyling the element", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "p", parent: 0, children: [] },
+  ]);
+  const sheet = buildSheet([
+    { selector: "p", specificity: [0, 0, 1], declarations: [{ property: "color", value: "blue" }] },
+    { selector: "p::before", specificity: [0, 0, 2], declarations: [{ property: "content", value: '"AB"' }] },
+    { selector: "p::after", specificity: [0, 0, 2], declarations: [{ property: "content", value: '"CD"' }] },
+    { selector: "p::before", specificity: [0, 0, 2], declarations: [{ property: "content", value: "none" }] },
+  ]);
+  const styled = cascade(dom, [sheet], nodeId(1));
+  const fields = styled as unknown as Record<string, unknown>;
+  assert.deepEqual(styled.color, BLUE);
+  assert.equal(fields["beforeContent"], undefined, "a later none suppresses the box");
+  assert.equal(fields["afterContent"], "CD");
 });
 
 void test("a more specific ::first-letter font-size wins, and ::first-line does not style the element", () => {
@@ -1221,4 +1312,126 @@ void test("color: inherit on a beats UA link blue via parent", () => {
   assert.equal(style.color.r, 0x61);
   assert.equal(style.color.g, 0x66);
   assert.equal(style.color.b, 0x6d);
+});
+
+void test("repeated static boxes share a frozen style without sharing structural overrides", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "main", parent: 0, children: [2, 3, 4] },
+    ...[2, 3, 4].map(id => ({ id, kind: "element" as const, tag: "section", parent: 1 })),
+  ]);
+  const style = createComputedStyleResolver(dom, [buildSheet([
+    { selector: "section", specificity: [0, 0, 1], declarations: [{ property: "color", value: "red" }] },
+    { selector: "section:nth-child(2)", specificity: [0, 1, 1], declarations: [{ property: "color", value: "blue" }] },
+  ])]);
+  assert.deepEqual(style(nodeId(2)).color, RED);
+  assert.deepEqual(style(nodeId(3)).color, BLUE);
+  assert.equal(style(nodeId(2)), style(nodeId(4)));
+});
+
+void test("computed styles freeze inherited fields, logical edges, colors and metadata after sparse updates", () => {
+  const sheet = buildSheet([
+    { selector: "div", specificity: [0, 0, 1], declarations: [
+      { property: "color", value: "red" }, { property: "direction", value: "rtl" },
+    ] },
+    { selector: "span", specificity: [0, 0, 1], declarations: [
+      { property: "padding-inline-start", value: "7px" }, { property: "margin-bottom", value: "8px" },
+      { property: "background-color", value: "currentColor", important: true },
+      { property: "width", value: "2em" },
+    ] },
+  ]);
+  const style = createComputedStyleResolver(DOM, [sheet])(nodeId(2));
+  assert.deepEqual(style["padding"], { top: 0, right: 7, bottom: 0, left: 0 });
+  assert.equal(style.margin.bottom, 8);
+  assert.deepEqual(style["backgroundColor"], RED);
+  for (const key of Reflect.ownKeys(style)) {
+    const value: unknown = Reflect.get(style, key);
+    if (value && typeof value === "object") assert.ok(Object.isFrozen(value), String(key));
+  }
+});
+
+void test("fixed flex and grid items match uncached cascade including inherited and current colors", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "html", parent: 0, children: [2] },
+    { id: 2, kind: "element", tag: "section", parent: 1, children: [3, 4, 5] },
+    { id: 3, kind: "element", tag: "span", parent: 2 },
+    { id: 4, kind: "element", tag: "span", parent: 2, attrs: { class: "hot" } },
+    { id: 5, kind: "element", tag: "span", parent: 2, attrs: { class: "special" } },
+  ]);
+  for (const display of ["flex", "grid"]) {
+    const sheets = [buildSheet([
+      { selector: "*", specificity: [0, 0, 0], declarations: [{ property: "overlay", value: "none", important: true }] },
+      { selector: "html", specificity: [0, 0, 1], declarations: [
+        { property: "font-size", value: "21px" }, { property: "color", value: "blue" }] },
+      { selector: "section", specificity: [0, 0, 1], declarations: [
+        { property: "display", value: display }, { property: "height", value: "60px" }, { property: "width", value: "300px" }] },
+      { selector: "span", specificity: [0, 0, 1], declarations: [{ property: "width", value: "65px" }] },
+      { selector: ".hot", specificity: [0, 1, 0], declarations: [{ property: "color", value: "red" }] },
+      { selector: ".special", specificity: [0, 1, 0], declarations: [
+        { property: "width", value: "98px", important: true }, { property: "padding-left", value: "5px" }] },
+    ])];
+    const options = { fixedFontSize: 13, initialFontFamily: "Arial" };
+    const resolve = createComputedStyleResolver(dom, sheets, undefined, undefined, undefined, options);
+    for (const id of [4, 3, 5]) {
+      assert.deepEqual(resolve(nodeId(id)), cascade(dom, sheets, nodeId(id), undefined, undefined, undefined, options));
+    }
+  }
+});
+
+void test("static children keep important fields and contextual selectors across identical parents", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "html", parent: 0, children: [2, 5, 8] },
+    ...[2, 5, 8].flatMap((id): NodeSpec[] => [
+      { id, kind: "element", tag: "section", parent: 1, children: [id + 1, id + 2],
+        attrs: { class: id === 8 ? "active" : "normal" } },
+      { id: id + 1, kind: "element", tag: "span", parent: id },
+      { id: id + 2, kind: "element", tag: "b", parent: id },
+    ]),
+  ]);
+  const sheets = [buildSheet([
+    { selector: "*", specificity: [0, 0, 0], declarations: [{ property: "overlay", value: "none", important: true }] },
+    { selector: "section", specificity: [0, 0, 1], declarations: [{ property: "display", value: "flex" }, { property: "height", value: "26px" }] },
+    { selector: "b", specificity: [0, 0, 1], declarations: [{ property: "width", value: "17px", important: true }] },
+    { selector: "span", specificity: [0, 0, 1], declarations: [{ property: "width", value: "32px" }] },
+    { selector: ".active span", specificity: [0, 1, 1], declarations: [{ property: "width", value: "40px" }, { property: "color", value: "red" }] },
+  ])];
+  const options = { styleEpoch: () => 0 };
+  const resolve = createComputedStyleResolver(dom, sheets, undefined, undefined, undefined, options);
+  for (let id = 2; id <= 10; id++) {
+    const style = resolve(nodeId(id));
+    assert.deepEqual(style, cascade(dom, sheets, nodeId(id), undefined, undefined, undefined, options));
+    assert.equal(overridesAnimation(style, "overlay"), true);
+    assert.equal(overridesAnimation(style, "width"), id % 3 === 1);
+  }
+  assert.equal(resolve(nodeId(7)), resolve(nodeId(10)));
+  assert.equal(resolve(nodeId(9))["width"], 40);
+});
+
+void test("an additional matched rule preserves prior winners, source order and custom property rollback", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "main", parent: 0, children: [2, 3, 4, 5, 6] },
+    ...["row", "row open", "row open selected", "row open selected reset", "row"].map((name, i) =>
+      ({ id: i + 2, kind: "element" as const, tag: "section", attrs: { class: name }, parent: 1 })),
+  ]);
+  const sheet = buildSheet([
+    { selector: "*", specificity: [0, 0, 0], declarations: [{ property: "overlay", value: "none", important: true }] },
+    { selector: ".row", specificity: [0, 1, 0], declarations: [
+      { property: "display", value: "flex" }, { property: "height", value: "15px" }] },
+    { selector: ".open", specificity: [0, 1, 0], declarations: [{ property: "height", value: "30px" }] },
+    { selector: ".selected", specificity: [0, 1, 0], declarations: [
+      { property: "color", value: "red", important: true }, { property: "--tone", value: "blue" }] },
+    { selector: ".reset", specificity: [0, 1, 0], declarations: [
+      { property: "color", value: "blue" }, { property: "--tone", value: "revert" }] },
+  ]);
+  const resolve = createComputedStyleResolver(dom, [sheet]);
+  for (const id of [2, 3, 4, 5, 6]) {
+    const style = resolve(nodeId(id));
+    assert.deepEqual(style, cascade(dom, [sheet], nodeId(id)));
+    if (id === 4 || id === 5) assert.deepEqual(style.color, RED);
+    if (id === 4) assert.equal(computedCustomProperty(style, "--tone"), "blue");
+    if (id === 5) assert.equal(computedCustomProperty(style, "--tone"), "");
+  }
 });

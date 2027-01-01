@@ -34,6 +34,7 @@ export type DisplayValue =
   | "flex"
   | "grid"
   | "table"
+  | "contents"
   | "none";
 
 /**
@@ -50,3 +51,29 @@ export type FlexDirection = "row" | "row-reverse" | "column" | "column-reverse";
 
 /** Re-export `Px` so style consumers need not reach into the brand module. */
 export type { Px };
+export function fontObliqueAngle(value: string): number | undefined {
+  const match = /^([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?)(deg|grad|rad|turn)$/i.exec(value);
+  if (match === null) return undefined;
+  const unit = match[2]!.toLowerCase();
+  const scale = unit === "deg" ? 1 : unit === "grad" ? 0.9 : unit === "rad" ? 180 / Math.PI : 360;
+  const angle = Number(match[1]) * scale;
+  return angle >= -90 && angle <= 90 ? angle : undefined;
+}
+
+export function lineHeightInPixels(value: unknown, fontSize: number): number | undefined {
+  if (typeof value !== "string" && typeof value !== "number") return undefined;
+  let multiplier: number;
+  if (typeof value === "string") {
+    const token = value.trim();
+    if (token === "" || token === "normal") return undefined;
+    if (token.length > 2 && token.endsWith("px")) {
+      const length = Number(token.slice(0, -2));
+      return Number.isFinite(length) && length >= 0 ? length : undefined;
+    }
+    multiplier = Number(token);
+  } else {
+    multiplier = value;
+  }
+  const height = multiplier * fontSize;
+  return Number.isFinite(height) && height >= 0 ? height : undefined;
+}

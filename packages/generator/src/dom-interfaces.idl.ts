@@ -52,7 +52,12 @@ export interface IdlSequence {
  * A WebIDL type: a primitive keyword, an interface reference, a nullable wrapper
  * or a sequence. The emitter's `tsTypeOf` maps each case to its TypeScript form.
  */
-export type IdlType = IdlPrimitive | IdlInterfaceRef | IdlNullable | IdlSequence;
+export interface IdlPromise {
+  readonly kind: "promise";
+  readonly result: IdlType;
+}
+
+export type IdlType = IdlPrimitive | IdlInterfaceRef | IdlNullable | IdlSequence | IdlPromise;
 
 /** A read-only or read/write attribute on an interface. */
 export interface IdlAttribute {
@@ -103,6 +108,10 @@ export function nullable(inner: IdlType): IdlNullable {
 /** A sequence of a type (`sequence<T>` → `T[]`). */
 export function sequence(element: IdlType): IdlSequence {
   return { kind: "sequence", element };
+}
+
+export function promiseOf(result: IdlType): IdlPromise {
+  return { kind: "promise", result };
 }
 
 // ---- ergonomic member constructors ----------------------------------------
@@ -221,6 +230,16 @@ const COMMENT: IdlInterface = {
   members: [attribute("nodeType", "unsigned long", { readonly: true })],
 };
 
+const DOCUMENT_TYPE: IdlInterface = {
+  name: "DocumentType",
+  inherits: "Node",
+  members: [
+    attribute("name", "DOMString", { readonly: true }),
+    attribute("publicId", "DOMString", { readonly: true }),
+    attribute("systemId", "DOMString", { readonly: true }),
+  ],
+};
+
 /** A lightweight container that is not part of the active document tree. */
 const DOCUMENT_FRAGMENT: IdlInterface = {
   name: "DocumentFragment",
@@ -302,6 +321,7 @@ const DOCUMENT: IdlInterface = {
   inherits: "Node",
   members: [
     attribute("documentElement", nullable(iface("Element")), { readonly: true }),
+    attribute("doctype", nullable(iface("DocumentType")), { readonly: true }),
     attribute("body", nullable(iface("HTMLElement"))),
     attribute("head", nullable(iface("HTMLElement")), { readonly: true }),
     attribute("title", "DOMString"),
@@ -478,6 +498,7 @@ const DOM_TOKEN_LIST: IdlInterface = {
     attribute("value", "DOMString"),
     operation("item", nullable("DOMString"), [arg("index", "unsigned long")]),
     operation("contains", "boolean", [arg("token", "DOMString")]),
+    operation("supports", "boolean", [arg("token", "DOMString")]),
     operation("add", "void", [arg("token", "DOMString")]),
     operation("remove", "void", [arg("token", "DOMString")]),
     operation("toggle", "boolean", [arg("token", "DOMString")]),
@@ -561,7 +582,47 @@ const HTML_IMAGE_ELEMENT: IdlInterface = {
     attribute("naturalHeight", "unsigned long", { readonly: true }),
     attribute("complete", "boolean", { readonly: true }),
     attribute("loading", "DOMString"),
+    operation("decode", promiseOf("void")),
   ],
+};
+
+const SVG_ELEMENT: IdlInterface = {
+  name: "SVGElement",
+  inherits: "Element",
+  members: [attribute("ownerSVGElement", nullable(iface("SVGElement")), { readonly: true }),
+    attribute("viewportElement", nullable(iface("SVGElement")), { readonly: true })],
+};
+
+const SVG_GRAPHICS_ELEMENT: IdlInterface = {
+  name: "SVGGraphicsElement",
+  inherits: "SVGElement",
+  members: [operation("getBBox", iface("DOMRect"))],
+};
+
+const SVG_ANIMATED_STRING: IdlInterface = {
+  name: "SVGAnimatedString",
+  members: [attribute("baseVal", "DOMString"), attribute("animVal", "DOMString", { readonly: true })],
+};
+
+const SVG_LENGTH: IdlInterface = {
+  name: "SVGLength",
+  members: [attribute("unitType", "unsigned long", { readonly: true }), attribute("value", "unrestricted double"),
+    attribute("valueInSpecifiedUnits", "unrestricted double"), attribute("valueAsString", "DOMString"),
+    operation("newValueSpecifiedUnits", "void", [arg("unitType", "unsigned long"), arg("valueInSpecifiedUnits", "unrestricted double")]),
+    operation("convertToSpecifiedUnits", "void", [arg("unitType", "unsigned long")])],
+};
+
+const SVG_ANIMATED_LENGTH: IdlInterface = {
+  name: "SVGAnimatedLength",
+  members: [attribute("baseVal", iface("SVGLength"), { readonly: true }), attribute("animVal", iface("SVGLength"), { readonly: true })],
+};
+
+const SVG_IMAGE_ELEMENT: IdlInterface = {
+  name: "SVGImageElement",
+  inherits: "SVGGraphicsElement",
+  members: [attribute("href", iface("SVGAnimatedString"), { readonly: true }),
+    ...["x", "y", "width", "height"].map(name => attribute(name, iface("SVGAnimatedLength"), { readonly: true })),
+    operation("decode", promiseOf("void"))],
 };
 
 /** A `<button>` element. */
@@ -717,9 +778,14 @@ const HTML_LINK_ELEMENT: IdlInterface = {
   members: [
     attribute("href", "DOMString"),
     attribute("rel", "DOMString"),
+    attribute("relList", iface("DOMTokenList"), { readonly: true }),
     attribute("type", "DOMString"),
     attribute("media", "DOMString"),
     attribute("disabled", "boolean"),
+    attribute("as", "DOMString"),
+    attribute("imageSrcset", "DOMString"),
+    attribute("imageSizes", "DOMString"),
+    attribute("fetchPriority", "DOMString"),
   ],
 };
 
@@ -1410,6 +1476,7 @@ export const DOM_INTERFACES: readonly IdlInterface[] = [
   TEXT,
   COMMENT,
   DOCUMENT_FRAGMENT,
+  DOCUMENT_TYPE,
   ELEMENT,
   DOCUMENT,
   HTML_ELEMENT,
@@ -1429,6 +1496,12 @@ export const DOM_INTERFACES: readonly IdlInterface[] = [
   HTML_PARAGRAPH_ELEMENT,
   HTML_HEADING_ELEMENT,
   HTML_IMAGE_ELEMENT,
+  SVG_ELEMENT,
+  SVG_GRAPHICS_ELEMENT,
+  SVG_ANIMATED_STRING,
+  SVG_LENGTH,
+  SVG_ANIMATED_LENGTH,
+  SVG_IMAGE_ELEMENT,
   HTML_BUTTON_ELEMENT,
   HTML_LABEL_ELEMENT,
   HTML_SELECT_ELEMENT,

@@ -39,9 +39,11 @@ const field = (s: unknown, f: string): unknown => (s as Record<string, unknown>)
 void test("em on a non-font-size property resolves against the element's own font-size", () => {
   const dom = tree();
   const sheets = [sheet([{ selector: "div", decls: { "font-size": "20px", width: "2em" } }])];
-  const style = cascade(dom, sheets, nodeId(0));
+  const viewport = { width: 800, height: 600 };
+  const style = cascade(dom, sheets, nodeId(0), viewport);
   assert.equal(field(style, "fontSize"), 20);
   assert.equal(field(style, "width"), 40, "2em × 20px = 40px");
+  assert.equal(Object.isFrozen(viewport), false);
 });
 
 void test("em on font-size itself resolves against the PARENT font-size", () => {

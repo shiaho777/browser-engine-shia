@@ -15,10 +15,53 @@ import assert from "node:assert/strict";
 
 import type { StyleSheet } from "@browser-engine/ir";
 
-import { parseCss } from "./index.js";
+import { parseCss, parseCssText } from "./index.js";
 
 const encode = (css: string): Uint8Array => new TextEncoder().encode(css);
 const parse = (css: string): StyleSheet => parseCss(encode(css));
+
+void test("inline CSS preserves the byte parser's BOM and Unicode handling", () => {
+  for (const text of ['\ufeffp{color:red}', '\ufeff\ufeffa{height:1em}', 'b::before{content:"字😀\udfff\ud800"}']) {
+    assert.deepEqual(parseCssText(text), parse(text));
+  }
+});
+
+void test("escaped selector characters preserve following rules and layer boundaries", () => {
+  const escaped = [String.raw`.quote\'`, String.raw`.square\[`, String.raw`.brace\{`, String.raw`.semi\;`];
+  for (const selector of escaped) {
+    const sheet = parse(`@layer utilities {${selector} { color:red } .later { padding:16px }} .outside { width:10px }`);
+    assert.deepEqual(sheet.rules.map((rule) => rule.selector[0]?.text), [selector, ".later", ".outside"]);
+    assert.deepEqual(sheet.rules.map((rule) => rule.layer), [["utilities"], ["utilities"], undefined]);
+    assert.equal(sheet.rules[1]?.declarations[0]?.value, "16px");
+  }
+});
+
+void test("nested rules keep declaration order, parent specificity and layer paths", () => {
+  const sheet = parse(`
+    @layer base, theme;
+    #primary, .region {
+      color: blue;
+      --settings: {mode: list; rows: 3};
+      @layer theme {
+        @media all {
+          & > .item { color: green; }
+        }
+        --accent: lightgreen;
+      }
+      [data-text="&"] { display: block; }
+      color: red;
+    }
+  `);
+  const rules = sheet.rules.map(({ selector, declarations, specificity, layer }) => ({ subject: selector[0]?.text, declarations, specificity, layer }));
+  assert.deepEqual(rules.map((rule) => rule.subject), [
+    "#primary", ".region", ":is(#primary, .region) > .item", "#primary", ".region",
+    ':is(#primary, .region) [data-text="&"]', "#primary", ".region",
+  ]);
+  assert.deepEqual(rules[2]?.specificity, [1, 1, 0]);
+  assert.deepEqual(rules.slice(2, 5).map((rule) => rule.layer), [["theme"], ["theme"], ["theme"]]);
+  assert.deepEqual(rules[0]?.declarations.map(({ value }) => value), ["blue", "{mode: list; rows: 3}"]);
+  assert.equal(rules.at(-1)?.declarations[0]?.value, "red");
+});
 
 void test("Req 18.2: a simple rule parses into the Stylesheet IR", () => {
   const sheet = parse("div { color: red; width: 100px }");
@@ -99,6 +142,11 @@ void test("specificity counts ids, classes/attrs/pseudo-classes, and types/pseud
     ["a:hover", [0, 1, 1]],
     ["p::before", [0, 0, 2]],
     ["#a #b .c .d e", [2, 2, 1]],
+    ["::slotted(span)", [0, 0, 2]],
+    ["::slotted(.a)", [0, 1, 1]],
+    ["::part(tab)", [0, 0, 1]],
+    [":host(.dark)", [0, 2, 0]],
+    [":host-context(.dark)", [0, 2, 0]],
   ];
 
   for (const [selector, expected] of cases) {

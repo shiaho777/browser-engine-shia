@@ -34,9 +34,12 @@ void test("border shorthand tokens in any order", () => {
 void test("border shorthand with partial values", () => {
   const result = expandShorthand("border", "solid");
   assert.ok(result !== null);
-  assert.equal(result.length, 4); // only style for 4 edges
-  assert.equal(result[0]?.property, "border-top-style");
-  assert.equal(result[0]?.value, "solid");
+  assert.equal(result.length, 12);
+  assert.deepEqual(result.slice(0, 3), [
+    { property: "border-top-width", value: "medium" },
+    { property: "border-top-style", value: "solid" },
+    { property: "border-top-color", value: "currentcolor" },
+  ]);
 });
 
 void test("border shorthand with width keyword", () => {
@@ -128,7 +131,14 @@ void test("flex shorthand: auto", () => {
 
 void test("non-shorthand property returns null", () => {
   assert.equal(expandShorthand("color", "red"), null);
-  assert.equal(expandShorthand("padding", "1px"), null);
+  assert.equal(expandShorthand("padding-top", "1px"), null);
+  assert.deepEqual(expandShorthand("padding", "1px 2px"), [
+    { property: "padding-top", value: "1px" },
+    { property: "padding-right", value: "2px" },
+    { property: "padding-bottom", value: "1px" },
+    { property: "padding-left", value: "2px" },
+  ]);
+  assert.equal(expandShorthand("padding-inline", "2px -1px"), null);
   assert.equal(expandShorthand("display", "block"), null);
 });
 
@@ -281,6 +291,15 @@ void test("background: color-only expands to just background-color", () => {
   assert.equal(map.get("background-image"), "none");
 });
 
+void test("background recognizes the same named colors as background-color", () => {
+  const expanded = expandShorthand("background", "url(a.png) no-repeat rebeccapurple");
+  assert.ok(expanded);
+  const valueFor = (property: string) => expanded.find((declaration) => declaration.property === property)?.value;
+  assert.equal(valueFor("background-color"), "rebeccapurple");
+  assert.equal(valueFor("background-position"), "0% 0%");
+  assert.equal(expandShorthand("background", "lightgreen, url(a.png)"), null);
+});
+
 void test("background: url + repeat + position routes each token", () => {
   const r = expandShorthand("background", "url(bg.png) no-repeat center");
   assert.ok(r !== null);
@@ -289,7 +308,7 @@ void test("background: url + repeat + position routes each token", () => {
   assert.equal(map.get("background-repeat"), "no-repeat");
   assert.equal(map.get("background-position"), "center");
   assert.equal(map.get("background-size"), "auto");
-  assert.equal(map.get("background-color"), undefined, "no color in the layer");
+  assert.equal(map.get("background-color"), "transparent");
 });
 
 void test("background: position/size split on the slash", () => {

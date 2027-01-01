@@ -71,8 +71,11 @@
  * sanctioned inter-stage channel — so it never reaches across a stage boundary
  * (`local/no-cross-stage-import`).
  */
-import { deepFreeze, nodeId } from "@browser-engine/ir";
-import type { DomNode, DomNodeKind, DomTree, NodeId } from "@browser-engine/ir";
+import { decodeHTML, decodeHTMLAttribute } from "entities/decode";
+import { deepFreeze, nodeId, HTML_NAMESPACE, SVG_NAMESPACE, MATHML_NAMESPACE } from "@browser-engine/ir";
+import type { DocumentMode, DocumentTypeData, DomNode, DomNodeKind, DomTree, NodeId } from "@browser-engine/ir";
+import { classifyDoctype, parseDocumentType } from "./doctype-mode.js";
+import { decodeDocumentWithEncoding, decodeHtmlBytes, htmlMetaEncoding, type DocumentEncodingOptions } from "./document-encoding.js";
 
 export const PACKAGE_NAME = "@browser-engine/html-parser" as const;
 
@@ -81,6 +84,8 @@ export const PACKAGE_NAME = "@browser-engine/html-parser" as const;
 // are re-exported here so the package entry point exposes the full
 // parse/print/equivalence surface (task 5.2).
 export { serializeDom, domTreesEquivalent } from "./serialize.js";
+export { serializeDocumentType } from "./doctype-mode.js";
+export { decodeXmlDocument } from "./document-encoding.js";
 
 // ---------------------------------------------------------------------------
 // Recovery metric (Requirements 13.1, 13.2, 18.6)
@@ -108,6 +113,7 @@ export type RecoveryKind =
   | "mismatched-end-tag"
   /** An end tag for a void element (which can never be open). */
   | "end-tag-for-void-element"
+  | "unexpected-start-tag"
   /** An element still open when the input ended (closed implicitly). */
   | "unclosed-element";
 
@@ -134,11 +140,38 @@ export interface ParseResult {
   readonly mode: DocumentMode;
 }
 
+export type { DocumentMode } from "@browser-engine/ir";
+
 /**
- * A document's rendering mode (HTML §13.2.6.1 "Determining the document mode").
- * The engine's quirks-mode layout (Requirement 17.4) keys off this.
+ * Parser options. `allowDeclarativeShadowRoots` is the HTML parser flag of
+ * the same name: document loads default it on, so `<template shadowrootmode>`
+ * attaches a shadow root. Fragment APIs (`innerHTML`, `outerHTML`,
+ * `insertAdjacentHTML`) must pass `false` — the template then stays a
+ * template, which is what the fragment parsing algorithm requires.
  */
-export type DocumentMode = "no-quirks" | "quirks" | "limited-quirks";
+export interface HtmlParseOptions {
+  readonly allowDeclarativeShadowRoots?: boolean;
+  readonly fragment?: boolean;
+  readonly fragmentContext?: Pick<DomNode, "tag" | "namespaceURI" | "attrs">;
+  readonly documentMode?: DocumentMode;
+  readonly documentBytes?: DocumentEncodingOptions;
+}
+
+export function decodeHtmlDocument(
+  source: Uint8Array,
+  options: DocumentEncodingOptions = {},
+): { text: string; encoding: string; tentative: boolean } {
+  return decodeHtmlBytes(source, options, (prefix) => {
+    const tokens = tokenize(prefix, () => {}, { final: false, afterScript: Infinity, scriptEnd: 0 });
+    for (const token of tokens) {
+      if (token.position >= 1024) break;
+      if (token.type !== "start" || token.name !== "meta") continue;
+      const encoding = htmlMetaEncoding(token.attrs);
+      if (encoding !== undefined) return encoding;
+    }
+    return undefined;
+  });
+}
 
 /**
  * Parse a source byte stream into the {@link DomTree} IR (design.md §4.1, §6).
@@ -152,8 +185,53 @@ export type DocumentMode = "no-quirks" | "quirks" | "limited-quirks";
  * @param source raw bytes of the document, decoded as UTF-8.
  * @returns a frozen, branded {@link DomTree}.
  */
-export function parseHtml(source: Uint8Array): DomTree {
-  return parseHtmlWithMetrics(source).tree;
+export function parseHtml(source: Uint8Array, options?: HtmlParseOptions): DomTree {
+  return parseDocument(source, options, false).tree;
+}
+
+function normalizedText(source: string): string {
+  const text = source.charCodeAt(0) === 0xfeff ? source.slice(1) : source;
+  return text.replace(/[\ud800-\udfff]/gu, "\ufffd");
+}
+
+export function parseHtmlText(source: string, options?: Omit<HtmlParseOptions, "documentBytes">): DomTree {
+  return parseDecodedHtml(normalizedText(source), options, undefined, undefined, false).tree;
+}
+
+export function parseHtmlInto(source: string, target: Map<NodeId, DomNode>): NodeId {
+  if (target.size) throw new TypeError("Expected an empty DOM node map");
+  const text = normalizedText(source);
+  return buildTree(text, text.length, ignoreRecovery, true, false, undefined, undefined, undefined, undefined, target).root;
+}
+
+export function parseCompletedHtmlHead(source: Uint8Array, options: DocumentEncodingOptions): DomTree | undefined {
+  const decoded = decodeHtmlDocument(source, options);
+  if (decoded.tentative && source.byteLength < 1024) return undefined;
+  let possibleBoundary = false;
+  for (const candidate of decoded.text.matchAll(/<(\/?)([a-z][^\t\n\f\r />]*)[\t\n\f\r />]/gi)) {
+    const tag = candidate[2]?.toLowerCase();
+    if (tag !== undefined && (candidate[1] === "/" ? tag === "head" : startsDocumentBody(tag))) {
+      possibleBoundary = true;
+      break;
+    }
+  }
+  if (!possibleBoundary) return undefined;
+  const tokens = tokenize(decoded.text, () => {}, { final: false, afterScript: Infinity, scriptEnd: 0 });
+  let templateDepth = 0;
+  let headTextContainer: "noscript" | "noframes" | undefined;
+  for (const token of tokens) {
+    if (headTextContainer !== undefined) {
+      if (token.type === "end" && token.name === headTextContainer) headTextContainer = undefined;
+      continue;
+    }
+    if (token.type === "start" && (token.name === "noscript" || token.name === "noframes")) headTextContainer = token.name;
+    if (token.type === "start" && token.name === "template") templateDepth += 1;
+    if (token.type === "end" && token.name === "template") templateDepth = Math.max(0, templateDepth - 1);
+    const closesHead = token.type === "end" && token.name === "head" || token.type === "start" && startsDocumentBody(token.name);
+    if (templateDepth !== 0 || !closesHead) continue;
+    return parseDecodedHtml(decoded.text.slice(0, token.position), undefined, decoded.encoding, undefined, false).tree;
+  }
+  return undefined;
 }
 
 /**
@@ -176,18 +254,79 @@ export function detectDocumentMode(source: Uint8Array): DocumentMode {
  *
  * @param source raw bytes of the document, decoded as UTF-8.
  */
-export function parseHtmlWithMetrics(source: Uint8Array): ParseResult {
-  const html = new TextDecoder("utf-8").decode(source);
+export function parseHtmlWithMetrics(source: Uint8Array, options?: HtmlParseOptions): ParseResult {
+  return parseDocument(source, options, true);
+}
+
+const ignoreRecovery: RecordRecovery = () => {};
+
+function parseDocument(source: Uint8Array, options: HtmlParseOptions | undefined, metrics: boolean): ParseResult {
+  const document = options?.documentBytes === undefined || options.fragment === true
+    ? undefined : decodeHtmlDocument(source, options.documentBytes);
+  return parseDecodedHtml(document?.text ?? new TextDecoder().decode(source), options, document?.encoding,
+    document?.tentative === true ? source : undefined, metrics);
+}
+
+function parseDecodedHtml(html: string, options: HtmlParseOptions | undefined, encoding?: string, tentativeBytes?: Uint8Array,
+  metrics = true): ParseResult {
   const recoveries: RecoveryEvent[] = [];
-  const record = (kind: RecoveryKind, position: number, tag?: string): void => {
+  const record = !metrics ? ignoreRecovery : (kind: RecoveryKind, position: number, tag?: string): void => {
     recoveries.push(tag === undefined ? { kind, position } : { kind, tag, position });
   };
 
-  const tokens = tokenize(html, record);
-  const tree = buildTree(tokens, html.length, record);
-  const mode = determineDocumentMode(tokens);
+  const fragment = options?.fragment === true;
+  const context = fragment ? options.fragmentContext : undefined;
+  const contextTag = context?.namespaceURI === undefined || context.namespaceURI === HTML_NAMESPACE
+    ? context?.tag ?? "" : "";
+  const rcdata = RCDATA_ELEMENTS.has(contextTag);
+  const literal = rcdata || RAW_TEXT_ELEMENTS.has(contextTag) ||
+    ["iframe", "xmp", "noembed", "noframes", "noscript", "plaintext"].includes(contextTag);
+  const tokens: Token[] | string = literal && html !== ""
+    ? [{ type: "characters", data: (rcdata ? decodeHTML(html) : html).replaceAll("\0", "\ufffd"), position: 0 }]
+    : metrics ? tokenize(html, record) : html;
+  const allowDeclarativeShadowRoots = options?.allowDeclarativeShadowRoots ?? !fragment;
+  const mode = options?.documentMode ?? (typeof tokens === "string" ? undefined : determineDocumentMode(tokens));
+  const candidates: StartTagToken[] | undefined = tentativeBytes === undefined ? undefined : [];
+  const tree = buildTree(tokens, html.length, record, allowDeclarativeShadowRoots, fragment, fragment ? undefined : mode,
+    encoding, context, candidates);
 
-  return deepFreeze({ tree, recoveries, mode });
+  if (tentativeBytes !== undefined && candidates?.length) {
+    const htmlNode = tree.nodes.get(tree.root)?.children.map((id) => tree.nodes.get(id)).find((node) => node?.tag === "html");
+    const head = htmlNode?.children.map((id) => tree.nodes.get(id)).find((node) => node?.tag === "head");
+    const metadata = new Set((head?.children ?? []).map((id) => tree.nodes.get(id)).filter((node) => node?.tag === "meta").map((node) => node?.attrs));
+    if (metadata.size > 0) {
+      for (const token of candidates) {
+        if (!metadata.has(token.attrs)) continue;
+        const declared = htmlMetaEncoding(token.attrs);
+        if (declared === undefined) continue;
+        if (declared !== encoding) return parseDecodedHtml(decodeDocumentWithEncoding(tentativeBytes, declared).text, options, declared, undefined, metrics);
+        break;
+      }
+    }
+  }
+  return metrics ? deepFreeze({ tree, recoveries, mode: mode ?? "quirks" })
+    : { tree, recoveries, mode: mode ?? tree.nodes.get(tree.root)?.documentMode ?? "quirks" };
+}
+
+export function readHtmlInput(source: string, options: HtmlParseOptions, final: boolean, afterScript: number): {
+  tree: DomTree | null;
+  script: { node: NodeId; end: number } | null;
+} {
+  const scan = { final, afterScript, scriptEnd: 0 };
+  const ignore: RecordRecovery = () => {};
+  const tokens = tokenize(source, ignore, scan);
+  if (tokens.length === 0 && !final) return { tree: null, script: null };
+  const fragment = options.fragment === true;
+  const mode = fragment ? undefined : options.documentMode ?? determineDocumentMode(tokens);
+  const tree = buildTree(tokens, scan.scriptEnd || source.length, ignore,
+    options.allowDeclarativeShadowRoots ?? !fragment, fragment, mode);
+  let script: { node: NodeId; end: number } | null = null;
+  if (scan.scriptEnd !== 0) {
+    for (const [node, entry] of tree.nodes) {
+      if (entry.tag === "script") script = { node, end: scan.scriptEnd };
+    }
+  }
+  return { tree, script };
 }
 
 /**
@@ -195,13 +334,6 @@ export function parseHtmlWithMetrics(source: Uint8Array): ParseResult {
  * chunks in via {@link write} and polls {@link snapshot} for the DOM of the
  * bytes received so far. `finish()` produces the final parse (identical to
  * {@link parseHtmlWithMetrics} on the complete buffer).
- *
- * Honest model: a snapshot is the BATCH parse of the received prefix — the
- * same `tokenize`+`buildTree` pipeline re-runs on the accumulated bytes. The
- * contract an incremental engine guarantees (a well-formed partial tree that
- * converges to the full parse at EOF) holds exactly; the cost model does not
- * (real engines resume the tokenizer — we re-scan, O(bytes·snapshots)).
- * Snapshots are lazy: `write` only accumulates; parse work happens on poll.
  */
 export class IncrementalHtmlParser {
   #parts: Uint8Array[] = [];
@@ -211,13 +343,67 @@ export class IncrementalHtmlParser {
   #lastSnapshot: ParseResult | null = null;
   #final: ParseResult | null = null;
   #snapshotCount = 0;
+  #tree: DomTree | undefined;
+  #nextPreview = 1;
+  #stream: StreamingTree | null | undefined;
+  #consumed = 0;
+  #partIndex = 0;
+  #treeOnly = false;
+
+  static forTree(options?: HtmlParseOptions): Pick<IncrementalHtmlParser,
+      "write" | "pollTree" | "finishTree" | "receivedBytes" | "snapshots"> {
+    const parser = new IncrementalHtmlParser(options);
+    parser.#treeOnly = true;
+    return parser;
+  }
+
+  constructor(private readonly options?: HtmlParseOptions) {}
 
   /** Append a wire chunk. Throws once {@link finish} has run. */
   write(chunk: Uint8Array): void {
     if (this.#done) throw new Error("IncrementalHtmlParser: write() after finish()");
     if (chunk.byteLength === 0) return;
+    this.#tree = undefined;
+    this.#lastSnapshot = null;
     this.#parts.push(chunk);
     this.#received += chunk.byteLength;
+    if (this.#received <= 32768 || this.#stream === null || this.#stream && this.#received - this.#consumed < 32768) return;
+    if (this.#stream === undefined) {
+      const options = this.options;
+      if (options?.fragment || options?.documentBytes && !fixedUtf8(this.#collect(2048), options.documentBytes)) {
+        this.#stream = null;
+        return;
+      }
+      this.#stream = new StreamingTree(options);
+    }
+    this.#stream.write(this.#collect(this.#received - this.#consumed, this.#partIndex));
+    this.#consumed = this.#received;
+    if (this.#treeOnly) this.#parts.length = 0;
+    else this.#partIndex = this.#parts.length;
+  }
+
+  pollTree(): DomTree | undefined {
+    if (this.#tree || this.#done || this.#received < this.#nextPreview || this.#received > 32768) return this.#tree;
+    this.#tree = parseHtml(this.#collect(), this.options);
+    this.#snapshotCount++;
+    this.#nextPreview = this.#snapshotCount < 2 ? this.#received + 1 : Math.max(1024, this.#received * 2);
+    return this.#tree;
+  }
+
+  finishTree(): DomTree {
+    this.#done = true;
+    if (this.#tree) {
+      this.#stream = null;
+      if (this.#lastSnapshot || this.#treeOnly) this.#parts.length = 0;
+      return this.#tree;
+    }
+    const stream = this.#stream;
+    this.#stream = null;
+    this.#tree = stream
+      ? stream.finish(this.#collect(this.#received - this.#consumed, this.#partIndex))
+      : parseHtml(this.#collect(), this.options);
+    if (this.#treeOnly) this.#parts.length = 0;
+    return this.#tree;
   }
 
   get receivedBytes(): number {
@@ -234,13 +420,14 @@ export class IncrementalHtmlParser {
    * new bytes costs nothing. Returns null before any byte arrives.
    */
   snapshot(): ParseResult | null {
-    if (this.#done && this.#final !== null) return this.#final;
+    if (this.#done) return this.finish();
     if (this.#received === 0) return null;
     if (this.#lastSnapshotBytes === this.#received && this.#lastSnapshot !== null) {
       return this.#lastSnapshot;
     }
     const buf = this.#collect();
-    const result = parseHtmlWithMetrics(buf);
+    const result = parseHtmlWithMetrics(buf, this.options);
+    this.#tree = result.tree;
     this.#lastSnapshotBytes = this.#received;
     this.#lastSnapshot = result;
     this.#snapshotCount += 1;
@@ -254,80 +441,88 @@ export class IncrementalHtmlParser {
   finish(): ParseResult {
     if (this.#final !== null) return this.#final;
     this.#done = true;
-    this.#final = parseHtmlWithMetrics(this.#collect());
+    this.#stream = null;
+    this.#final = this.#lastSnapshot ?? parseHtmlWithMetrics(this.#collect(), this.options);
+    this.#parts.length = 0;
+    this.#tree = this.#final.tree;
     return this.#final;
   }
 
-  #collect(): Uint8Array {
-    if (this.#parts.length === 1) return this.#parts[0] as Uint8Array;
-    const out = new Uint8Array(this.#received);
-    let off = 0;
-    for (const p of this.#parts) {
-      out.set(p, off);
-      off += p.byteLength;
+  #collect(length = this.#received, start = 0): Uint8Array {
+    const first = this.#parts[start];
+    if (!first) return new Uint8Array();
+    if (first.byteLength >= length) return first.byteLength === length ? first : first.subarray(0, length);
+    let contiguous = first.byteLength;
+    for (let i = start + 1; i < this.#parts.length; i++) {
+      const next = this.#parts[i]!;
+      if (next.buffer !== first.buffer || next.byteOffset !== first.byteOffset + contiguous) break;
+      contiguous += next.byteLength;
+      if (contiguous >= length) return new Uint8Array(first.buffer, first.byteOffset, length);
+    }
+    const out = new Uint8Array(length);
+    for (let i = start, off = 0; off < length; i++) {
+      const part = this.#parts[i]!;
+      out.set(part.byteLength > length - off ? part.subarray(0, length - off) : part, off);
+      off += part.byteLength;
     }
     return out;
   }
 }
 
-/**
- * Determine the document rendering mode from the token stream (HTML §13.2.6.1,
- * a pragmatic subset; task 9.4 / Requirement 17.4):
- *
- *   - NO DOCTYPE at all ⇒ `"quirks"` (the classic "missing doctype" trigger).
- *   - `<!DOCTYPE html>` (just the name, no legacy public/system id) ⇒
- *     `"no-quirks"` (standards mode).
- *   - A legacy public id known to trigger almost-standards mode (the HTML4
- *     transitional / frameset ids WITH a system id) ⇒ `"limited-quirks"`.
- *   - Any other / older DOCTYPE (e.g. HTML 3.2, a public id without a system id)
- *     ⇒ `"quirks"`.
- *
- * Only the FIRST doctype token is consulted (a later one is a parse error and
- * ignored for mode purposes). Internal: the public entry is
- * {@link detectDocumentMode}, which parses raw bytes.
- */
-function determineDocumentMode(tokens: readonly Token[]): DocumentMode {
-  const doctype = tokens.find((t): t is DoctypeToken => t.type === "doctype");
-  if (doctype === undefined) {
-    return "quirks"; // no DOCTYPE ⇒ quirks mode.
-  }
-  return classifyDoctype(doctype.raw);
+function fixedUtf8(prefix: Uint8Array, options: DocumentEncodingOptions): boolean {
+  const encoding = decodeHtmlDocument(prefix, options);
+  return !encoding.tentative && encoding.encoding === "UTF-8";
 }
 
-/** Limited-quirks public-id prefixes (HTML §13.2.6.1, almost-standards mode). */
-const LIMITED_QUIRKS_PUBLIC_PREFIXES: readonly string[] = [
-  "-//w3c//dtd xhtml 1.0 frameset//",
-  "-//w3c//dtd xhtml 1.0 transitional//",
-];
+interface TokenCursor {
+  offset: number;
+  raw?: string;
+  attributes: ReturnType<typeof tokenAttributes>;
+}
 
-/** Classify a raw DOCTYPE string (the text between `<!` and `>`). */
-function classifyDoctype(raw: string): DocumentMode {
-  // Strip the leading `doctype` keyword and normalise whitespace/case.
-  const body = raw.replace(/^doctype/i, "").trim();
-  if (body.length === 0) {
-    return "quirks"; // `<!DOCTYPE>` with no name.
+class StreamingTree {
+  readonly #decoder = new TextDecoder();
+  readonly #builder: ReturnType<typeof treeBuilder>;
+  readonly #cursor: TokenCursor = { offset: 0, attributes: tokenAttributes() };
+  #tail = "";
+  #length = 0;
+  #retry = 0;
+
+  constructor(options?: HtmlParseOptions) {
+    this.#builder = treeBuilder(ignoreRecovery, options?.allowDeclarativeShadowRoots ?? true, false,
+      options?.documentMode, "UTF-8");
   }
 
-  const lower = body.toLowerCase();
-  // The modern, standards-mode doctype: just the name `html`, nothing else.
-  if (lower === "html") {
-    return "no-quirks";
-  }
-
-  // A doctype carrying a PUBLIC identifier: inspect it for the legacy forms.
-  const publicMatch = /public\s+("[^"]*"|'[^']*')(?:\s+("[^"]*"|'[^']*'))?/i.exec(body);
-  if (publicMatch !== undefined && publicMatch !== null) {
-    const publicId = (publicMatch[1] ?? "").slice(1, -1).toLowerCase();
-    const hasSystemId = publicMatch[2] !== undefined;
-    // The two transitional/frameset ids trigger limited-quirks ONLY when a
-    // system identifier is also present; otherwise they are full quirks.
-    if (hasSystemId && LIMITED_QUIRKS_PUBLIC_PREFIXES.some((p) => publicId.startsWith(p))) {
-      return "limited-quirks";
+  write(bytes: Uint8Array): void {
+    const chunk = this.#decoder.decode(bytes, { stream: true });
+    this.#length += chunk.length;
+    const text = this.#tail + chunk;
+    if (text.length < this.#retry) {
+      this.#tail = text;
+      return;
     }
-    return "quirks"; // any other public id (HTML 3.2, etc.) ⇒ quirks.
+    tokenize(text, ignoreRecovery, undefined, this.#builder, this.#cursor);
+    this.#tail = text.slice(this.#cursor.offset);
+    this.#retry = this.#tail.length > 16384 ? this.#tail.length * 2 : 0;
   }
 
-  // `<!DOCTYPE html SYSTEM "...">` and other non-`html`-only forms ⇒ quirks.
+  finish(bytes: Uint8Array): DomTree {
+    const last = this.#decoder.decode(bytes);
+    const text = this.#tail + last;
+    const raw = this.#cursor.raw;
+    const start = raw ? tokenizeRawText(text, 0, raw, { push: this.#builder.consume }, ignoreRecovery,
+      RCDATA_ELEMENTS.has(raw), true) : 0;
+    if (start < text.length) tokenize(text.slice(start), ignoreRecovery, undefined, this.#builder, undefined, this.#cursor.attributes);
+    return this.#builder.finish(this.#length + last.length);
+  }
+}
+
+function determineDocumentMode(tokens: readonly Token[]): DocumentMode {
+  for (const token of tokens) {
+    if (token.type === "comment") continue;
+    if (token.type === "characters" && /^[\t\n\f\r ]*$/.test(token.data)) continue;
+    return token.type === "doctype" ? classifyDoctype(token.raw, token.closed) : "quirks";
+  }
   return "quirks";
 }
 
@@ -383,8 +578,120 @@ const P_CLOSING_START_TAGS: ReadonlySet<string> = new Set([
  */
 const BUTTON_SCOPE_BOUNDARIES: ReadonlySet<string> = new Set([
   "html", "table", "caption", "td", "th", "marquee", "object",
-  "template", "button", "applet",
+  "template", "button", "applet", "#shadow-root",
 ]);
+
+/**
+ * Built-in elements that may host a shadow root (DOM "valid shadow host
+ * name"), plus any valid custom element name. `html` is intentionally absent.
+ */
+const SHADOW_HOST_TAGS: ReadonlySet<string> = new Set([
+  "article", "aside", "blockquote", "body", "div", "footer",
+  "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav",
+  "p", "section", "span",
+]);
+
+/** Hyphenated SVG/MathML names that are not custom elements (HTML §4.13). */
+const CE_RESERVED_NAMES: ReadonlySet<string> = new Set([
+  "annotation-xml", "color-profile", "font-face", "font-face-src",
+  "font-face-uri", "font-face-format", "font-face-name", "missing-glyph",
+]);
+
+const FOREIGN_HTML_START_TAGS = new Set([
+  "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed",
+  "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing", "menu", "meta",
+  "nobr", "ol", "p", "pre", "ruby", "s", "small", "span", "strong", "strike", "sub", "sup", "table",
+  "tt", "u", "ul", "var",
+]);
+const SVG_HTML_INTEGRATION_TAGS = new Set(["foreignObject", "desc", "title"]);
+const MATH_TEXT_INTEGRATION_TAGS = new Set(["mi", "mo", "mn", "ms", "mtext"]);
+const SVG_TAG_CASE = new Map([
+  "altGlyph", "altGlyphDef", "altGlyphItem", "animateColor", "animateMotion", "animateTransform", "clipPath", "feBlend",
+  "feColorMatrix", "feComponentTransfer", "feComposite", "feConvolveMatrix", "feDiffuseLighting", "feDisplacementMap",
+  "feDistantLight", "feDropShadow", "feFlood", "feFuncA", "feFuncB", "feFuncG", "feFuncR", "feGaussianBlur", "feImage",
+  "feMerge", "feMergeNode", "feMorphology", "feOffset", "fePointLight", "feSpecularLighting", "feSpotLight", "feTile",
+  "feTurbulence", "foreignObject", "glyphRef", "linearGradient", "radialGradient", "textPath",
+].map(name => [name.toLowerCase(), name]));
+const SVG_ATTRIBUTE_CASE = new Map([
+  "attributeName", "attributeType", "baseFrequency", "baseProfile", "calcMode", "clipPathUnits", "diffuseConstant", "edgeMode",
+  "filterUnits", "glyphRef", "gradientTransform", "gradientUnits", "kernelMatrix", "kernelUnitLength", "keyPoints", "keySplines",
+  "keyTimes", "lengthAdjust", "limitingConeAngle", "markerHeight", "markerUnits", "markerWidth", "maskContentUnits", "maskUnits",
+  "numOctaves", "pathLength", "patternContentUnits", "patternTransform", "patternUnits", "pointsAtX", "pointsAtY", "pointsAtZ",
+  "preserveAlpha", "preserveAspectRatio", "primitiveUnits", "refX", "refY", "repeatCount", "repeatDur", "requiredExtensions",
+  "requiredFeatures", "specularConstant", "specularExponent", "spreadMethod", "startOffset", "stdDeviation", "stitchTiles",
+  "surfaceScale", "systemLanguage", "tableValues", "targetX", "targetY", "textLength", "viewBox", "viewTarget", "xChannelSelector",
+  "yChannelSelector", "zoomAndPan",
+].map(name => [name.toLowerCase(), name]));
+
+function isHtmlIntegrationPoint(node: Pick<DomNode, "namespaceURI" | "tag" | "attrs">): boolean {
+  return node.namespaceURI === SVG_NAMESPACE && SVG_HTML_INTEGRATION_TAGS.has(node.tag ?? "") ||
+    node.namespaceURI === MATHML_NAMESPACE && node.tag === "annotation-xml" &&
+      /^(text\/html|application\/xhtml\+xml)$/i.test(node.attrs?.get("encoding") ?? "");
+}
+
+function isMathTextIntegrationPoint(node: Pick<DomNode, "namespaceURI" | "tag">): boolean {
+  return node.namespaceURI === MATHML_NAMESPACE && MATH_TEXT_INTEGRATION_TAGS.has(node.tag ?? "");
+}
+
+function opensInForeignNamespace(parent: Pick<DomNode, "namespaceURI" | "tag" | "attrs">, name: string): boolean {
+  if (parent.namespaceURI === undefined || parent.namespaceURI === HTML_NAMESPACE || isHtmlIntegrationPoint(parent)) return false;
+  if (parent.namespaceURI === MATHML_NAMESPACE && parent.tag === "annotation-xml" && name === "svg") return false;
+  return !isMathTextIntegrationPoint(parent) || name === "mglyph" || name === "malignmark";
+}
+
+/** HTML valid custom element name (ASCII-lower start, contains `-`, not reserved). */
+function isValidCustomElementName(local: string): boolean {
+  if (local.length === 0 || CE_RESERVED_NAMES.has(local)) return false;
+  const first = local.codePointAt(0) ?? 0;
+  if (first < 0x61 || first > 0x7a) return false;
+  let hasHyphen = false;
+  for (let i = 0; i < local.length; ) {
+    const cp = local.codePointAt(i) ?? 0;
+    if (cp >= 0x41 && cp <= 0x5a) return false;
+    if (cp === 0x2d) hasHyphen = true;
+    if (cp === 0 || cp === 0x2f || cp === 0x3e || cp === 0x09 || cp === 0x0a || cp === 0x0c || cp === 0x0d || cp === 0x20) {
+      return false;
+    }
+    i += cp > 0xffff ? 2 : 1;
+  }
+  return hasHyphen;
+}
+
+function isShadowHostTag(tag: string): boolean {
+  return SHADOW_HOST_TAGS.has(tag) || isValidCustomElementName(tag);
+}
+
+/**
+ * `shadowrootmode` is an enumerated attribute: only the ASCII
+ * case-insensitive keywords `open` and `closed` attach a shadow root.
+ * Anything else (missing, empty, unknown) is the none state.
+ */
+function declarativeShadowMode(attrs: ReadonlyMap<string, string>): "open" | "closed" | null {
+  const raw = attrs.get("shadowrootmode");
+  if (raw === undefined) return null;
+  const value = raw.toLowerCase();
+  if (value === "open" || value === "closed") return value;
+  return null;
+}
+
+/** Shadow-root attributes recorded on the `#shadow-root` node (not the template). */
+function declarativeShadowAttrs(
+  attrs: ReadonlyMap<string, string>,
+  mode: "open" | "closed",
+): Map<string, string> {
+  const out = new Map<string, string>();
+  out.set("mode", mode);
+  if (attrs.has("shadowrootdelegatesfocus")) out.set("delegatesFocus", "true");
+  if (attrs.has("shadowrootserializable")) out.set("serializable", "true");
+  if (attrs.has("shadowrootclonable")) out.set("clonable", "true");
+  const assignment = attrs.get("shadowrootslotassignment");
+  out.set(
+    "slotAssignment",
+    assignment !== undefined && assignment.toLowerCase() === "manual" ? "manual" : "named",
+  );
+  if (attrs.has("shadowrootcustomelementregistry")) out.set("customElementRegistry", "");
+  return out;
+}
 
 /** Whitespace characters that terminate a tag/attribute name (HTML §13.2.5). */
 function isSpace(ch: string): boolean {
@@ -434,6 +741,7 @@ interface CommentToken {
 interface DoctypeToken {
   readonly type: "doctype";
   readonly position: number;
+  readonly closed: boolean;
   /** The raw DOCTYPE contents between `<!` and `>` (e.g. `doctype html`). */
   readonly raw: string;
 }
@@ -448,6 +756,39 @@ type Token =
 /** Signature of the recovery-recording callback threaded through both stages. */
 type RecordRecovery = (kind: RecoveryKind, position: number, tag?: string) => void;
 
+interface StartPattern {
+  prefix: string;
+  tag: string;
+  attribute: string | undefined;
+  quote: string;
+}
+
+function tokenAttributes() {
+  return { empty: sealedAttributes(new Map<string, string>()), classes: new Map<string, ReadonlyMap<string, string>>(),
+    starts: [] as (StartPattern | undefined)[] };
+}
+
+function rememberStart(html: string, start: number, token: StartTagToken, patterns: (StartPattern | undefined)[]): void {
+  const tag = token.name;
+  if (token.selfClosing || token.attrs.size > 1 || !directElement(tag)) return;
+  let prefix = "<" + tag;
+  const attribute = token.attrs.size ? token.attrs.keys().next().value : undefined;
+  let quote = "";
+  if (attribute !== undefined) {
+    if (attribute === "class" || attribute.length > 32) return;
+    prefix += " " + attribute + "=";
+    quote = html[start + prefix.length] ?? "";
+    if (quote !== '"' && quote !== "'") return;
+    prefix += quote;
+  } else prefix += ">";
+  if (html.startsWith(prefix, start)) patterns[tag.charCodeAt(0)] = { prefix, tag, attribute, quote };
+}
+
+function directElement(name: string): boolean {
+  return name === "a" || name === "span" || name === "strong" || name === "em" || name === "code" ||
+    name === "b" || name === "li" || name === "i" || name === "small" || name === "label" || name === "time";
+}
+
 /**
  * Run the HTML tokenizer over `html`, returning the token stream. The tree
  * builder decides RAWTEXT/RCDATA transitions, so the tokenizer exposes a hook
@@ -455,10 +796,20 @@ type RecordRecovery = (kind: RecoveryKind, position: number, tag?: string) => vo
  * emitted, this function itself switches the relevant state (it knows the
  * element categories), keeping a single pass.
  */
-function tokenize(html: string, record: RecordRecovery): Token[] {
+function tokenize(html: string, record: RecordRecovery, scan?: { final: boolean; afterScript: number; scriptEnd: number },
+  builder?: ReturnType<typeof treeBuilder>, cursor?: TokenCursor,
+  attributes = cursor?.attributes ?? tokenAttributes()): Token[] {
+  const partial = cursor !== undefined || scan?.final === false;
   const tokens: Token[] = [];
+  const sink = builder ? { push: builder.consume } : tokens;
   const len = html.length;
   let i = 0;
+  if (cursor?.raw) {
+    const raw = cursor.raw;
+    delete cursor.raw;
+    i = tokenizeRawText(html, 0, raw, sink, record, RCDATA_ELEMENTS.has(raw), false, cursor);
+    if (cursor.raw) return tokens;
+  }
 
   /** Accumulator for the current run of character data. */
   let textStart = -1;
@@ -466,7 +817,8 @@ function tokenize(html: string, record: RecordRecovery): Token[] {
 
   const flushText = (): void => {
     if (textBuf.length > 0) {
-      tokens.push({ type: "characters", data: textBuf, position: textStart });
+      if (builder) builder.characters(textBuf);
+      else tokens.push({ type: "characters", data: textBuf, position: textStart });
     }
     textBuf = "";
     textStart = -1;
@@ -483,25 +835,39 @@ function tokenize(html: string, record: RecordRecovery): Token[] {
 
     if (ch !== "<") {
       // ---- data state: consume a run up to the next '<' -------------------
-      let j = i + 1;
-      while (j < len && html[j] !== "<") j += 1;
-      pushText(decodeEntities(html.slice(i, j)), i);
+      const nextTag = html.indexOf("<", i + 1);
+      const j = nextTag < 0 ? len : nextTag;
+      if (cursor && j === len) break;
+      let text = html.slice(i, j);
+      if (scan?.final === false && j === len) text = text.replace(/&(?:#x[\da-f]*|#\d*|[a-z][a-z\d]*|)$/i, "");
+      pushText(text.includes("&") ? decodeHTML(text) : text, i);
       i = j;
       continue;
     }
 
     // ch === "<": markup. Decide which construct by the next character.
     const next = html[i + 1];
+    if (partial && next === undefined) break;
 
     if (next === "!") {
       flushText();
-      i = tokenizeMarkupDeclaration(html, i, tokens, record);
+      if (partial && (html.startsWith("<!--", i)
+        ? html.indexOf("-->", i + 4) === -1 : html.indexOf(">", i + 2) === -1)) break;
+      i = tokenizeMarkupDeclaration(html, i, sink, record);
       continue;
     }
 
     if (next === "/") {
       flushText();
-      i = tokenizeEndTag(html, i, tokens, record);
+      if (builder) {
+        const end = builder.closeCurrent(html, i);
+        if (end !== undefined) {
+          i = end;
+          continue;
+        }
+      }
+      if (partial && html.indexOf(">", i + 2) === -1) break;
+      i = tokenizeEndTag(html, i, sink, record);
       continue;
     }
 
@@ -510,16 +876,29 @@ function tokenize(html: string, record: RecordRecovery): Token[] {
       flushText();
       record("bogus-comment", i);
       const end = html.indexOf(">", i);
+      if (partial && end === -1) break;
       const stop = end === -1 ? len : end;
-      tokens.push({ type: "comment", data: html.slice(i + 1, stop), position: i });
+      sink.push({ type: "comment", data: html.slice(i + 1, stop), position: i });
       i = end === -1 ? len : end + 1;
       continue;
     }
 
     if (next !== undefined && isAsciiAlpha(next)) {
       flushText();
-      const result = tokenizeStartTag(html, i, record);
-      tokens.push(result.token);
+      if (builder) {
+        const pattern = attributes.starts[html.charCodeAt(i + 1)];
+        if (pattern && html.startsWith(pattern.prefix, i)) {
+          const end = builder.openPattern(html, i + pattern.prefix.length, pattern, attributes.empty);
+          if (end !== undefined) {
+            i = end;
+            continue;
+          }
+        }
+      }
+      const result = tokenizeStartTag(html, i, record, attributes);
+      if ((scan || cursor) && !result.closed) break;
+      if (builder) rememberStart(html, i, result.token, attributes.starts);
+      sink.push(result.token);
       i = result.nextIndex;
 
       // The tokenizer owns RAWTEXT/RCDATA: after a non-self-closing raw-text or
@@ -528,9 +907,17 @@ function tokenize(html: string, record: RecordRecovery): Token[] {
       if (!result.token.selfClosing) {
         const name = result.token.name;
         if (RAW_TEXT_ELEMENTS.has(name)) {
-          i = tokenizeRawText(html, i, name, tokens, record, false);
+          const previous = tokens.length;
+          i = tokenizeRawText(html, i, name, sink, record, false, !partial, cursor);
+          if (cursor?.raw) return tokens;
+          if (scan !== undefined && name === "script" && i > scan.afterScript &&
+              tokens.length > previous && tokens.at(-1)?.type === "end" && html[i - 1] === ">") {
+            scan.scriptEnd = i;
+            break;
+          }
         } else if (RCDATA_ELEMENTS.has(name)) {
-          i = tokenizeRawText(html, i, name, tokens, record, true);
+          i = tokenizeRawText(html, i, name, sink, record, true, !partial, cursor);
+          if (cursor?.raw) return tokens;
         }
       }
       continue;
@@ -543,7 +930,8 @@ function tokenize(html: string, record: RecordRecovery): Token[] {
     i += 1;
   }
 
-  flushText();
+  if (cursor) cursor.offset = textStart < 0 ? i : textStart;
+  else flushText();
   return tokens;
 }
 
@@ -555,7 +943,7 @@ function tokenize(html: string, record: RecordRecovery): Token[] {
 function tokenizeMarkupDeclaration(
   html: string,
   start: number,
-  tokens: Token[],
+  tokens: { push(token: Token): void },
   record: RecordRecovery,
 ): number {
   const len = html.length;
@@ -576,7 +964,7 @@ function tokenizeMarkupDeclaration(
   if (/^<!doctype/i.test(html.slice(start, start + 9))) {
     const end = html.indexOf(">", start);
     const stop = end === -1 ? len : end;
-    tokens.push({ type: "doctype", position: start, raw: html.slice(start + 2, stop) });
+    tokens.push({ type: "doctype", position: start, raw: html.slice(start + 2, stop), closed: end !== -1 });
     return end === -1 ? len : end + 1;
   }
 
@@ -595,7 +983,7 @@ function tokenizeMarkupDeclaration(
 function tokenizeEndTag(
   html: string,
   start: number,
-  tokens: Token[],
+  tokens: { push(token: Token): void },
   record: RecordRecovery,
 ): number {
   const len = html.length;
@@ -646,6 +1034,7 @@ function tokenizeEndTag(
 interface StartTagResult {
   readonly token: StartTagToken;
   readonly nextIndex: number;
+  readonly closed: boolean;
 }
 
 /**
@@ -654,7 +1043,17 @@ interface StartTagResult {
  * entity-decoded, first declaration of a duplicate attribute wins (HTML parse
  * error on the duplicate, but we keep the first quietly to match the DOM).
  */
-function tokenizeStartTag(html: string, start: number, record: RecordRecovery): StartTagResult {
+function rejectAttributeWrite(): never {
+  throw new TypeError("Parsed attributes are read-only");
+}
+
+function sealedAttributes(map: Map<string, string>): ReadonlyMap<string, string> {
+  const method = { value: rejectAttributeWrite };
+  return Object.freeze(Object.defineProperties(map, { set: method, delete: method, clear: method }));
+}
+
+function tokenizeStartTag(html: string, start: number, record: RecordRecovery,
+  shared: { empty: ReadonlyMap<string, string>; classes: Map<string, ReadonlyMap<string, string>> }): StartTagResult {
   const len = html.length;
   let i = start + 1;
 
@@ -666,8 +1065,12 @@ function tokenizeStartTag(html: string, start: number, record: RecordRecovery): 
     i += 1;
   }
   const name = html.slice(nameStart, i).toLowerCase();
+  if (html[i] === ">") {
+    return { token: { type: "start", name, attrs: shared.empty, selfClosing: false, position: start },
+      nextIndex: i + 1, closed: true };
+  }
 
-  const attrs = new Map<string, string>();
+  let attrs: Map<string, string> | undefined;
   let selfClosing = false;
 
   // ---- attribute list -----------------------------------------------------
@@ -681,7 +1084,7 @@ function tokenizeStartTag(html: string, start: number, record: RecordRecovery): 
     const c = html[i];
     if (c === ">") {
       i += 1;
-      return { token: { type: "start", name, attrs, selfClosing, position: start }, nextIndex: i };
+      return { token: { type: "start", name, attrs: attrs ?? shared.empty, selfClosing, position: start }, nextIndex: i, closed: true };
     }
     if (c === "/") {
       // Self-closing solidus. Spec: only meaningful right before '>'.
@@ -691,8 +1094,9 @@ function tokenizeStartTag(html: string, start: number, record: RecordRecovery): 
         selfClosing = true;
         i += 1;
         return {
-          token: { type: "start", name, attrs, selfClosing, position: start },
+          token: { type: "start", name, attrs: attrs ?? shared.empty, selfClosing, position: start },
           nextIndex: i,
+          closed: true,
         };
       }
       // A stray '/' not before '>': treat as an attribute-name boundary.
@@ -722,7 +1126,8 @@ function tokenizeStartTag(html: string, start: number, record: RecordRecovery): 
         const valueStart = i + 1;
         const close = html.indexOf(quote, valueStart);
         const valueEnd = close === -1 ? len : close;
-        value = decodeEntities(html.slice(valueStart, valueEnd));
+        value = html.slice(valueStart, valueEnd);
+        if (value.includes("&")) value = decodeHTMLAttribute(value);
         if (close === -1) record("eof-in-tag", start, name);
         i = close === -1 ? len : close + 1;
       } else {
@@ -732,18 +1137,28 @@ function tokenizeStartTag(html: string, start: number, record: RecordRecovery): 
           if (isSpace(v) || v === ">") break;
           i += 1;
         }
-        value = decodeEntities(html.slice(valueStart, i));
+        value = html.slice(valueStart, i);
+        if (value.includes("&")) value = decodeHTMLAttribute(value);
       }
     }
 
-    if (attrName.length > 0 && !attrs.has(attrName)) {
+    if (!attrs && attrName === "class" && value.length <= 128 && html[i] === ">") {
+      let cached = shared.classes.get(value);
+      if (!cached && shared.classes.size < 64) {
+        cached = sealedAttributes(new Map([["class", value]]));
+        shared.classes.set(value, cached);
+      }
+      if (cached) return { token: { type: "start", name, attrs: cached, selfClosing, position: start },
+        nextIndex: i + 1, closed: true };
+    }
+    if (attrName.length > 0 && !attrs?.has(attrName)) {
       // A valueless attribute carries the empty string (HTML boolean attr).
-      attrs.set(attrName, hasValue ? value : "");
+      (attrs ??= new Map<string, string>()).set(attrName, hasValue ? value : "");
     }
   }
 
   // Reached EOF inside the tag.
-  return { token: { type: "start", name, attrs, selfClosing, position: start }, nextIndex: len };
+  return { token: { type: "start", name, attrs: attrs ?? shared.empty, selfClosing, position: start }, nextIndex: len, closed: false };
 }
 
 /**
@@ -756,22 +1171,32 @@ function tokenizeRawText(
   html: string,
   start: number,
   name: string,
-  tokens: Token[],
+  tokens: { push(token: Token): void },
   record: RecordRecovery,
   decodeRefs: boolean,
+  final: boolean,
+  cursor?: TokenCursor,
 ): number {
   const len = html.length;
-  const lower = html.toLowerCase();
-  const close = `</${name}`;
-  const idx = lower.indexOf(close, start);
+  const tag = new RegExp(`</${name}(?=[\\t\\n\\f\\r />])`, "gi");
+  tag.lastIndex = start;
+  const idx = tag.exec(html)?.index ?? -1;
+  const gt = idx === -1 ? -1 : html.indexOf(">", idx);
 
-  if (idx === -1) {
+  if (gt === -1) {
+    if (!final) {
+      if (cursor) {
+        cursor.raw = name;
+        cursor.offset = start;
+      }
+      return len;
+    }
     // No end tag before EOF: take the rest as content, leave element open.
     const content = html.slice(start);
     if (content.length > 0) {
       tokens.push({
         type: "characters",
-        data: decodeRefs ? decodeEntities(content) : content,
+        data: decodeRefs ? decodeHTML(content) : content,
         position: start,
       });
     }
@@ -783,13 +1208,12 @@ function tokenizeRawText(
   if (content.length > 0) {
     tokens.push({
       type: "characters",
-      data: decodeRefs ? decodeEntities(content) : content,
+      data: decodeRefs ? decodeHTML(content) : content,
       position: start,
     });
   }
   tokens.push({ type: "end", name, position: idx });
-  const gt = html.indexOf(">", idx);
-  return gt === -1 ? len : gt + 1;
+  return gt + 1;
 }
 
 // ===========================================================================
@@ -802,10 +1226,16 @@ interface MutableNode {
   readonly id: NodeId;
   readonly kind: DomNodeKind;
   tag?: string;
+  namespaceURI?: string;
   attrs?: ReadonlyMap<string, string>;
   text?: string;
-  readonly children: NodeId[];
+  children: NodeId[];
   readonly parent: NodeId | null;
+  /** Host only: side-attached `#shadow-root` (never listed in `children`). */
+  shadow?: NodeId;
+  documentType?: DocumentTypeData;
+  /** Set on a `#shadow-root` opened by `<template shadowrootmode>`. `</template>` pops it. */
+  declarativeTemplate?: boolean;
 }
 
 /**
@@ -817,11 +1247,40 @@ interface MutableNode {
  * @param eofPos   the source length (position attributed to EOF recoveries).
  * @param record   the recovery-recording callback.
  */
-function buildTree(tokens: readonly Token[], eofPos: number, record: RecordRecovery): DomTree {
+function buildTree(
+  tokens: Token[] | string,
+  eofPos: number,
+  record: RecordRecovery,
+  allowDeclarativeShadowRoots: boolean,
+  fragment: boolean,
+  documentMode: DocumentMode | undefined,
+  documentEncoding?: string,
+  context?: HtmlParseOptions["fragmentContext"],
+  candidates?: StartTagToken[],
+  target?: Map<NodeId, DomNode>,
+): DomTree {
+  const builder = treeBuilder(record, allowDeclarativeShadowRoots, fragment, documentMode, documentEncoding, context, candidates);
+  if (typeof tokens === "string") tokenize(tokens, record, undefined, builder);
+  else {
+    for (const token of tokens) builder.consume(token);
+    tokens.length = 0;
+  }
+  return builder.finish(eofPos, target);
+}
+
+function treeBuilder(record: RecordRecovery, allowDeclarativeShadowRoots: boolean, fragment: boolean,
+  documentMode: DocumentMode | undefined, documentEncoding?: string,
+  context?: HtmlParseOptions["fragmentContext"], candidates?: StartTagToken[]) {
   const nodes: MutableNode[] = [];
+  const impliedAttributes = sealedAttributes(new Map<string, string>());
 
   const create = (kind: DomNodeKind, parent: NodeId | null): MutableNode => {
-    const node: MutableNode = { id: nodeId(nodes.length), kind, children: [], parent };
+    const id = nodeId(nodes.length);
+    const node: MutableNode = kind === "text" || kind === "comment"
+      ? { id, kind, text: "", children: noChildren, parent }
+      : kind === "element"
+        ? { id, kind, tag: "", attrs: impliedAttributes, children: noChildren, parent }
+        : { id, kind, children: [], parent };
     nodes.push(node);
     return node;
   };
@@ -832,16 +1291,49 @@ function buildTree(tokens: readonly Token[], eofPos: number, record: RecordRecov
 
   const appendChildTo = (parent: MutableNode, kind: DomNodeKind): MutableNode => {
     const node = create(kind, parent.id);
-    parent.children.push(node.id);
+    const list = parent.children;
+    if (!list.length) parent.children = [node.id];
+    else if (list.length === 1) parent.children = [list[0]!, node.id];
+    else list.push(node.id);
     return node;
   };
 
-  /** Does the open-element stack hold an element named `name`? */
-  const hasOpenElement = (name: string): boolean => {
+  /**
+   * Index of the nearest open `name`, or -1 when none exists before a
+   * `<template>` / declarative shadow root. Those are "in scope" boundaries:
+   * an end tag inside a shadow tree must not close the host's ancestors.
+   */
+  const nearestInTemplateScope = (name: string): number => {
     for (let k = stack.length - 1; k >= 1; k -= 1) {
-      if (stack[k]?.tag === name) return true;
+      const tag = stack[k]?.tag;
+      if (tag?.toLowerCase() === name) return k;
+      if (tag === "template" || tag === "#shadow-root") return -1;
     }
-    return false;
+    return -1;
+  };
+
+  /**
+   * Attach a declarative shadow root to the current element and push it as
+   * the insertion parent. Returns false when the template must be inserted
+   * as an ordinary `<template>` (flag off, mode none, host already has a
+   * shadow, or the host cannot have one). The template element itself is
+   * not inserted — its contents are the shadow root (HTML §13.2.6.4.7).
+   */
+  const tryAttachDeclarativeShadow = (token: StartTagToken): boolean => {
+    if (!allowDeclarativeShadowRoots) return false;
+    const mode = declarativeShadowMode(token.attrs);
+    if (mode === null) return false;
+    const host = top();
+    if (host.kind !== "element" || host.tag === undefined || host.tag === "#shadow-root") return false;
+    if (host.namespaceURI !== undefined && host.namespaceURI !== HTML_NAMESPACE) return false;
+    if (host.shadow !== undefined || !isShadowHostTag(host.tag)) return false;
+    const shadow = create("element", host.id);
+    shadow.tag = "#shadow-root";
+    shadow.declarativeTemplate = true;
+    shadow.attrs = declarativeShadowAttrs(token.attrs, mode);
+    host.shadow = shadow.id;
+    stack.push(shadow);
+    return true;
   };
 
   /** "Has a `<p>` in button scope" (HTML scope rules, used for p auto-close). */
@@ -863,7 +1355,7 @@ function buildTree(tokens: readonly Token[], eofPos: number, record: RecordRecov
   const closeNamedElement = (name: string, position: number): boolean => {
     let target = -1;
     for (let k = stack.length - 1; k >= 1; k -= 1) {
-      if (stack[k]?.tag === name) {
+      if (stack[k]?.tag?.toLowerCase() === name) {
         target = k;
         break;
       }
@@ -933,21 +1425,16 @@ function buildTree(tokens: readonly Token[], eofPos: number, record: RecordRecov
       if (top().tag === "optgroup") stack.pop();
       return;
     }
-    if ((name === "tr") && current === "tr") {
-      stack.pop();
-      return;
-    }
-    if ((name === "td" || name === "th") && (current === "td" || current === "th")) {
-      stack.pop();
-      return;
-    }
-    if ((name === "thead" || name === "tbody" || name === "tfoot")) {
-      // Close an open cell/row/section before a new table section.
-      while (
-        stack.length > 1 &&
-        ["td", "th", "tr", "thead", "tbody", "tfoot"].includes(top().tag ?? "")
-      ) {
-        stack.pop();
+    const cell = name === "td" || name === "th";
+    const row = name === "tr";
+    const section = ["thead", "tbody", "tfoot", "caption", "colgroup", "col"].includes(name);
+    if (cell || row || section) {
+      for (let k = stack.length - 1; k >= 1; k--) {
+        const tag = stack[k]?.tag;
+        if (tag === "table" || tag === "template" || tag === "#shadow-root") break;
+        if (tag === "td" || tag === "th" || (row || section) && tag === "tr" ||
+          section && ["thead", "tbody", "tfoot", "caption"].includes(tag ?? "") ||
+          name !== "col" && tag === "colgroup") stack.length = k;
       }
       return;
     }
@@ -957,18 +1444,82 @@ function buildTree(tokens: readonly Token[], eofPos: number, record: RecordRecov
     }
   };
 
-  // ---- main token loop ----------------------------------------------------
-  for (const token of tokens) {
+  const inDocumentHead = (): boolean => {
+    const head = top();
+    if (fragment || head.tag !== "head" || head.parent === null) return false;
+    const parent = nodes[head.parent];
+    return parent === root || (parent?.tag === "html" && parent.parent === root.id);
+  };
+  let canInsertDoctype = !fragment;
+  const characters = (data: string): void => {
+    if ((canInsertDoctype || !fragment && documentMode === undefined) && /[^\t\n\f\r ]/.test(data)) {
+      canInsertDoctype = false;
+      if (!fragment) documentMode ??= "quirks";
+    }
+    if (inDocumentHead()) {
+      const firstContent = data.search(/[^\t\n\f\r ]/);
+      if (firstContent !== -1) {
+        if (firstContent > 0) appendChildTo(top(), "text").text = data.slice(0, firstContent);
+        stack.pop();
+        data = data.slice(firstContent);
+      }
+    }
+    appendChildTo(top(), "text").text = data;
+  };
+  const openPattern = (html: string, end: number, pattern: StartPattern,
+    empty: ReadonlyMap<string, string>): number | undefined => {
+    const parent = top();
+    const { tag, attribute, quote } = pattern;
+    if (parent === root || parent.namespaceURI !== undefined || parent.tag === "head" ||
+        tag === "li" && parent.tag === "li") return;
+    let attrs = empty;
+    if (attribute !== undefined) {
+      const close = html.indexOf(quote, end);
+      if (close === -1 || html[close + 1] !== ">") return;
+      const value = html.slice(end, close);
+      attrs = new Map<string, string>().set(attribute, value.includes("&") ? decodeHTMLAttribute(value) : value);
+      end = close + 2;
+    }
+    const element = appendChildTo(parent, "element");
+    element.tag = tag;
+    element.attrs = attrs;
+    const next = html.indexOf("<", end);
+    if (next >= end && html[next + 1] === "/" && html[next + tag.length + 2] === ">" && html.startsWith(tag, next + 2)) {
+      if (next > end) {
+        const text = html.slice(end, next);
+        appendChildTo(element, "text").text = text.includes("&") ? decodeHTML(text) : text;
+      }
+      return next + tag.length + 3;
+    }
+    stack.push(element);
+    return end;
+  };
+  const closeCurrent = (html: string, start: number): number | undefined => {
+    const current = top();
+    const name = current.tag;
+    if (!name || current.namespaceURI !== undefined || name === "template" || current.declarativeTemplate ||
+        name === "head" || html[start + 2 + name.length] !== ">" || !html.startsWith(name, start + 2)) return;
+    stack.pop();
+    return start + 3 + name.length;
+  };
+  const consume = (token: Token): void => {
+    if (!fragment && documentMode === undefined && token.type !== "comment" &&
+        (token.type !== "characters" || /[^\t\n\f\r ]/.test(token.data))) {
+      documentMode = token.type === "doctype" ? classifyDoctype(token.raw, token.closed) : "quirks";
+    }
+    if (candidates) {
+      if (token.type === "end" && token.name === "head") candidates = undefined;
+      else if (token.type === "start" && token.name === "meta") candidates.push(token);
+    }
     switch (token.type) {
       case "doctype":
-        // No node is materialised for a DOCTYPE (matches task 3.1 behaviour).
+        if (canInsertDoctype) appendChildTo(root, "doctype").documentType = parseDocumentType(token.raw);
+        canInsertDoctype = false;
         break;
 
-      case "characters": {
-        const node = appendChildTo(top(), "text");
-        node.text = token.data;
+      case "characters":
+        characters(token.data);
         break;
-      }
 
       case "comment": {
         const node = appendChildTo(top(), "comment");
@@ -977,24 +1528,75 @@ function buildTree(tokens: readonly Token[], eofPos: number, record: RecordRecov
       }
 
       case "start": {
-        autoCloseForStartTag(token.name);
+        canInsertDoctype = false;
+        if (inDocumentHead()) {
+          if (token.name === "head") {
+            record("unexpected-start-tag", token.position, token.name);
+            break;
+          }
+          if (startsDocumentBody(token.name)) stack.pop();
+        }
+        const parent = top() === root ? context ?? root : top();
+        if (parent.namespaceURI === undefined && directElement(token.name) && (token.name !== "li" || top().tag !== "li")) {
+          const child = appendChildTo(top(), "element");
+          child.tag = token.name;
+          child.attrs = token.attrs;
+          if (!token.selfClosing) stack.push(child);
+          break;
+        }
+        let foreign = opensInForeignNamespace(parent, token.name);
+        if (foreign && (FOREIGN_HTML_START_TAGS.has(token.name) ||
+            token.name === "font" && (token.attrs.has("color") || token.attrs.has("face") || token.attrs.has("size")))) {
+          record("unexpected-start-tag", token.position, token.name);
+          while (top() !== root && opensInForeignNamespace(top(), token.name)) stack.pop();
+          foreign = false;
+        }
+        if (!foreign) autoCloseForStartTag(token.name);
 
         // HTML5 tree construction: row/cell content inside <table> is adopted
         // by an implied <tbody> ("in table" → "in table body" insertion mode).
         if (
-          (token.name === "tr" || token.name === "td" || token.name === "th") &&
-          top().tag === "table"
+          !foreign && (token.name === "tr" || token.name === "td" || token.name === "th") &&
+          (top() === root ? context?.tag : top().tag) === "table"
         ) {
           const tbody = appendChildTo(top(), "element");
           tbody.tag = "tbody";
           stack.push(tbody);
         }
+        if (!foreign && (token.name === "td" || token.name === "th") &&
+          ["thead", "tbody", "tfoot"].includes((top() === root ? context?.tag : top().tag) ?? "")) {
+          const row = appendChildTo(top(), "element");
+          row.tag = "tr";
+          stack.push(row);
+        }
+        if (!foreign && token.name === "col" && (top() === root ? context?.tag : top().tag) === "table") {
+          const group = appendChildTo(top(), "element");
+          group.tag = "colgroup";
+          stack.push(group);
+        }
+
+        if (!foreign && token.name === "template" && tryAttachDeclarativeShadow(token)) {
+          // The shadow root is the open element. A trailing `/>` is ignored
+          // for non-void elements (HTML tokenization): content continues
+          // until `</template>`.
+          break;
+        }
 
         const el = appendChildTo(top(), "element");
         el.tag = token.name;
         el.attrs = token.attrs;
+        if (foreign) el.namespaceURI = parent.namespaceURI!;
+        else if (token.name === "svg") el.namespaceURI = SVG_NAMESPACE;
+        else if (token.name === "math") el.namespaceURI = MATHML_NAMESPACE;
+        if (el.namespaceURI === SVG_NAMESPACE) {
+          el.tag = SVG_TAG_CASE.get(token.name) ?? token.name;
+          el.attrs = new Map([...token.attrs].map(([name, value]) => [SVG_ATTRIBUTE_CASE.get(name) ?? name, value]));
+        } else if (el.namespaceURI === MATHML_NAMESPACE && token.attrs.has("definitionurl")) {
+          el.attrs = new Map([...token.attrs].map(([name, value]) => [name === "definitionurl" ? "definitionURL" : name, value]));
+        }
 
-        if (VOID_ELEMENTS.has(token.name) || token.selfClosing) {
+        // `<template>` is not void; a solidus does not close it.
+        if ((VOID_ELEMENTS.has(token.name) || token.selfClosing) && token.name !== "template") {
           // Childless; never pushed onto the open-element stack.
           break;
         }
@@ -1007,7 +1609,19 @@ function buildTree(tokens: readonly Token[], eofPos: number, record: RecordRecov
       }
 
       case "end": {
+        canInsertDoctype = false;
         const name = token.name;
+        if ((name === "p" || name === "br") && opensInForeignNamespace(top(), name)) {
+          record("stray-end-tag", token.position, name);
+          while (top() !== root && opensInForeignNamespace(top(), name)) stack.pop();
+          if (name === "br" || nearestInTemplateScope("p") === -1) {
+            const element = appendChildTo(top(), "element");
+            element.tag = name;
+            element.attrs = new Map();
+            break;
+          }
+        }
+        if (inDocumentHead() && (name === "body" || name === "html" || name === "br")) stack.pop();
 
         if (VOID_ELEMENTS.has(name)) {
           // `</br>`, `</img>`, … — void elements are never open.
@@ -1015,8 +1629,35 @@ function buildTree(tokens: readonly Token[], eofPos: number, record: RecordRecov
           break;
         }
 
-        if (!hasOpenElement(name)) {
-          // Stray end tag: no matching open element (dropped per spec).
+        if (name === "template") {
+          let target = -1;
+          for (let k = stack.length - 1; k >= 1; k -= 1) {
+            const el = stack[k];
+            if (el?.tag === "template" || el?.declarativeTemplate === true) {
+              target = k;
+              break;
+            }
+          }
+          if (target === -1) {
+            record("stray-end-tag", token.position, name);
+            break;
+          }
+          for (let k = stack.length - 1; k > target; k -= 1) {
+            const el = stack[k];
+            if (el?.tag !== undefined && el.tag !== "#shadow-root" && !OPTIONAL_END_TAG.has(el.tag)) {
+              record("mismatched-end-tag", token.position, el.tag);
+            }
+          }
+          stack.length = target;
+          break;
+        }
+
+        if (top().tag === name) {
+          stack.pop();
+          break;
+        }
+        if (nearestInTemplateScope(name) === -1) {
+          // Stray, or a match that sits outside the open template/shadow.
           record("stray-end-tag", token.position, name);
           break;
         }
@@ -1033,32 +1674,45 @@ function buildTree(tokens: readonly Token[], eofPos: number, record: RecordRecov
         return _exhaustive;
       }
     }
-  }
-
-  // ---- EOF: close everything still open -----------------------------------
-  for (let k = stack.length - 1; k >= 1; k -= 1) {
-    const el = stack[k];
-    if (el?.tag !== undefined && !OPTIONAL_END_TAG.has(el.tag)) {
-      record("unclosed-element", eofPos, el.tag);
+  };
+  function finish(eofPos: number, target?: Map<NodeId, DomNode>): DomTree {
+    // ---- EOF: close everything still open -----------------------------------
+    for (let k = stack.length - 1; k >= 1; k -= 1) {
+      const el = stack[k];
+      if (el?.declarativeTemplate === true) {
+        record("unclosed-element", eofPos, "template");
+        continue;
+      }
+      if (el?.tag !== undefined && !OPTIONAL_END_TAG.has(el.tag)) {
+        record("unclosed-element", eofPos, el.tag);
+      }
     }
+
+    if (!fragment) synthesizeDocumentStructure(root, nodes);
+
+    return freezeTree(root.id, nodes, fragment ? undefined : documentMode ?? "quirks", documentEncoding, target);
   }
-
-  synthesizeDocumentStructure(root, nodes);
-
-  return freezeTree(root.id, nodes);
+  return { consume, characters, openPattern, closeCurrent, finish };
 }
 
 /** Elements that belong in `<head>` when they appear before body content. */
 const HEAD_ELEMENTS: ReadonlySet<string> = new Set([
   "base",
+  "basefont",
+  "bgsound",
   "link",
   "meta",
+  "noframes",
   "noscript",
   "script",
   "style",
   "template",
   "title",
 ]);
+
+function startsDocumentBody(tag: string): boolean {
+  return tag !== "html" && tag !== "head" && !HEAD_ELEMENTS.has(tag);
+}
 
 /**
  * Normalize the finished tree to the HTML5 document outline: every document
@@ -1072,208 +1726,124 @@ function synthesizeDocumentStructure(root: MutableNode, nodes: MutableNode[]): v
   // `parent` is readonly in the IR-facing type; synthesis owns the tree until
   // it freezes, so re-parenting goes through this writable view.
   const mutableParent = (node: MutableNode): { parent: NodeId | null } => node;
-  const detach = (node: MutableNode): void => {
-    const parent = node.parent !== null ? nodes[node.parent] : undefined;
-    if (parent === undefined) return;
-    const index = parent.children.indexOf(node.id);
-    if (index !== -1) parent.children.splice(index, 1);
-  };
   const appendNode = (parent: MutableNode, node: MutableNode): void => {
-    detach(node);
     mutableParent(node).parent = parent.id;
-    parent.children.push(node.id);
+    if (parent.children.length) parent.children.push(node.id);
+    else parent.children = [node.id];
   };
   const createElement = (tag: string, parent: MutableNode): MutableNode => {
     const node: MutableNode = { id: nodeId(nodes.length), kind: "element", tag, children: [], parent: parent.id };
     nodes.push(node);
-    parent.children.push(node.id);
+    if (parent.children.length) parent.children.push(node.id);
+    else parent.children = [node.id];
     return node;
   };
 
-  const rootChildren = root.children.map((id) => nodes[id] as MutableNode);
-  let html = rootChildren.find((n) => n.kind === "element" && n.tag === "html");
-
-  // Content found directly under `document`: head-eligible elements move to
-  // head, everything else to body. Comments stay where they are.
-  const toHead: MutableNode[] = [];
-  const toBody: MutableNode[] = [];
-  for (const child of rootChildren) {
-    if (child === html || child.kind === "comment") continue;
-    if (child.kind === "element" && child.tag !== undefined && HEAD_ELEMENTS.has(child.tag)) toHead.push(child);
-    else toBody.push(child);
+  const existing = root.children.find(id => nodes[id]?.tag === "html");
+  const html = existing === undefined ? createElement("html", root) : nodes[existing]!;
+  if (!html.children.length) html.children = [];
+  const outside: MutableNode[] = [];
+  let kept = 0;
+  for (const id of root.children) {
+    const child = nodes[id]!;
+    if (child === html || child.kind === "comment" || child.kind === "doctype") root.children[kept++] = id;
+    else if (existing === undefined) appendNode(html, child);
+    else outside.push(child);
   }
+  root.children.length = kept;
 
-  if (html === undefined) {
-    html = { id: nodeId(nodes.length), kind: "element", tag: "html", children: [], parent: root.id };
-    nodes.push(html);
-    // Keep leading document-level comments ahead of the synthesized root.
-    root.children.push(html.id);
+  let head: MutableNode | undefined;
+  let body: MutableNode | undefined;
+  for (const id of html.children) {
+    const child = nodes[id]!;
+    if (child.tag === "head") head ??= child;
+    if (child.tag === "body") body ??= child;
+    if (head && body) break;
   }
-
-  const htmlChildren = html.children.map((id) => nodes[id] as MutableNode);
-  let head = htmlChildren.find((n) => n.kind === "element" && n.tag === "head");
-  let body = htmlChildren.find((n) => n.kind === "element" && n.tag === "body");
-  if (head === undefined) {
+  if (!head) {
     head = createElement("head", html);
-    html.children.splice(html.children.indexOf(head.id), 1);
-    html.children.unshift(head.id); // head precedes body (and stray content).
+    html.children.pop();
+    html.children.unshift(head.id);
   }
-  if (body === undefined) {
-    body = createElement("body", html);
-  }
-  // Malformed strays directly under <html> belong in body.
-  for (const stray of htmlChildren) {
-    if (stray !== head && stray !== body && stray.kind !== "comment") appendNode(body, stray);
-  }
-
-  for (const node of toHead) appendNode(head, node);
-  for (const node of toBody) appendNode(body, node);
-
-  // Moving nodes can make previously-separated text nodes adjacent (e.g. text
-  // split around a comment that stays behind). Browsers merge adjacent text
-  // nodes; do the same so parse → print → parse stays a fixed point.
-  const mergeAdjacentTextIn = (parent: MutableNode): void => {
-    const kept: NodeId[] = [];
-    for (const childId of parent.children) {
-      const child = nodes[childId];
-      if (child === undefined) continue;
-      const prevId = kept.length > 0 ? kept[kept.length - 1] : undefined;
-      const prev = prevId !== undefined ? nodes[prevId] : undefined;
-      if (child.kind === "text" && prev !== undefined && prev.kind === "text") {
-        (prev as { text?: string }).text = (prev.text ?? "") + (child.text ?? "");
-        continue; // the duplicate id is dropped entirely.
-      }
-      kept.push(childId);
+  body ??= createElement("body", html);
+  let bodyStarted = false;
+  kept = 0;
+  for (const id of html.children) {
+    const stray = nodes[id]!;
+    if (stray === head || stray === body || stray.kind === "comment") {
+      html.children[kept++] = id;
+      if (stray === body) bodyStarted = true;
+    } else if (!bodyStarted && stray.kind === "element" && HEAD_ELEMENTS.has(stray.tag ?? "")) {
+      appendNode(head, stray);
+    } else {
+      if (stray.kind === "element" || /[^\t\n\f\r ]/.test(stray.text ?? "")) bodyStarted = true;
+      appendNode(body, stray);
     }
-    parent.children.splice(0, parent.children.length, ...kept);
+  }
+  html.children.length = kept;
+  for (const node of outside) {
+    appendNode(node.kind === "element" && HEAD_ELEMENTS.has(node.tag ?? "") ? head : body, node);
+  }
+
+  const mergeAdjacentTextIn = (parent: MutableNode): void => {
+    if (parent.children.length < 2) return;
+    let size = 0;
+    let previous: MutableNode | undefined;
+    for (const id of parent.children) {
+      const child = nodes[id]!;
+      if (child.kind === "text" && previous?.kind === "text") {
+        previous.text = (previous.text ?? "") + (child.text ?? "");
+      } else {
+        parent.children[size++] = id;
+        previous = child;
+      }
+    }
+    parent.children.length = size;
   };
   mergeAdjacentTextIn(head);
   mergeAdjacentTextIn(body);
 }
 
 // ---------------------------------------------------------------------------
-// Entity decoding — the small, common subset needed for static documents.
-// ---------------------------------------------------------------------------
-
-const NAMED_ENTITIES: ReadonlyMap<string, string> = new Map([
-  ["amp", "&"],
-  ["lt", "<"],
-  ["gt", ">"],
-  ["quot", '"'],
-  ["apos", "'"],
-  ["nbsp", "\u00a0"],
-  ["copy", "\u00a9"],
-  ["reg", "\u00ae"],
-  ["trade", "\u2122"],
-  ["hellip", "\u2026"],
-  ["mdash", "\u2014"],
-  ["ndash", "\u2013"],
-  ["lsquo", "\u2018"],
-  ["rsquo", "\u2019"],
-  ["ldquo", "\u201c"],
-  ["rdquo", "\u201d"],
-]);
-
-/**
- * Decode the HTML character references that appear in static documents: the
- * core named entities plus a small common set, and numeric references
- * (`&#NN;` / `&#xHH;`). Unknown references are left verbatim (HTML's lenient
- * behaviour for an unrecognised reference).
- */
-function decodeEntities(input: string): string {
-  if (!input.includes("&")) return input;
-
-  let out = "";
-  let i = 0;
-  const len = input.length;
-
-  while (i < len) {
-    const ch = input[i];
-    if (ch !== "&") {
-      out += ch;
-      i += 1;
-      continue;
-    }
-
-    const semi = input.indexOf(";", i + 1);
-    if (semi === -1 || semi - i > 32) {
-      out += "&";
-      i += 1;
-      continue;
-    }
-
-    const body = input.slice(i + 1, semi);
-    let replacement: string | null = null;
-
-    if (body.startsWith("#x") || body.startsWith("#X")) {
-      const code = Number.parseInt(body.slice(2), 16);
-      if (Number.isFinite(code) && code > 0) replacement = safeFromCodePoint(code);
-    } else if (body.startsWith("#")) {
-      const code = Number.parseInt(body.slice(1), 10);
-      if (Number.isFinite(code) && code > 0) replacement = safeFromCodePoint(code);
-    } else {
-      replacement = NAMED_ENTITIES.get(body) ?? null;
-    }
-
-    if (replacement === null) {
-      out += "&";
-      i += 1;
-    } else {
-      out += replacement;
-      i = semi + 1;
-    }
-  }
-
-  return out;
-}
-
-/** `String.fromCodePoint` guarded against invalid code points. */
-function safeFromCodePoint(code: number): string | null {
-  if (code > 0x10ffff) return null;
-  try {
-    return String.fromCodePoint(code);
-  } catch {
-    return null;
-  }
-}
-
-// ---------------------------------------------------------------------------
 // Freeze: materialise the mutable scaffolding into the frozen, branded IR.
 // ---------------------------------------------------------------------------
 
-function freezeTree(root: NodeId, mutable: readonly MutableNode[]): DomTree {
-  const nodes = new Map<NodeId, DomNode>();
+const noChildren: NodeId[] = [];
+Object.freeze(noChildren);
+
+function freezeTree(
+  root: NodeId, mutable: readonly MutableNode[], documentMode: DocumentMode | undefined, documentEncoding: string | undefined,
+  target?: Map<NodeId, DomNode>,
+): DomTree {
+  const nodes = target ?? new Map<NodeId, DomNode>();
 
   for (const n of mutable) {
+    if (!n.children.length) n.children = noChildren;
+    else {
+      if (n.children.length >= 3 && n.children.length <= 4) n.children = n.children.slice();
+      Object.freeze(n.children);
+    }
     let node: DomNode;
     if (n.kind === "element") {
-      node = {
-        id: n.id,
-        kind: "element",
-        tag: n.tag ?? "",
-        attrs: n.attrs ?? new Map<string, string>(),
-        children: n.children,
-        parent: n.parent,
-      };
+      if (n.declarativeTemplate) delete n.declarativeTemplate;
+      n.attrs ??= new Map<string, string>();
+      if (!Object.isFrozen(n.attrs)) Object.freeze(n.attrs);
+      node = n;
     } else if (n.kind === "text" || n.kind === "comment") {
-      node = {
-        id: n.id,
-        kind: n.kind,
-        text: n.text ?? "",
-        children: n.children,
-        parent: n.parent,
-      };
+      node = n;
     } else {
       node = {
         id: n.id,
         kind: n.kind,
         children: n.children,
         parent: n.parent,
+        ...(n.documentType === undefined ? {} : { documentType: deepFreeze(n.documentType) }),
+        ...(n.id === root && documentMode !== undefined ? { documentMode } : {}),
+        ...(n.id === root && documentEncoding !== undefined && documentEncoding !== "UTF-8" ? { documentEncoding } : {}),
       };
     }
-    nodes.set(n.id, node);
+    nodes.set(n.id, Object.freeze(node));
   }
 
-  const tree = { root, nodes } as unknown as DomTree;
-  return deepFreeze(tree);
+  return Object.freeze({ root, nodes: target ?? Object.freeze(nodes) }) as unknown as DomTree;
 }

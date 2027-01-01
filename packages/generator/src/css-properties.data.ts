@@ -17,11 +17,12 @@
  * Phase 1 subset (Requirement 14.2): color, display, width, height, margin,
  * background-color, font-size.
  */
-import { px, type Color, type Edges, type Px } from "@browser-engine/ir";
+import { isSpecifiedCalc, linearLengthPercentage, px, svgGeometryField, type Color, type Edges, type Px } from "@browser-engine/ir";
 import type { FlexDirection, FloatValue, PositionValue } from "@browser-engine/ir";
 import { defineProperty, type CssPropertyDef } from "./css-property-def.js";
 import { color, edges, integer, keyword, length, lengthOr, number, string as stringValue, transform } from "./value-grammar.js";
-import type { LengthOrAuto, LengthSizing, TransformValue } from "./value-grammar.js";
+import type { DecorationThickness, LengthOrAuto, LengthPercentagePairOrAuto, LengthSizing, TransformValue } from "./value-grammar.js";
+import { LINE_WIDTH_KEYWORDS, TEXT_WRAP_MODES, TEXT_WRAP_STYLES, WHITE_SPACE_COLLAPSES } from "./value-runtime.js";
 
 // ---- shared initial-value constants ---------------------------------------
 
@@ -44,6 +45,17 @@ const DISPLAY_KEYWORDS: readonly string[] = [
   "flex",
   "grid",
   "table",
+  // CSS 2.1 §17 internal table displays: the UA stylesheet assigns these to
+  // table structure tags; layout/paint consume them via the table branch.
+  "table-row-group",
+  "table-header-group",
+  "table-footer-group",
+  "table-row",
+  "table-column-group",
+  "table-column",
+  "table-cell",
+  "table-caption",
+  "contents",
   "none",
   // Inline-level variants: parsed and normalized to their block-level counterpart's
   // layout internally (the inline *outer* role awaits a real inline formatting context).
@@ -100,33 +112,8 @@ const DISPLAY: CssPropertyDef<string, string> = defineProperty<string, string>({
   tsType: "string",
 });
 
-/** `width` — not inherited; a `<length>`, `auto`, or `stretch` (initial: auto). */
-const WIDTH: CssPropertyDef<LengthOrAuto, LengthOrAuto> = defineProperty<
-  LengthOrAuto,
-  LengthOrAuto
->({
-  name: "width",
-  inherited: false,
-  initial: "auto",
-  syntax: lengthOr("auto", "stretch"),
-  computeValue: (specified) => specified,
-  animationType: "by-computed-value",
-  tsType: "LengthOrAuto",
-});
-
-/** `height` — not inherited; a `<length>`, `auto`, or `stretch` (initial: auto). */
-const HEIGHT: CssPropertyDef<LengthOrAuto, LengthOrAuto> = defineProperty<
-  LengthOrAuto,
-  LengthOrAuto
->({
-  name: "height",
-  inherited: false,
-  initial: "auto",
-  syntax: lengthOr("auto", "stretch"),
-  computeValue: (specified) => specified,
-  animationType: "by-computed-value",
-  tsType: "LengthOrAuto",
-});
+const WIDTH = sizing("width", "auto");
+const HEIGHT = sizing("height", "auto");
 
 /** `margin` — not inherited; a 1-to-4 `<length>` quad (initial: 0 all edges). */
 const MARGIN: CssPropertyDef<Edges<Px>, Edges<Px>> = defineProperty<Edges<Px>, Edges<Px>>({
@@ -151,12 +138,13 @@ const BACKGROUND_COLOR: CssPropertyDef<Color, Color> = defineProperty<Color, Col
   // field defaults to "backgroundColor" via toCamelCase.
 });
 
-/** `font-size` — inherited; a `<length>` in px (initial: 16px medium). */
+export const FONT_SIZE_KEYWORDS = ["xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"] as const;
+
 const FONT_SIZE: CssPropertyDef<Px, Px> = defineProperty<Px, Px>({
   name: "font-size",
   inherited: true,
   initial: px(16),
-  syntax: length(),
+  syntax: lengthOr(...FONT_SIZE_KEYWORDS, "smaller", "larger"),
   computeValue: (specified) => specified,
   animationType: "by-computed-value",
   tsType: "Px",
@@ -307,7 +295,7 @@ const TRANSFORM: CssPropertyDef<TransformValue, TransformValue> = defineProperty
   initial: "none",
   syntax: transform(),
   computeValue: (specified) => specified,
-  animationType: "discrete",
+  animationType: "by-computed-value",
   tsType: "TransformValue",
 });
 
@@ -324,7 +312,7 @@ const Z_INDEX: CssPropertyDef<number | "auto", number | "auto"> = defineProperty
   initial: "auto",
   syntax: integer({ keywords: ["auto"] }),
   computeValue: (specified) => specified,
-  animationType: "discrete",
+  animationType: "by-computed-value",
   tsType: "number | \"auto\"",
   // field defaults to "zIndex" via toCamelCase.
 });
@@ -356,7 +344,7 @@ function edgeLength(name: string): CssPropertyDef<Px, Px> {
     name,
     inherited: false,
     initial: px(0),
-    syntax: length(),
+    syntax: length(name.startsWith("padding-")),
     computeValue: (s) => s,
     animationType: "by-computed-value",
     tsType: "Px",
@@ -364,15 +352,15 @@ function edgeLength(name: string): CssPropertyDef<Px, Px> {
 }
 
 /** Margin longhands accept `auto` so the shorthand can expand and one side can override it. */
-function marginEdge(name: string): CssPropertyDef<number | "auto", number | "auto"> {
-  return defineProperty<number | "auto", number | "auto">({
+function marginEdge(name: string): CssPropertyDef<LengthOrAuto, LengthOrAuto> {
+  return defineProperty<LengthOrAuto, LengthOrAuto>({
     name,
     inherited: false,
     initial: px(0),
     syntax: lengthOr("auto"),
     computeValue: (s) => s,
     animationType: "by-computed-value",
-    tsType: "number | \"auto\"",
+    tsType: "LengthOrAuto",
   });
 }
 
@@ -387,12 +375,15 @@ const PADDING_LEFT = edgeLength("padding-left");
 
 /** Build a `<length>`-or-`auto`/`none` sizing row (min/max width/height). */
 function sizing(name: string, keywordValue: "auto" | "none"): CssPropertyDef<LengthSizing, LengthSizing> {
+  const boxSize = /^(?:(?:min|max)-)?(?:width|height|inline-size|block-size)$/.test(name);
   return defineProperty<LengthSizing, LengthSizing>({
     name,
     inherited: false,
     initial: keywordValue,
-    syntax: lengthOr(keywordValue),
-    computeValue: (s) => s,
+    syntax: boxSize
+      ? { ...lengthOr(keywordValue, "min-content", "max-content", "fit-content", "stretch", "-webkit-fill-available"), nonnegative: true }
+      : lengthOr(keywordValue),
+    computeValue: (s) => typeof s === "number" && boxSize ? px(Math.max(0, s)) : s,
     animationType: "by-computed-value",
     tsType: "LengthSizing",
   });
@@ -410,7 +401,7 @@ const BORDER_WIDTH: CssPropertyDef<Edges<Px>, Edges<Px>> = defineProperty<Edges<
   name: "border-width",
   inherited: false,
   initial: ZERO_EDGES,
-  syntax: edges(),
+  syntax: edges(["thin", "medium", "thick"]),
   computeValue: (s) => s,
   animationType: "by-computed-value",
   tsType: "Edges<Px>",
@@ -421,6 +412,7 @@ const BORDER_COLOR: CssPropertyDef<Color, Color> = defineProperty<Color, Color>(
   name: "border-color",
   inherited: false,
   initial: BLACK,
+  initialUsesCurrentColor: true,
   syntax: color(),
   computeValue: (s) => s,
   animationType: "by-computed-value",
@@ -467,12 +459,11 @@ const BACKGROUND_IMAGE: CssPropertyDef<string, string> = defineProperty<string, 
   tsType: "string",
 });
 
-/** `background-repeat` — not inherited; a keyword (initial: repeat). */
 const BACKGROUND_REPEAT: CssPropertyDef<string, string> = defineProperty<string, string>({
   name: "background-repeat",
   inherited: false,
   initial: "repeat",
-  syntax: keyword("repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round"),
+  syntax: { kind: "background-repeat" },
   computeValue: (s) => s,
   animationType: "discrete",
   tsType: "string",
@@ -522,6 +513,16 @@ const OVERFLOW: CssPropertyDef<string, string> = defineProperty<string, string>(
   tsType: "string",
 });
 
+const OVERFLOW_CLIP_MARGIN = defineProperty<{ box: string; offset: Px }, { box: string; offset: Px }>({
+  name: "overflow-clip-margin",
+  inherited: false,
+  initial: { box: "padding-box", offset: px(0) },
+  syntax: { kind: "overflow-clip-margin" },
+  computeValue: (value) => value,
+  animationType: "discrete",
+  tsType: "{ box: string; offset: Px }",
+});
+
 /** `cursor` — inherited; a keyword subset (initial: auto). */
 const CURSOR: CssPropertyDef<string, string> = defineProperty<string, string>({
   name: "cursor",
@@ -546,13 +547,12 @@ const FONT_FAMILY: CssPropertyDef<string, string> = defineProperty<string, strin
   tsType: "string",
 });
 
-/** `font-weight` — inherited; an `<integer>` 1..1000 (initial: 400). */
-const FONT_WEIGHT: CssPropertyDef<number, number> = defineProperty<number, number>({
+const FONT_WEIGHT: CssPropertyDef<number | "normal" | "bold", number> = defineProperty<number | "normal" | "bold", number>({
   name: "font-weight",
   inherited: true,
   initial: 400,
-  syntax: integer({ min: 1, max: 1000 }),
-  computeValue: (s) => s,
+  syntax: integer({ min: 1, max: 1000, keywords: ["normal", "bold"] }),
+  computeValue: (s) => s === "normal" ? 400 : s === "bold" ? 700 : s,
   animationType: "by-computed-value",
   tsType: "number",
 });
@@ -562,20 +562,18 @@ const FONT_STYLE: CssPropertyDef<string, string> = defineProperty<string, string
   name: "font-style",
   inherited: true,
   initial: "normal",
-  syntax: keyword("normal", "italic", "oblique"),
+  syntax: { kind: "font-style" },
   computeValue: (s) => s,
   animationType: "discrete",
   tsType: "string",
 });
 
-/** `line-height` — inherited free-form string (initial "normal"). Layout reads
- * unitless multipliers, px lengths, and "normal". */
-const LINE_HEIGHT: CssPropertyDef<string, string> = defineProperty<string, string>({
+const LINE_HEIGHT: CssPropertyDef<string | Px, string> = defineProperty<string | Px, string>({
   name: "line-height",
   inherited: true,
   initial: "normal",
-  syntax: stringValue(),
-  computeValue: (s) => s,
+  syntax: { kind: "line-height" },
+  computeValue: (s) => typeof s === "number" ? `${s}px` : s,
   animationType: "discrete",
   tsType: "string",
 });
@@ -596,7 +594,8 @@ const TEXT_DECORATION_LINE: CssPropertyDef<string, string> = defineProperty<stri
   name: "text-decoration-line",
   inherited: false,
   initial: "none",
-  syntax: keyword("none", "underline", "overline", "line-through"),
+  syntax: { kind: "keyword-set", keywords: ["none", "underline", "overline", "line-through", "blink", "spelling-error", "grammar-error"],
+    exclusive: ["none", "spelling-error", "grammar-error"] },
   computeValue: (s) => s,
   animationType: "discrete",
   tsType: "string",
@@ -613,12 +612,31 @@ const TEXT_TRANSFORM: CssPropertyDef<string, string> = defineProperty<string, st
   tsType: "string",
 });
 
-/** `white-space` — inherited; a keyword (initial: normal). */
 const WHITE_SPACE: CssPropertyDef<string, string> = defineProperty<string, string>({
   name: "white-space",
   inherited: true,
   initial: "normal",
-  syntax: keyword("normal", "nowrap", "pre", "pre-wrap", "pre-line", "break-spaces"),
+  syntax: { kind: "white-space" },
+  computeValue: (s) => s,
+  animationType: "discrete",
+  tsType: "string",
+});
+
+const WHITE_SPACE_COLLAPSE = defineProperty<string, string>({
+  name: "white-space-collapse",
+  inherited: true,
+  initial: "collapse",
+  syntax: keyword(...WHITE_SPACE_COLLAPSES),
+  computeValue: (s) => s,
+  animationType: "discrete",
+  tsType: "string",
+});
+
+const WHITE_SPACE_TRIM = defineProperty<string, string>({
+  name: "white-space-trim",
+  inherited: false,
+  initial: "none",
+  syntax: { kind: "white-space-trim" },
   computeValue: (s) => s,
   animationType: "discrete",
   tsType: "string",
@@ -648,12 +666,11 @@ const FLEX_WRAP: CssPropertyDef<string, string> = defineProperty<string, string>
   tsType: "string",
 });
 
-/** `justify-content` — not inherited; a keyword (initial: flex-start). */
 const JUSTIFY_CONTENT: CssPropertyDef<string, string> = defineProperty<string, string>({
   name: "justify-content",
   inherited: false,
-  initial: "flex-start",
-  syntax: keyword("flex-start", "flex-end", "center", "space-between", "space-around", "space-evenly", "start", "end"),
+  initial: "normal",
+  syntax: keyword("normal", "stretch", "flex-start", "flex-end", "center", "space-between", "space-around", "space-evenly", "start", "end"),
   computeValue: (s) => s,
   animationType: "discrete",
   tsType: "string",
@@ -664,18 +681,17 @@ const ALIGN_ITEMS: CssPropertyDef<string, string> = defineProperty<string, strin
   name: "align-items",
   inherited: false,
   initial: "stretch",
-  syntax: keyword("stretch", "flex-start", "flex-end", "center", "baseline", "start", "end"),
-  computeValue: (s) => s,
+  syntax: keyword("stretch", "flex-start", "flex-end", "center", "baseline", "first baseline", "last baseline", "start", "end"),
+  computeValue: (s) => s === "first baseline" ? "baseline" : s,
   animationType: "discrete",
   tsType: "string",
 });
 
-/** `align-content` — not inherited; a keyword (initial: stretch). */
 const ALIGN_CONTENT: CssPropertyDef<string, string> = defineProperty<string, string>({
   name: "align-content",
   inherited: false,
-  initial: "stretch",
-  syntax: keyword("stretch", "flex-start", "flex-end", "center", "space-between", "space-around", "space-evenly"),
+  initial: "normal",
+  syntax: keyword("normal", "stretch", "flex-start", "flex-end", "center", "space-between", "space-around", "space-evenly", "start", "end"),
   computeValue: (s) => s,
   animationType: "discrete",
   tsType: "string",
@@ -686,8 +702,8 @@ const ALIGN_SELF: CssPropertyDef<string, string> = defineProperty<string, string
   name: "align-self",
   inherited: false,
   initial: "auto",
-  syntax: keyword("auto", "normal", "stretch", "flex-start", "flex-end", "center", "baseline", "start", "end"),
-  computeValue: (s) => s,
+  syntax: keyword("auto", "normal", "stretch", "flex-start", "flex-end", "center", "baseline", "first baseline", "last baseline", "start", "end"),
+  computeValue: (s) => s === "first baseline" ? "baseline" : s,
   animationType: "discrete",
   tsType: "string",
 });
@@ -719,7 +735,7 @@ const FLEX_BASIS: CssPropertyDef<LengthOrAuto, LengthOrAuto> = defineProperty<Le
   name: "flex-basis",
   inherited: false,
   initial: "auto",
-  syntax: lengthOr("auto", "content", "min-content", "max-content", "fit-content"),
+  syntax: { ...lengthOr("auto", "content", "min-content", "max-content", "fit-content", "stretch"), nonnegative: true },
   computeValue: (s) => s,
   animationType: "by-computed-value",
   tsType: "LengthOrAuto",
@@ -775,30 +791,34 @@ const GAP: CssPropertyDef<Px, Px> = defineProperty<Px, Px>({
 
 // ---- per-edge border-width longhands (reuse the length shape) -------------
 
-const BORDER_TOP_WIDTH = edgeLength("border-top-width");
-const BORDER_RIGHT_WIDTH = edgeLength("border-right-width");
-const BORDER_BOTTOM_WIDTH = edgeLength("border-bottom-width");
-const BORDER_LEFT_WIDTH = edgeLength("border-left-width");
+function lineWidth(name: string, initial = px(0)): CssPropertyDef<Px | keyof typeof LINE_WIDTH_KEYWORDS, Px> {
+  return defineProperty<Px | keyof typeof LINE_WIDTH_KEYWORDS, Px>({
+    name,
+    inherited: false,
+    initial,
+    syntax: { kind: "line-width" },
+    computeValue: (width) => typeof width === "string" ? LINE_WIDTH_KEYWORDS[width] :
+      px(width > 0 ? Math.max(1, Math.floor(width)) : 0),
+    animationType: "by-computed-value",
+    tsType: "Px",
+  });
+}
+
+const BORDER_TOP_WIDTH = lineWidth("border-top-width");
+const BORDER_RIGHT_WIDTH = lineWidth("border-right-width");
+const BORDER_BOTTOM_WIDTH = lineWidth("border-bottom-width");
+const BORDER_LEFT_WIDTH = lineWidth("border-left-width");
 
 // ---- outline (a border-like ring; reuses border grammar shapes) -----------
 
-/** `outline-width` — not inherited; a `<length>` (initial: 0). */
-const OUTLINE_WIDTH: CssPropertyDef<Px, Px> = defineProperty<Px, Px>({
-  name: "outline-width",
-  inherited: false,
-  initial: px(0),
-  syntax: length(),
-  computeValue: (s) => s,
-  animationType: "by-computed-value",
-  tsType: "Px",
-});
+const OUTLINE_WIDTH = lineWidth("outline-width", LINE_WIDTH_KEYWORDS.medium);
 
 /** `outline-style` — not inherited; a line-style keyword (initial: none). */
 const OUTLINE_STYLE: CssPropertyDef<string, string> = defineProperty<string, string>({
   name: "outline-style",
   inherited: false,
   initial: "none",
-  syntax: keyword(...LINE_STYLE_KEYWORDS),
+  syntax: keyword("auto", ...LINE_STYLE_KEYWORDS.filter((style) => style !== "hidden")),
   computeValue: (s) => s,
   animationType: "discrete",
   tsType: "string",
@@ -809,6 +829,7 @@ const OUTLINE_COLOR: CssPropertyDef<Color, Color> = defineProperty<Color, Color>
   name: "outline-color",
   inherited: false,
   initial: BLACK,
+  initialUsesCurrentColor: true,
   syntax: color(),
   computeValue: (s) => s,
   animationType: "by-computed-value",
@@ -820,7 +841,7 @@ const OUTLINE_OFFSET: CssPropertyDef<Px, Px> = defineProperty<Px, Px>({
   name: "outline-offset",
   inherited: false,
   initial: px(0),
-  syntax: length(),
+  syntax: { kind: "length", allowPercentage: false },
   computeValue: (s) => s,
   animationType: "by-computed-value",
   tsType: "Px",
@@ -833,7 +854,7 @@ const LIST_STYLE_TYPE: CssPropertyDef<string, string> = defineProperty<string, s
   name: "list-style-type",
   inherited: true,
   initial: "disc",
-  syntax: keyword("disc", "circle", "square", "decimal", "decimal-leading-zero", "lower-roman", "upper-roman", "lower-alpha", "upper-alpha", "none"),
+  syntax: { kind: "list-style-type" },
   computeValue: (s) => s,
   animationType: "discrete",
   tsType: "string",
@@ -967,6 +988,7 @@ const TEXT_DECORATION_COLOR: CssPropertyDef<Color, Color> = defineProperty<Color
   name: "text-decoration-color",
   inherited: false,
   initial: BLACK,
+  initialUsesCurrentColor: true,
   syntax: color(),
   computeValue: (s) => s,
   animationType: "by-computed-value",
@@ -994,7 +1016,7 @@ const POINTER_EVENTS: CssPropertyDef<string, string> = defineProperty<string, st
   name: "pointer-events",
   inherited: true,
   initial: "auto",
-  syntax: keyword("auto", "none"),
+  syntax: keyword("auto", "none", "all"),
   computeValue: (s) => s,
   animationType: "discrete",
   tsType: "string",
@@ -1102,15 +1124,18 @@ const BORDER_COLLAPSE: CssPropertyDef<string, string> = defineProperty<string, s
   tsType: "string",
 });
 
-/** `border-spacing` — inherited; a `<length>` (initial: 0). */
-const BORDER_SPACING: CssPropertyDef<Px, Px> = defineProperty<Px, Px>({
+const BORDER_SPACING = defineProperty<{ horizontal: Px; vertical: Px }, string>({
   name: "border-spacing",
   inherited: true,
-  initial: px(0),
-  syntax: length(),
-  computeValue: (s) => s,
+  initial: "0px",
+  syntax: { kind: "nonnegative-length-pair" },
+  computeValue: ({ horizontal, vertical }) => {
+    const h = Math.max(0, horizontal);
+    const v = Math.max(0, vertical);
+    return h === v ? `${h}px` : `${h}px ${v}px`;
+  },
   animationType: "by-computed-value",
-  tsType: "Px",
+  tsType: "string",
 });
 
 /** `table-layout` — not inherited; a keyword (initial: auto). */
@@ -1149,25 +1174,25 @@ const EMPTY_CELLS: CssPropertyDef<string, string> = defineProperty<string, strin
 // ---- grid / multi-col gaps + misc -----------------------------------------
 
 /** `column-gap` — not inherited; a `<length>` (initial: 0 normal). */
-const COLUMN_GAP: CssPropertyDef<Px, Px> = defineProperty<Px, Px>({
+const COLUMN_GAP: CssPropertyDef<Px | "normal", Px | "normal"> = defineProperty<Px | "normal", Px | "normal">({
   name: "column-gap",
   inherited: false,
-  initial: px(0),
-  syntax: length(),
-  computeValue: (s) => s,
+  initial: "normal",
+  syntax: { ...lengthOr("normal"), nonnegative: true },
+  computeValue: (s) => typeof s === "number" ? px(Math.max(0, s)) : s,
   animationType: "by-computed-value",
-  tsType: "Px",
+  tsType: 'Px | "normal"',
 });
 
 /** `row-gap` — not inherited; a `<length>` (initial: 0 normal). */
-const ROW_GAP: CssPropertyDef<Px, Px> = defineProperty<Px, Px>({
+const ROW_GAP: CssPropertyDef<Px | "normal", Px | "normal"> = defineProperty<Px | "normal", Px | "normal">({
   name: "row-gap",
   inherited: false,
-  initial: px(0),
-  syntax: length(),
-  computeValue: (s) => s,
+  initial: "normal",
+  syntax: { ...lengthOr("normal"), nonnegative: true },
+  computeValue: (s) => typeof s === "number" ? px(Math.max(0, s)) : s,
   animationType: "by-computed-value",
-  tsType: "Px",
+  tsType: 'Px | "normal"',
 });
 
 /** `tab-size` — inherited; an `<integer>` ≥ 0 (initial: 8). */
@@ -1204,6 +1229,7 @@ function edgeColor(name: string): CssPropertyDef<Color, Color> {
     name,
     inherited: false,
     initial: BLACK,
+    initialUsesCurrentColor: true,
     syntax: color(),
     computeValue: (s) => s,
     animationType: "by-computed-value",
@@ -1251,12 +1277,18 @@ function stringProp(name: string, initial: string, inherited = false): CssProper
   });
 }
 
-const FILTER = stringProp("filter", "none");
+const FILTER: CssPropertyDef<string, string> = { ...stringProp("filter", "none"), animationType: "by-computed-value" };
 const BACKDROP_FILTER = stringProp("backdrop-filter", "none");
 const BOX_SHADOW = stringProp("box-shadow", "none");
 const TEXT_SHADOW = stringProp("text-shadow", "none", true);
 const CLIP_PATH = stringProp("clip-path", "none");
 const MASK = stringProp("mask", "none");
+const MASK_IMAGE = stringProp("mask-image", "none");
+const MASK_POSITION = stringProp("mask-position", "0% 0%");
+const MASK_SIZE = stringProp("mask-size", "auto");
+const MASK_REPEAT = stringProp("mask-repeat", "repeat");
+const MASK_ORIGIN = stringProp("mask-origin", "border-box");
+const MASK_CLIP = stringProp("mask-clip", "border-box");
 const MIX_BLEND_MODE = stringProp("mix-blend-mode", "normal");
 const BACKGROUND_BLEND_MODE = stringProp("background-blend-mode", "normal");
 const WILL_CHANGE = stringProp("will-change", "auto");
@@ -1265,68 +1297,69 @@ const PERSPECTIVE_ORIGIN = stringProp("perspective-origin", "50% 50%");
 
 // ---- transitions + animations (descriptor longhands) ----------------------
 
-const TRANSITION_PROPERTY = stringProp("transition-property", "all");
-const TRANSITION_TIMING_FUNCTION = stringProp("transition-timing-function", "ease");
-const ANIMATION_NAME = stringProp("animation-name", "none");
-const ANIMATION_TIMING_FUNCTION = stringProp("animation-timing-function", "ease");
-const ANIMATION_DIRECTION = stringProp("animation-direction", "normal");
-const ANIMATION_FILL_MODE = stringProp("animation-fill-mode", "none");
-const ANIMATION_PLAY_STATE = stringProp("animation-play-state", "running");
+const TRANSITION_PROPERTY: CssPropertyDef<string, string> = { ...stringProp("transition-property", "all"), animationType: "none" };
+const TRANSITION_TIMING_FUNCTION: CssPropertyDef<string, string> = { ...stringProp("transition-timing-function", "ease"), animationType: "none" };
+const TRANSITION_BEHAVIOR: CssPropertyDef<string, string> = { ...stringProp("transition-behavior", "normal"), animationType: "none" };
+const ANIMATION_NAME: CssPropertyDef<string, string> = {
+  ...stringProp("animation-name", "none"), syntax: { kind: "animation-name-list" }, animationType: "none",
+};
+const ANIMATION_TIMING_FUNCTION: CssPropertyDef<string, string> = { ...stringProp("animation-timing-function", "ease"), animationType: "none" };
+const ANIMATION_DIRECTION: CssPropertyDef<string, string> = {
+  ...stringProp("animation-direction", "normal"), syntax: { kind: "keyword-list", keywords: ["normal", "reverse", "alternate", "alternate-reverse"] }, animationType: "none",
+};
+const ANIMATION_FILL_MODE: CssPropertyDef<string, string> = {
+  ...stringProp("animation-fill-mode", "none"), syntax: { kind: "keyword-list", keywords: ["none", "forwards", "backwards", "both"] }, animationType: "none",
+};
+const ANIMATION_PLAY_STATE: CssPropertyDef<string, string> = {
+  ...stringProp("animation-play-state", "running"), syntax: { kind: "keyword-list", keywords: ["running", "paused"] }, animationType: "none",
+};
+const ANIMATION_COMPOSITION: CssPropertyDef<string, string> = {
+  ...stringProp("animation-composition", "replace"), syntax: { kind: "keyword-list", keywords: ["replace", "add", "accumulate"] }, animationType: "none",
+};
 
-/** `transition-duration` — not inherited; seconds as a `<number>` (initial: 0). */
-const TRANSITION_DURATION: CssPropertyDef<number, number> = defineProperty<number, number>({
-  name: "transition-duration",
-  inherited: false,
-  initial: 0,
-  syntax: number({ min: 0 }),
-  computeValue: (s) => s,
-  animationType: "by-computed-value",
-  tsType: "number",
-});
+const TRANSITION_DURATION: CssPropertyDef<string, string> = {
+  ...stringProp("transition-duration", "0s"), syntax: { kind: "time-list", allowNegative: false }, animationType: "none",
+};
+const TRANSITION_DELAY: CssPropertyDef<string, string> = {
+  ...stringProp("transition-delay", "0s"), syntax: { kind: "time-list", allowNegative: true }, animationType: "none",
+};
 
-/** `transition-delay` — not inherited; seconds as a `<number>` (initial: 0). */
-const TRANSITION_DELAY: CssPropertyDef<number, number> = defineProperty<number, number>({
-  name: "transition-delay",
-  inherited: false,
-  initial: 0,
-  syntax: number(),
-  computeValue: (s) => s,
-  animationType: "by-computed-value",
-  tsType: "number",
-});
-
-/** `animation-duration` — not inherited; seconds as a `<number>` (initial: 0). */
-const ANIMATION_DURATION: CssPropertyDef<number, number> = defineProperty<number, number>({
-  name: "animation-duration",
-  inherited: false,
-  initial: 0,
-  syntax: number({ min: 0 }),
-  computeValue: (s) => s,
-  animationType: "by-computed-value",
-  tsType: "number",
-});
-
-/** `animation-delay` — not inherited; seconds as a `<number>` (initial: 0). */
-const ANIMATION_DELAY: CssPropertyDef<number, number> = defineProperty<number, number>({
-  name: "animation-delay",
-  inherited: false,
-  initial: 0,
-  syntax: number(),
-  computeValue: (s) => s,
-  animationType: "by-computed-value",
-  tsType: "number",
-});
-
-/** `animation-iteration-count` — not inherited; a `<number>` ≥ 0 (initial: 1). */
-const ANIMATION_ITERATION_COUNT: CssPropertyDef<number, number> = defineProperty<number, number>({
-  name: "animation-iteration-count",
-  inherited: false,
-  initial: 1,
-  syntax: number({ min: 0 }),
-  computeValue: (s) => s,
-  animationType: "by-computed-value",
-  tsType: "number",
-});
+const ANIMATION_DURATION: CssPropertyDef<string, string> = {
+  ...stringProp("animation-duration", "auto"), syntax: { kind: "time-list", allowNegative: false, allowAuto: true }, animationType: "none",
+};
+const ANIMATION_DELAY: CssPropertyDef<string, string> = {
+  ...stringProp("animation-delay", "0s"), syntax: { kind: "time-list", allowNegative: true }, animationType: "none",
+};
+const ANIMATION_ITERATION_COUNT: CssPropertyDef<string, string> = {
+  ...stringProp("animation-iteration-count", "1"), syntax: { kind: "animation-iteration-list" }, animationType: "none",
+};
+const ANIMATION_TIMELINE: CssPropertyDef<string, string> = {
+  ...stringProp("animation-timeline", "auto"), syntax: { kind: "animation-timeline-list" }, animationType: "none",
+};
+const ANIMATION_RANGE_START: CssPropertyDef<string, string> = {
+  ...stringProp("animation-range-start", "normal"), syntax: { kind: "animation-range-list" }, animationType: "none",
+};
+const ANIMATION_RANGE_END: CssPropertyDef<string, string> = {
+  ...stringProp("animation-range-end", "normal"), syntax: { kind: "animation-range-list", end: true }, animationType: "none",
+};
+const SCROLL_TIMELINE_NAME: CssPropertyDef<string, string> = {
+  ...stringProp("scroll-timeline-name", "none"), syntax: { kind: "timeline-name-list" }, animationType: "none",
+};
+const SCROLL_TIMELINE_AXIS: CssPropertyDef<string, string> = {
+  ...stringProp("scroll-timeline-axis", "block"), syntax: { kind: "keyword-list", keywords: ["block", "inline", "x", "y"] }, animationType: "none",
+};
+const VIEW_TIMELINE_NAME: CssPropertyDef<string, string> = {
+  ...stringProp("view-timeline-name", "none"), syntax: { kind: "timeline-name-list" }, animationType: "none",
+};
+const VIEW_TIMELINE_AXIS: CssPropertyDef<string, string> = {
+  ...stringProp("view-timeline-axis", "block"), syntax: { kind: "keyword-list", keywords: ["block", "inline", "x", "y"] }, animationType: "none",
+};
+const VIEW_TIMELINE_INSET: CssPropertyDef<string, string> = {
+  ...stringProp("view-timeline-inset", "auto"), syntax: { kind: "view-timeline-inset-list" }, animationType: "none",
+};
+const TIMELINE_SCOPE: CssPropertyDef<string, string> = {
+  ...stringProp("timeline-scope", "none"), syntax: { kind: "timeline-name-list", scope: true }, animationType: "none",
+};
 
 // ---- 3D / perspective (length + number) -----------------------------------
 
@@ -1407,7 +1440,16 @@ const OVERFLOW_Y: CssPropertyDef<string, string> = defineProperty<string, string
 });
 
 const SCROLL_BEHAVIOR = stringProp("scroll-behavior", "auto");
-const OVERSCROLL_BEHAVIOR = stringProp("overscroll-behavior", "auto");
+
+const overscrollBehavior = (name: string): CssPropertyDef<string, string> => defineProperty<string, string>({
+  name,
+  inherited: false,
+  initial: "auto",
+  syntax: keyword("auto", "contain", "none", "chain"),
+  computeValue: (value: string) => value,
+  animationType: "discrete",
+  tsType: "string",
+});
 
 /** `scroll-padding-block` — not inherited; a length quad (initial: 0). */
 const SCROLL_PADDING: CssPropertyDef<Edges<Px>, Edges<Px>> = defineProperty<Edges<Px>, Edges<Px>>({
@@ -1445,12 +1487,18 @@ const COLOR_SCHEME = stringProp("color-scheme", "normal", true);
 const ISOLATION = stringProp("isolation", "auto");
 const CONTAIN = stringProp("contain", "none");
 const CONTENT_VISIBILITY = stringProp("content-visibility", "visible");
-const TOUCH_ACTION = stringProp("touch-action", "auto");
+const TOUCH_ACTION = defineProperty<string, string>({
+  name: "touch-action",
+  inherited: false,
+  initial: "auto",
+  syntax: { kind: "touch-action" },
+  computeValue: (value) => value === "pan-x pan-y pinch-zoom" ? "manipulation" : value,
+  animationType: "none",
+  tsType: "string",
+});
 const TEXT_RENDERING = stringProp("text-rendering", "auto", true);
 
 /** `opacity`-like `order` already exists; here `flex` shorthand stays omitted. */
-
-/** `outline` ring already covered; `font` shorthand intentionally omitted. */
 
 /** `z-index`-style stacking handled; `quotes` is a free-form inherited string. */
 const QUOTES = stringProp("quotes", "auto", true);
@@ -1464,23 +1512,59 @@ const FONT_VARIANT_CAPS = stringProp("font-variant-caps", "normal", true);
 const FONT_VARIANT_POSITION = stringProp("font-variant-position", "normal", true);
 const FONT_VARIANT_EAST_ASIAN = stringProp("font-variant-east-asian", "normal", true);
 const FONT_VARIANT_ALTERNATES = stringProp("font-variant-alternates", "normal", true);
-const TEXT_DECORATION_THICKNESS: CssPropertyDef<Px, Px> = defineProperty<Px, Px>({
+function computedDecorationLength(value: DecorationThickness): DecorationThickness {
+  if (!isSpecifiedCalc(value)) return value;
+  const terms = linearLengthPercentage(value.ast);
+  if (terms === null || !terms.hasPercentage) return value;
+  if (terms.pixels === 0) return { kind: "specified-length", value: terms.percentage, unit: "%" };
+  return { kind: "specified-calc", ast: {
+    type: "add", left: { type: "len", value: terms.percentage, unit: "%" }, right: { type: "px", value: terms.pixels },
+  } };
+}
+
+const TEXT_DECORATION_THICKNESS = defineProperty<DecorationThickness, DecorationThickness>({
   name: "text-decoration-thickness",
   inherited: false,
-  initial: px(0),
-  syntax: length(),
-  computeValue: (s) => s,
+  initial: "auto",
+  syntax: lengthOr("auto", "from-font"),
+  computeValue: computedDecorationLength,
   animationType: "by-computed-value",
-  tsType: "Px",
+  tsType: "DecorationThickness",
 });
-const TEXT_UNDERLINE_OFFSET: CssPropertyDef<Px, Px> = defineProperty<Px, Px>({
+const TEXT_UNDERLINE_OFFSET = defineProperty<DecorationThickness, DecorationThickness>({
   name: "text-underline-offset",
   inherited: true,
-  initial: px(0),
-  syntax: length(),
-  computeValue: (s) => s,
+  initial: "auto",
+  syntax: lengthOr("auto"),
+  computeValue: computedDecorationLength,
   animationType: "by-computed-value",
-  tsType: "Px",
+  tsType: "DecorationThickness",
+});
+const TEXT_UNDERLINE_POSITION = defineProperty<string, string>({
+  name: "text-underline-position",
+  inherited: true,
+  initial: "auto",
+  syntax: { kind: "keyword-set", keywords: ["auto", "under", "from-font", "left", "right"],
+    exclusive: ["auto"], groups: [["under", "from-font"], ["left", "right"]] },
+  computeValue: value => value,
+  animationType: "discrete",
+  tsType: "string",
+});
+const TEXT_DECORATION_INSET = defineProperty<LengthPercentagePairOrAuto, LengthPercentagePairOrAuto>({
+  name: "text-decoration-inset",
+  inherited: false,
+  initial: { horizontal: px(0), vertical: px(0) },
+  syntax: { kind: "length-percentage-pair-auto" },
+  computeValue: (value) => {
+    if (value === "auto") return value;
+    const computed = (length: typeof value.horizontal): typeof value.horizontal => {
+      const computedValue = computedDecorationLength(length);
+      return typeof computedValue === "string" ? length : computedValue;
+    };
+    return { horizontal: computed(value.horizontal), vertical: computed(value.vertical) };
+  },
+  animationType: "by-computed-value",
+  tsType: "LengthPercentagePairOrAuto",
 });
 
 // ===========================================================================
@@ -1521,10 +1605,10 @@ function colorProp(name: string, initial: Color = BLACK, inherited = false): Css
 }
 
 // ---- logical (flow-relative) box model: margins/padding/inset longhands ----
-const MARGIN_BLOCK_START = edgeLength("margin-block-start");
-const MARGIN_BLOCK_END = edgeLength("margin-block-end");
-const MARGIN_INLINE_START = edgeLength("margin-inline-start");
-const MARGIN_INLINE_END = edgeLength("margin-inline-end");
+const MARGIN_BLOCK_START = marginEdge("margin-block-start");
+const MARGIN_BLOCK_END = marginEdge("margin-block-end");
+const MARGIN_INLINE_START = marginEdge("margin-inline-start");
+const MARGIN_INLINE_END = marginEdge("margin-inline-end");
 const PADDING_BLOCK_START = edgeLength("padding-block-start");
 const PADDING_BLOCK_END = edgeLength("padding-block-end");
 const PADDING_INLINE_START = edgeLength("padding-inline-start");
@@ -1567,10 +1651,10 @@ const MAX_BLOCK_SIZE = sizing("max-block-size", "none");
 const MAX_INLINE_SIZE = sizing("max-inline-size", "none");
 
 // ---- logical borders -------------------------------------------------------
-const BORDER_BLOCK_START_WIDTH = edgeLength("border-block-start-width");
-const BORDER_BLOCK_END_WIDTH = edgeLength("border-block-end-width");
-const BORDER_INLINE_START_WIDTH = edgeLength("border-inline-start-width");
-const BORDER_INLINE_END_WIDTH = edgeLength("border-inline-end-width");
+const BORDER_BLOCK_START_WIDTH = lineWidth("border-block-start-width");
+const BORDER_BLOCK_END_WIDTH = lineWidth("border-block-end-width");
+const BORDER_INLINE_START_WIDTH = lineWidth("border-inline-start-width");
+const BORDER_INLINE_END_WIDTH = lineWidth("border-inline-end-width");
 const BORDER_BLOCK_START_COLOR = edgeColor("border-block-start-color");
 const BORDER_BLOCK_END_COLOR = edgeColor("border-block-end-color");
 const BORDER_INLINE_START_COLOR = edgeColor("border-inline-start-color");
@@ -1602,7 +1686,15 @@ const PAGE_BREAK_AFTER = stringProp("page-break-after", "auto");
 const PAGE_BREAK_INSIDE = stringProp("page-break-inside", "auto");
 const ORPHANS = intProp("orphans", 2, true);
 const WIDOWS = intProp("widows", 2, true);
-const BOX_DECORATION_BREAK = stringProp("box-decoration-break", "slice");
+const BOX_DECORATION_BREAK = defineProperty<string, string>({
+  name: "box-decoration-break",
+  inherited: false,
+  initial: "slice",
+  syntax: keyword("slice", "clone"),
+  computeValue: value => value,
+  animationType: "discrete",
+  tsType: "string",
+});
 
 // ---- SVG / paint (fill & stroke are inherited) -----------------------------
 const FILL = stringProp("fill", "black", true);
@@ -1613,6 +1705,7 @@ const STROKE_OPACITY = numProp("stroke-opacity", 1, true);
 const STROKE_LINECAP = stringProp("stroke-linecap", "butt", true);
 const STROKE_LINEJOIN = stringProp("stroke-linejoin", "miter", true);
 const STROKE_MITERLIMIT = numProp("stroke-miterlimit", 4, true);
+const SVG_PATH_DATA = stringProp("d", "none");
 const STROKE_DASHARRAY = stringProp("stroke-dasharray", "none", true);
 const STROKE_DASHOFFSET = lenProp("stroke-dashoffset", px(0), true);
 const PAINT_ORDER = stringProp("paint-order", "normal", true);
@@ -1624,6 +1717,23 @@ const FLOOD_COLOR = colorProp("flood-color");
 const FLOOD_OPACITY = numProp("flood-opacity", 1);
 const LIGHTING_COLOR = colorProp("lighting-color", { r: 255, g: 255, b: 255, a: 1 });
 const TEXT_ANCHOR = stringProp("text-anchor", "start", true);
+
+function svgGeometryLength(name: string, initial: LengthOrAuto = px(0), nonnegative = false): CssPropertyDef<LengthOrAuto, LengthOrAuto> {
+  return defineProperty<LengthOrAuto, LengthOrAuto>({
+    name, field: svgGeometryField(name), inherited: false, initial,
+    syntax: { ...lengthOr(...(initial === "auto" ? ["auto"] : [])), ...(nonnegative ? { nonnegative: true as const } : {}) },
+    computeValue: value => typeof value === "number" && nonnegative ? px(Math.max(0, value)) : value,
+    animationType: "by-computed-value", tsType: "LengthOrAuto",
+  });
+}
+
+const SVG_X = svgGeometryLength("x");
+const SVG_Y = svgGeometryLength("y");
+const SVG_CX = svgGeometryLength("cx");
+const SVG_CY = svgGeometryLength("cy");
+const SVG_R = svgGeometryLength("r", px(0), true);
+const SVG_RX = svgGeometryLength("rx", "auto", true);
+const SVG_RY = svgGeometryLength("ry", "auto", true);
 const DOMINANT_BASELINE = stringProp("dominant-baseline", "auto");
 const COLOR_INTERPOLATION = stringProp("color-interpolation", "srgb", true);
 const SHAPE_RENDERING = stringProp("shape-rendering", "auto", true);
@@ -1648,7 +1758,7 @@ const SCROLLBAR_COLOR = stringProp("scrollbar-color", "auto", true);
 const SCROLLBAR_GUTTER = stringProp("scrollbar-gutter", "auto");
 
 // ---- individual transforms + motion ----------------------------------------
-const TRANSLATE = stringProp("translate", "none");
+const TRANSLATE: CssPropertyDef<string, string> = { ...stringProp("translate", "none"), animationType: "by-computed-value" };
 const ROTATE = stringProp("rotate", "none");
 const SCALE = stringProp("scale", "none");
 const TRANSFORM_BOX = stringProp("transform-box", "view-box");
@@ -1661,7 +1771,15 @@ const OFFSET_ANCHOR = stringProp("offset-anchor", "auto");
 const COUNTER_RESET = stringProp("counter-reset", "none");
 const COUNTER_INCREMENT = stringProp("counter-increment", "none");
 const COUNTER_SET = stringProp("counter-set", "none");
-const LIST_STYLE_IMAGE = stringProp("list-style-image", "none", true);
+const LIST_STYLE_IMAGE: CssPropertyDef<string, string> = defineProperty<string, string>({
+  name: "list-style-image",
+  inherited: true,
+  initial: "none",
+  syntax: { kind: "list-style-image" },
+  computeValue: (value) => value,
+  animationType: "discrete",
+  tsType: "string",
+});
 
 // ---- images ----------------------------------------------------------------
 const IMAGE_RENDERING = stringProp("image-rendering", "auto", true);
@@ -1672,7 +1790,35 @@ const IMAGE_ORIENTATION = stringProp("image-orientation", "from-image", true);
 const FONT_SIZE_ADJUST = stringProp("font-size-adjust", "none", true);
 const FONT_OPTICAL_SIZING = stringProp("font-optical-sizing", "auto", true);
 const FONT_VARIATION_SETTINGS = stringProp("font-variation-settings", "normal", true);
+const FONT_PALETTE = stringProp("font-palette", "normal", true);
 const LINE_BREAK = stringProp("line-break", "auto", true);
+const TEXT_WRAP = defineProperty<string, string>({
+  name: "text-wrap",
+  inherited: true,
+  initial: "wrap",
+  syntax: { kind: "text-wrap" },
+  computeValue: (s) => s,
+  animationType: "discrete",
+  tsType: "string",
+});
+const TEXT_WRAP_MODE = defineProperty<string, string>({
+  name: "text-wrap-mode",
+  inherited: true,
+  initial: "wrap",
+  syntax: keyword(...TEXT_WRAP_MODES),
+  computeValue: (s) => s,
+  animationType: "discrete",
+  tsType: "string",
+});
+const TEXT_WRAP_STYLE = defineProperty<string, string>({
+  name: "text-wrap-style",
+  inherited: true,
+  initial: "auto",
+  syntax: keyword(...TEXT_WRAP_STYLES),
+  computeValue: (s) => s,
+  animationType: "discrete",
+  tsType: "string",
+});
 const TEXT_ALIGN_LAST = stringProp("text-align-last", "auto", true);
 const TEXT_JUSTIFY = stringProp("text-justify", "auto", true);
 const TEXT_COMBINE_UPRIGHT = stringProp("text-combine-upright", "none", true);
@@ -1680,10 +1826,35 @@ const HANGING_PUNCTUATION = stringProp("hanging-punctuation", "none", true);
 const TEXT_EMPHASIS_COLOR = colorProp("text-emphasis-color", BLACK, true);
 const TEXT_EMPHASIS_STYLE = stringProp("text-emphasis-style", "none", true);
 const TEXT_EMPHASIS_POSITION = stringProp("text-emphasis-position", "over right", true);
-const FONT_SYNTHESIS = stringProp("font-synthesis", "weight style small-caps", true);
+const FONT_SYNTHESIS = stringProp("font-synthesis", "weight style small-caps position", true);
+const FONT_SYNTHESIS_WEIGHT = fontSynthesisLonghand("font-synthesis-weight");
+const FONT_SYNTHESIS_STYLE = fontSynthesisLonghand("font-synthesis-style");
+const FONT_SYNTHESIS_SMALL_CAPS = fontSynthesisLonghand("font-synthesis-small-caps");
+const FONT_SYNTHESIS_POSITION = fontSynthesisLonghand("font-synthesis-position");
+
+function fontSynthesisLonghand(name: string): CssPropertyDef<string, string> {
+  return defineProperty<string, string>({
+    name,
+    inherited: true,
+    initial: "auto",
+    syntax: keyword("auto", "none"),
+    computeValue: (value) => value,
+    animationType: "discrete",
+    tsType: "string",
+  });
+}
 const UNICODE_BIDI = stringProp("unicode-bidi", "normal");
 const RUBY_ALIGN = stringProp("ruby-align", "space-around", true);
 const RUBY_POSITION = stringProp("ruby-position", "over", true);
+const RUBY_OVERHANG = defineProperty<string, string>({
+  name: "ruby-overhang",
+  inherited: true,
+  initial: "auto",
+  syntax: keyword("auto", "none"),
+  computeValue: (value) => value,
+  animationType: "discrete",
+  tsType: "string",
+});
 const TEXT_SIZE_ADJUST = stringProp("text-size-adjust", "auto", true);
 
 // ---- UI / misc visual -------------------------------------------------------
@@ -1692,7 +1863,15 @@ const FIELD_SIZING = stringProp("field-sizing", "fixed");
 const FORCED_COLOR_ADJUST = stringProp("forced-color-adjust", "auto", true);
 const PRINT_COLOR_ADJUST = stringProp("print-color-adjust", "economy", true);
 const ALL_PROP = stringProp("all", "");
-const ZOOM = stringProp("zoom", "normal");
+const ZOOM = defineProperty<unknown, number>({
+  name: "zoom",
+  inherited: false,
+  initial: 1,
+  syntax: { kind: "zoom" },
+  computeValue: (value) => typeof value === "number" && value > 0 ? value : 1,
+  animationType: "by-computed-value",
+  tsType: "number",
+});
 const ASPECT_RATIO_NONE = stringProp("contain-intrinsic-size", "auto");
 const MIX_BLEND = stringProp("shape-outside", "none");
 const SHAPE_MARGIN = lenProp("shape-margin");
@@ -1718,7 +1897,6 @@ const ANIMATION = stringProp("animation", "none");
 const GRID = stringProp("grid", "none");
 const GRID_TEMPLATE = stringProp("grid-template", "none");
 const GRID_TEMPLATE_AREAS = stringProp("grid-template-areas", "none");
-const OUTLINE = stringProp("outline", "none");
 const COLUMNS = stringProp("columns", "auto");
 const COLUMN_RULE = stringProp("column-rule", "none");
 const OVERFLOW_BLOCK = stringProp("overflow-block", "visible");
@@ -1786,6 +1964,7 @@ export const CSS_PROPERTIES: readonly CssPropertyDef[] = [
   BACKGROUND_POSITION,
   VISIBILITY,
   OVERFLOW,
+  OVERFLOW_CLIP_MARGIN,
   CURSOR,
   // Breadth expansion — typography.
   FONT_FAMILY,
@@ -1796,6 +1975,8 @@ export const CSS_PROPERTIES: readonly CssPropertyDef[] = [
   TEXT_DECORATION_LINE,
   TEXT_TRANSFORM,
   WHITE_SPACE,
+  WHITE_SPACE_COLLAPSE,
+  WHITE_SPACE_TRIM,
   LETTER_SPACING,
   // Breadth expansion — flexbox + grid.
   FLEX_WRAP,
@@ -1877,6 +2058,12 @@ export const CSS_PROPERTIES: readonly CssPropertyDef[] = [
   TEXT_SHADOW,
   CLIP_PATH,
   MASK,
+  MASK_IMAGE,
+  MASK_POSITION,
+  MASK_SIZE,
+  MASK_REPEAT,
+  MASK_ORIGIN,
+  MASK_CLIP,
   MIX_BLEND_MODE,
   BACKGROUND_BLEND_MODE,
   WILL_CHANGE,
@@ -1887,6 +2074,7 @@ export const CSS_PROPERTIES: readonly CssPropertyDef[] = [
   TRANSITION_DURATION,
   TRANSITION_DELAY,
   TRANSITION_TIMING_FUNCTION,
+  TRANSITION_BEHAVIOR,
   ANIMATION_NAME,
   ANIMATION_DURATION,
   ANIMATION_DELAY,
@@ -1895,6 +2083,16 @@ export const CSS_PROPERTIES: readonly CssPropertyDef[] = [
   ANIMATION_DIRECTION,
   ANIMATION_FILL_MODE,
   ANIMATION_PLAY_STATE,
+  ANIMATION_COMPOSITION,
+  ANIMATION_TIMELINE,
+  ANIMATION_RANGE_START,
+  ANIMATION_RANGE_END,
+  SCROLL_TIMELINE_NAME,
+  SCROLL_TIMELINE_AXIS,
+  VIEW_TIMELINE_NAME,
+  VIEW_TIMELINE_AXIS,
+  VIEW_TIMELINE_INSET,
+  TIMELINE_SCOPE,
   // Breadth expansion — batch 3: 3D / perspective.
   PERSPECTIVE,
   TRANSFORM_STYLE,
@@ -1924,7 +2122,10 @@ export const CSS_PROPERTIES: readonly CssPropertyDef[] = [
   OVERFLOW_X,
   OVERFLOW_Y,
   SCROLL_BEHAVIOR,
-  OVERSCROLL_BEHAVIOR,
+  overscrollBehavior("overscroll-behavior-x"),
+  overscrollBehavior("overscroll-behavior-y"),
+  overscrollBehavior("overscroll-behavior-inline"),
+  overscrollBehavior("overscroll-behavior-block"),
   SCROLL_PADDING,
   SCROLL_MARGIN,
   SCROLL_SNAP_TYPE,
@@ -1951,7 +2152,9 @@ export const CSS_PROPERTIES: readonly CssPropertyDef[] = [
   FONT_VARIANT_EAST_ASIAN,
   FONT_VARIANT_ALTERNATES,
   TEXT_DECORATION_THICKNESS,
+  TEXT_DECORATION_INSET,
   TEXT_UNDERLINE_OFFSET,
+  TEXT_UNDERLINE_POSITION,
   // Breadth expansion — batch 4: logical box model.
   MARGIN_BLOCK_START, MARGIN_BLOCK_END, MARGIN_INLINE_START, MARGIN_INLINE_END,
   PADDING_BLOCK_START, PADDING_BLOCK_END, PADDING_INLINE_START, PADDING_INLINE_END,
@@ -1971,7 +2174,8 @@ export const CSS_PROPERTIES: readonly CssPropertyDef[] = [
   ORPHANS, WIDOWS, BOX_DECORATION_BREAK,
   // Breadth expansion — batch 4: SVG / paint.
   FILL, STROKE, STROKE_WIDTH, FILL_OPACITY, STROKE_OPACITY, STROKE_LINECAP, STROKE_LINEJOIN,
-  STROKE_MITERLIMIT, STROKE_DASHARRAY, STROKE_DASHOFFSET, PAINT_ORDER, FILL_RULE, CLIP_RULE,
+  STROKE_MITERLIMIT, SVG_PATH_DATA, STROKE_DASHARRAY, STROKE_DASHOFFSET, PAINT_ORDER, FILL_RULE, CLIP_RULE,
+  SVG_X, SVG_Y, SVG_CX, SVG_CY, SVG_R, SVG_RX, SVG_RY,
   STOP_COLOR, STOP_OPACITY, FLOOD_COLOR, FLOOD_OPACITY, LIGHTING_COLOR, TEXT_ANCHOR, DOMINANT_BASELINE,
   COLOR_INTERPOLATION, SHAPE_RENDERING, VECTOR_EFFECT, MASK_TYPE, MARKER_START, MARKER_MID, MARKER_END,
   // Breadth expansion — batch 4: scroll per-edge longhands + extras.
@@ -1985,15 +2189,16 @@ export const CSS_PROPERTIES: readonly CssPropertyDef[] = [
   // Breadth expansion — batch 4: images.
   IMAGE_RENDERING, OBJECT_POSITION, IMAGE_ORIENTATION,
   // Breadth expansion — batch 4: font / text long tail.
-  FONT_SIZE_ADJUST, FONT_OPTICAL_SIZING, FONT_VARIATION_SETTINGS, LINE_BREAK, TEXT_ALIGN_LAST,
+  FONT_SIZE_ADJUST, FONT_OPTICAL_SIZING, FONT_VARIATION_SETTINGS, FONT_PALETTE, LINE_BREAK, TEXT_WRAP, TEXT_WRAP_MODE, TEXT_WRAP_STYLE, TEXT_ALIGN_LAST,
   TEXT_JUSTIFY, TEXT_COMBINE_UPRIGHT, HANGING_PUNCTUATION, TEXT_EMPHASIS_COLOR, TEXT_EMPHASIS_STYLE,
-  TEXT_EMPHASIS_POSITION, FONT_SYNTHESIS, UNICODE_BIDI, RUBY_ALIGN, RUBY_POSITION, TEXT_SIZE_ADJUST,
+  TEXT_EMPHASIS_POSITION, FONT_SYNTHESIS, FONT_SYNTHESIS_WEIGHT, FONT_SYNTHESIS_STYLE, FONT_SYNTHESIS_SMALL_CAPS,
+  FONT_SYNTHESIS_POSITION, UNICODE_BIDI, RUBY_ALIGN, RUBY_POSITION, RUBY_OVERHANG, TEXT_SIZE_ADJUST,
   // Breadth expansion — batch 4: UI / misc visual.
   CARET_SHAPE, FIELD_SIZING, FORCED_COLOR_ADJUST, PRINT_COLOR_ADJUST, ALL_PROP, ZOOM,
   ASPECT_RATIO_NONE, MIX_BLEND, SHAPE_MARGIN, SHAPE_IMAGE_THRESHOLD,
   // Breadth expansion — batch 4: shorthands.
   BACKGROUND, BORDER, BORDER_TOP, BORDER_RIGHT, BORDER_BOTTOM, BORDER_LEFT, BORDER_BLOCK, BORDER_INLINE,
   BORDER_IMAGE, FONT_SHORTHAND, LIST_STYLE, TEXT_DECORATION, FLEX, FLEX_FLOW, TRANSITION, ANIMATION,
-  GRID, GRID_TEMPLATE, GRID_TEMPLATE_AREAS, OUTLINE, COLUMNS, COLUMN_RULE, OVERFLOW_BLOCK, OVERFLOW_INLINE,
+  GRID, GRID_TEMPLATE, GRID_TEMPLATE_AREAS, COLUMNS, COLUMN_RULE, OVERFLOW_BLOCK, OVERFLOW_INLINE,
   INSET_SHORTHAND,
 ] as readonly CssPropertyDef[];

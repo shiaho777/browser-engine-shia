@@ -99,12 +99,14 @@ void test("a number property (opacity) interpolates linearly", () => {
   assert.equal(interpolateValue(opacity, 0, 1, 0.3), 0.3);
 });
 
-void test("a Color property interpolates per channel and rounds to bytes", () => {
+void test("a Color property interpolates premultiplied channels at full precision", () => {
   const color = def("color");
   const from: Color = { r: 0, g: 0, b: 0, a: 1 };
   const to: Color = { r: 255, g: 100, b: 0, a: 0 };
   const mid = interpolateValue(color, from, to, 0.5) as Color;
-  assert.deepEqual(mid, { r: 128, g: 50, b: 0, a: 0.5 });
+  assert.deepEqual(mid, { r: 0, g: 0, b: 0, a: 0.5 });
+  const opaque = interpolateValue(color, from, { ...to, a: 1 }, 0.5) as Color;
+  assert.deepEqual(opaque, { r: 127.5, g: 50, b: 0, a: 1 });
 });
 
 void test("an Edges<Px> property interpolates each edge", () => {
@@ -164,4 +166,12 @@ void test("animationProgress respects delay, duration, and easing", () => {
   assert.equal(animationProgress(300, 200, 100, linear), 1, "at the end ⇒ 1");
   assert.equal(animationProgress(999, 200, 100, linear), 1, "past the end clamps to 1");
   assert.equal(animationProgress(150, 0, 100, linear), 1, "zero duration snaps to 1 once started");
+});
+
+void test("integer z-index animation interpolates numeric endpoints and rounds ties upward", () => {
+  const index = def("z-index");
+  assert.equal(interpolateValue(index, 0, 100, 0.25), 25);
+  assert.equal(interpolateValue(index, -5, 0, 0.5), -2);
+  assert.equal(interpolateValue(index, "auto", 10, 0.25), "auto");
+  assert.equal(interpolateValue(index, "auto", 10, 0.75), 10);
 });
