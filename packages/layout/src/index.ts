@@ -1392,9 +1392,30 @@ export function resumeViewport(tree: FragmentTree, dom: DomTree, styleOf: (id: N
   const end = find(row => row.top <= high);
   if (end - first > 512) return;
   const key = first + "/" + end;
-  const cached = share && plan.views.get(key)?.deref();
-  if (cached) { hit?.(); return cached; }
-  const window = { plan, first, end, tree: state.tree, nextId: state.nextId };
+  let source = state;
+  if (share) {
+    let overlap = Math.max(0, Math.min(end, state.end) - Math.max(first, state.first));
+    for (const [range, ref] of plan.views) {
+      const candidate = ref.deref();
+      const view = candidate && rowWindows.get(candidate.fragments);
+      if (!view || view.plan !== plan) {
+        plan.views.delete(range);
+        continue;
+      }
+      if (view.first <= first && view.end >= end) {
+        plan.views.delete(range);
+        plan.views.set(range, ref);
+        hit?.();
+        return view.tree;
+      }
+      const covered = Math.min(end, view.end) - Math.max(first, view.first);
+      if (covered > overlap) {
+        overlap = covered;
+        source = view;
+      }
+    }
+  }
+  const window = { plan, first, end, tree: source.tree, nextId: source.nextId };
   try {
     const result = finishSteps(layoutPass(dom, styleOf, options, false, window));
     if (share) {
@@ -2812,8 +2833,13 @@ function* layoutPass(dom: DomTree, computedStyleOf: (node: NodeId) => ComputedSt
           const listMark = replayedLists;
           const registered = fragments.size;
           const startId = nextId;
+          const deferredMark = deferredRows?.length;
           const produced = produce(segmented);
           const commit = (frag: Fragment | null): Fragment | null => {
+            if (deferredRows?.length !== deferredMark) {
+              incr.entries.delete(id);
+              return frag;
+            }
             const leak =
               absStack.length > 0
                 ? absStack[absStack.length - 1]!.items.length - leakMark
@@ -4316,6 +4342,9 @@ function* layoutPass(dom: DomTree, computedStyleOf: (node: NodeId) => ComputedSt
       if (updated.range.last !== undefined) lastBaseline = contentTop + updated.range.last;
     }
     let nextInlineLine = 0;
+    const shellOrigin = viewportOrigin !== undefined && !probeDepth && !inlineFlow && flatChildren.length >= 8 &&
+      style["direction"] !== "rtl" && !scrollContainer ? viewportOrigin + contentTop : undefined;
+    let shells: Map<ComputedStyle, BoxGeometry | null> | undefined;
     const reuseBlocks = incr && activeSpace === null && probeDepth === 0 && inlineFlow === undefined &&
       !scrollContainer && style["direction"] !== "rtl" && flatChildren.length >= 8 ? incr : undefined;
     for (let ci = 0; ci < flatChildren.length; ci += 1) {
@@ -4329,6 +4358,42 @@ function* layoutPass(dom: DomTree, computedStyleOf: (node: NodeId) => ComputedSt
         continue;
       }
       const childStyle = childStyleOf(childNodeId);
+      if (shellOrigin !== undefined && childStyle && childNodeId >= 0 && childNode.children.length &&
+          !pending && !bfc.hasFloats() && shellOrigin + penY > prelayoutEnd && childStyle.display === "block" &&
+          isHtmlElement(childNode) && !isReplacedElement(childNode) && !tableCellBorders.has(childNodeId) &&
+          !orthogonalSpacingStyles.has(childNodeId)) {
+        let template = shells?.get(childStyle);
+        if (template === undefined) {
+          template = null;
+          const margin = resolveMargin(childStyle);
+          if (containsPaint(childStyle) && !margin.top && !margin.bottom && !margin.left && !margin.right &&
+              !isScrollContainer(childStyle) && !establishesMulticol(childStyle) && (childStyle["position"] ?? "static") === "static" &&
+              readWritingMode(childStyle) === "horizontal-tb" && readFloat(childStyle) === "none" &&
+              !establishesTransformContainingBlock(childStyle) && effectiveZoom(childStyle) === 1 &&
+              !isIntrinsicSize(childStyle["width"]) && !isIntrinsicSize(childStyle["minWidth"]) && !isIntrinsicSize(childStyle["maxWidth"])) {
+            const padding = resolvePadding(childStyle, contentWidth);
+            const border = resolveBorder(childStyle);
+            const h = definiteHeightOf(childStyle, padding, border, definiteChildHeight);
+            if (h !== undefined && h > 0 && Number.isFinite(h)) {
+              const w = resolveNodeWidth(childNode, childStyle, contentWidth, margin, padding, border);
+              const box = buildBoxAtOrigin(margin, w, px(h), padding, border);
+              if (box.marginBox.width === contentWidth) template = box;
+            }
+          }
+          if ((shells?.size ?? 0) < 32) (shells ??= new Map()).set(childStyle, template);
+        }
+        if (template) {
+          const top = shellOrigin + penY;
+          const box = offsetBox(template, contentLeft, contentTop + penY);
+          deferredTop = Math.min(deferredTop, top);
+          (deferredRows ??= []).push({ node: childNodeId, top, bottom: top + box.borderBox.height,
+            width: px(contentWidth), height: definiteChildHeight });
+          appendChild(register({ node: childNodeId, box, children: [] }), false, readZIndex(childStyle));
+          penY += box.borderBox.height;
+          pending = 0;
+          continue;
+        }
+      }
       if (reuseBlocks && childStyle && !pending && !bfc.hasFloats()) {
         const hit = reuseBlocks.entries.get(childNodeId);
         const saved = hit && blockPlacements.get(hit);
