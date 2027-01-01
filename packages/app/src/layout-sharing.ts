@@ -19,10 +19,12 @@ function sameInputs(a: DomTree, b: DomTree): boolean {
     const other = b.nodes.get(id);
     if (!other || other.tag !== node.tag || other.kind !== node.kind || node.text !== other.text ||
         node.parent !== other.parent || node.customElementDefined !== other.customElementDefined || node.children.length !== other.children.length ||
-        node.children.some((child, i) => child !== other.children[i]) ||
         node.styleSheet?.text !== other.styleSheet?.text || node.styleSheet?.baseUrl !== other.styleSheet?.baseUrl ||
         node.inlineStyleSource?.baseUrl !== other.inlineStyleSource?.baseUrl || node.namespaceURI !== other.namespaceURI || node.documentMode !== other.documentMode ||
         node.documentContentType !== other.documentContentType || node.attrs?.size !== other.attrs?.size) return false;
+    if (node.children !== other.children) {
+      for (let i = 0; i < node.children.length; i++) if (node.children[i] !== other.children[i]) return false;
+    }
     if ((node.attributeNames || other.attributeNames) && !isDeepStrictEqual(node.attributeNames, other.attributeNames)) return false;
     if (node.attrs) for (const [name, value] of node.attrs) if (other.attrs?.get(name) !== value) return false;
   }
@@ -30,14 +32,8 @@ function sameInputs(a: DomTree, b: DomTree): boolean {
 }
 
 export function shareableLayout(dom: DomTree, url: string): boolean {
-  if (dom.nodes.size < 32 || dom.nodes.size > 32768 || dom.control?.size || dom.textSelection?.size ||
-      dom.defined?.size || dom.customElements?.size || !passiveDocument(dom, url)) return false;
-  for (const node of dom.nodes.values()) {
-    if (node.shadow !== undefined || (node.styleSheet && node.tag !== "style") || node.customElementIs ||
-        node.adoptedStyleSheets?.length || node.inlineStyleSource?.declarationBases?.size ||
-        node.templateContent !== undefined || node.embeddedContent || node.prefix) return false;
-  }
-  return true;
+  return dom.nodes.size >= 32 && dom.nodes.size <= 32768 && !dom.control?.size && !dom.textSelection?.size &&
+    !dom.defined?.size && !dom.customElements?.size && passiveDocument(dom, url, true);
 }
 
 export async function sharedLayout(key: string, dom: DomTree, owner: { readonly geometryEpoch: number }, current: () => boolean,
@@ -53,6 +49,14 @@ export async function sharedLayout(key: string, dom: DomTree, owner: { readonly 
     if (entry.key !== key || !sameInputs(dom, source)) continue;
     const ready = tree ?? await entry.pending;
     if (ready && entry.owner.deref()?.geometryEpoch === entry.epoch && current()) {
+      entry.owner = new WeakRef(owner);
+      entry.epoch = owner.geometryEpoch;
+      entry.dom = new WeakRef(dom);
+      const position = entries.indexOf(entry);
+      if (position >= 0 && position !== entries.length - 1) {
+        entries.splice(position, 1);
+        entries.push(entry);
+      }
       hit();
       return ready;
     }
