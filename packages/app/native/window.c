@@ -55,6 +55,9 @@ typedef struct {
   Uint32 length;
   Uint8 *bytes;
   Uint8 *mapping;
+#ifdef __APPLE__
+  CVPixelBufferRef imported;
+#endif
   Uint64 read_at;
   Uint64 received_at;
 } Packet;
@@ -161,8 +164,15 @@ typedef struct {
   SDL_Cursor *cursors[3];
 } Desktop;
 
+#ifdef __APPLE__
+static SDL_AtomicInt metal_frame_size;
+#endif
+
 static void release_packet(Packet *packet) {
   if (packet != NULL) {
+#ifdef __APPLE__
+    if (packet->imported) CVPixelBufferRelease(packet->imported);
+#endif
     if (packet->mapping) {
       munmap(packet->mapping, packet->length + (packet->kind == PACKET_SURFACE ? 0 : PATCH_OFFSET));
       printf("patch-read %u\n", packet->token);
@@ -251,6 +261,13 @@ static bool map_patch(Packet *packet) {
       mapping = mmap(NULL, PATCH_OFFSET + length, PROT_READ, MAP_SHARED, fd, offset);
     }
   }
+#ifdef __APPLE__
+  if (mapping != MAP_FAILED && full) {
+    const int size = SDL_GetAtomicInt(&metal_frame_size);
+    if (size && size != (int)((packet->width << 16) | packet->height))
+      packet->imported = shia_import_frame(fd, info.st_size - FULL_SLOT_SIZE, packet->width, packet->height);
+  }
+#endif
   close(fd);
   if (mapping == MAP_FAILED) return false;
   packet->mapping = mapping;
@@ -383,11 +400,29 @@ static bool put_stored_base(Desktop *desktop, const Packet *packet) {
   const int width = packet->width, height = packet->height;
   const bool reuse = desktop->store && desktop->store->width == width && desktop->store->height == height;
   SDL_Texture *view = NULL;
-  SceneStore *store = reuse ? desktop->store : scene_create(desktop->renderer, width, height, &view);
+  SceneStore *store = reuse ? desktop->store : NULL;
+  bool imported = false;
+#ifdef __APPLE__
+  if (!reuse && packet->imported) {
+    store = SDL_calloc(1, sizeof *store);
+    if (store) {
+      store->width = width;
+      store->height = height;
+      store->format = SDL_PIXELFORMAT_RGBA32;
+      store->metal = CVPixelBufferRetain(packet->imported);
+      imported = scene_attach(store, desktop->renderer, &view);
+      if (!imported) {
+        scene_drop(store);
+        store = NULL;
+      }
+    }
+  }
+#endif
+  if (!store) store = scene_create(desktop->renderer, width, height, &view);
   if (!store) return false;
   const SDL_Rect area = { 0, 0, width, height };
   const size_t offset = 0;
-  if (!scene_write(store, packet->mapping, &area, &offset, 1)) {
+  if (!imported && !scene_write(store, packet->mapping, &area, &offset, 1)) {
     if (!reuse) {
       SDL_DestroyTexture(view);
       scene_drop(store);
@@ -400,6 +435,10 @@ static bool put_stored_base(Desktop *desktop, const Packet *packet) {
     desktop->surface = view;
     desktop->store = store;
   }
+#ifdef __APPLE__
+  SDL_SetAtomicInt(&metal_frame_size, store->metal && !store->cpu ? (width << 16) | height : 0);
+  if (imported && desktop->trace_start) printf("window-metal-import %u %u\n", packet->token, packet->length);
+#endif
   desktop->surface_width = width;
   desktop->surface_height = height;
   desktop->surface_row = 0;
@@ -958,6 +997,10 @@ static bool recall_surface(Desktop *desktop, const Packet *packet) {
   if ((!desktop->spare && !desktop->spare_store) || desktop->spare_token != read_u32(packet->bytes) ||
       desktop->spare_width != (int)packet->width || desktop->spare_height != (int)packet->height) return false;
   SceneStore *store = desktop->spare_store;
+  if (store && !desktop->spare && !scene_attach(store, desktop->renderer, &desktop->spare)) {
+    discard_spare(desktop);
+    return false;
+  }
   desktop->spare_store = NULL;
   SDL_Texture *restored = desktop->spare;
   const int row = desktop->spare_row;
@@ -980,8 +1023,11 @@ static bool recall_surface(Desktop *desktop, const Packet *packet) {
   return true;
 }
 
-static void release_textures(Desktop *desktop) {
-  discard_spare(desktop);
+static void detach_textures(Desktop *desktop, bool recovering) {
+  if (recovering && desktop->spare_store && !standby_pressure()) {
+    SDL_DestroyTexture(desktop->spare);
+    desktop->spare = NULL;
+  } else discard_spare(desktop);
   SDL_DestroyTexture(desktop->surface);
   SDL_DestroyTexture(desktop->video);
   desktop->surface = NULL;
@@ -991,6 +1037,10 @@ static void release_textures(Desktop *desktop) {
   desktop->address_texture = NULL;
   desktop->last_line[0] = 0;
 #endif
+}
+
+static void release_textures(Desktop *desktop) {
+  detach_textures(desktop, false);
 }
 
 static bool can_draw_window(Desktop *desktop) {
@@ -1091,7 +1141,7 @@ static bool recover_renderer(Desktop *desktop, bool recreate) {
   desktop->last_recovery = now;
   desktop->recoveries++;
   if (++desktop->consecutive_failures > 4) return defer_renderer(desktop);
-  release_textures(desktop);
+  detach_textures(desktop, true);
   if (recreate || desktop->consecutive_failures > 1) {
     const bool retry = desktop->retry_acceleration != 0 && now >= desktop->retry_acceleration;
     if (desktop->renderer) SDL_DestroyRenderer(desktop->renderer);
@@ -1104,13 +1154,17 @@ static bool recover_renderer(Desktop *desktop, bool recreate) {
   bool upload = false;
   bool restored = restore_scene(desktop, &upload);
   if (!restored && upload && SDL_strcmp(renderer_label(desktop->renderer), "software") != 0) {
-    release_textures(desktop);
+    detach_textures(desktop, true);
     SDL_DestroyRenderer(desktop->renderer);
     desktop->renderer = SDL_CreateRenderer(desktop->window, "software");
     if (!desktop->renderer) desktop->renderer = SDL_CreateRenderer(desktop->window, NULL);
     if (!desktop->renderer) return defer_renderer(desktop);
     restored = restore_scene(desktop, &upload);
   }
+#ifdef __APPLE__
+  SDL_SetAtomicInt(&metal_frame_size, SDL_strcmp(renderer_label(desktop->renderer), "metal") ? 0 :
+    restored && desktop->store ? (desktop->store->width << 16) | desktop->store->height : -1);
+#endif
   schedule_acceleration(desktop);
   if (restored) {
     desktop->retry_present = SDL_GetTicks() + 16;
@@ -1804,6 +1858,9 @@ int main(int argc, char **argv) {
   SDL_SetWindowMaximumSize(desktop.window, 4096, 4096);
   desktop.cursors[0] = SDL_GetDefaultCursor();
   SDL_StartTextInput(desktop.window);
+#ifdef __APPLE__
+  SDL_SetAtomicInt(&metal_frame_size, desktop.renderer && !SDL_strcmp(renderer_label(desktop.renderer), "metal") ? -1 : 0);
+#endif
   receiver.event = SDL_RegisterEvents(2);
   SDL_Thread *worker = receiver.event == 0 ? NULL : SDL_CreateThread(receive_packets, "Shia window input", &receiver);
   if (worker == NULL) {
