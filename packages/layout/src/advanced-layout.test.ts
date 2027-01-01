@@ -43,7 +43,8 @@ import type {
   Px,
 } from "@browser-engine/ir";
 
-import { DEFAULT_VIEWPORT_WIDTH, layout, metricsShaper } from "./index.js";
+import { DEFAULT_VIEWPORT_WIDTH, getBoundingClientRect, layout, metricsShaper } from "./index.js";
+import type { TextShaper } from "./index.js";
 
 // ---------------------------------------------------------------------------
 // IR builders — assemble a frozen DomTree and a ComputedStyle table by hand
@@ -104,6 +105,9 @@ interface StyleSpec {
   readonly display?: string;
   readonly width?: number | "auto";
   readonly height?: number | "auto";
+  readonly "max-height"?: number | string;
+  readonly beforeContent?: string;
+  readonly afterContent?: string;
   readonly aspectRatio?: string;
   readonly margin?: Edges<Px>;
   readonly fontSize?: number;
@@ -214,6 +218,9 @@ function makeStyle(spec: StyleSpec = {}): ComputedStyle {
     margin: spec.margin ?? ZERO_EDGES,
     width: spec.width ?? "auto",
     height: spec.height ?? "auto",
+    ...(spec["max-height"] !== undefined ? { maxHeight: spec["max-height"] } : {}),
+    ...(spec.beforeContent !== undefined ? { beforeContent: spec.beforeContent } : {}),
+    ...(spec.afterContent !== undefined ? { afterContent: spec.afterContent } : {}),
     backgroundColor: TRANSPARENT,
   };
   if (spec.aspectRatio !== undefined) style["aspectRatio"] = spec.aspectRatio;
@@ -969,6 +976,37 @@ void test("column flex-wrap stays one column when the height is indefinite", () 
   assert.equal(Number(kids[2]!.box.borderBox.y), 200, "items keep stacking with the row gap");
 });
 
+void test("column flex-wrap uses a definite max-height when height is auto", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "div", parent: 0, children: [2, 3, 4] },
+    { id: 2, kind: "element", tag: "div", parent: 1, children: [] },
+    { id: 3, kind: "element", tag: "div", parent: 1, children: [] },
+    { id: 4, kind: "element", tag: "div", parent: 1, children: [] },
+  ]);
+  const styles = styleTable(
+    new Map([
+      [1, makeStyle({
+        display: "flex",
+        "flex-direction": "column",
+        "flex-wrap": "wrap",
+        gap: "10px",
+        width: 70,
+        "max-height": 200,
+      })],
+      [2, makeStyle({ display: "block", width: 30, height: 90 })],
+      [3, makeStyle({ display: "block", width: 30, height: 90 })],
+      [4, makeStyle({ display: "block", width: 30, height: 90 })],
+    ]),
+  );
+  const tree = layout(dom, styles);
+  const kids = fragmentOf(tree, nodeId(1))!.children.map((id) => tree.fragments.get(id)!);
+  assert.equal(Number(kids[0]!.box.borderBox.y), 0);
+  assert.equal(Number(kids[1]!.box.borderBox.y), 100, "second item still fits under the max-height");
+  assert.equal(Number(kids[2]!.box.borderBox.x), 40, "the third item starts a new column");
+  assert.equal(Number(kids[2]!.box.borderBox.y), 0);
+});
+
 void test("row flex auto items use the content max-content width as the flex base", () => {
   // Item 2 has no width and flex-grow 0. Its max-content is the 40px child,
   // so it stays 40px and the definite 80px sibling packs right after it.
@@ -1069,6 +1107,55 @@ void test("grid with a missing track count defaults to a single column", () => {
   }
   assert.equal(cells[0]!.box.borderBox.y, px(0));
   assert.equal(cells[1]!.box.borderBox.y, px(10));
+});
+
+void test("auto grid columns size to content, then leave the rest to fr", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "div", parent: 0, children: [2, 3] },
+    { id: 2, kind: "element", tag: "div", parent: 1, children: [] },
+    { id: 3, kind: "element", tag: "div", parent: 1, children: [] },
+  ]);
+  const besideFr = layout(
+    dom,
+    styleTable(
+      new Map([
+        [1, makeStyle({ display: "grid", width: 300, "grid-template-columns": "auto 1fr" })],
+        [2, makeStyle({ display: "block", width: 40, height: 10 })],
+        [3, makeStyle({ display: "block", height: 10 })],
+      ]),
+    ),
+  );
+  const frKids = fragmentOf(besideFr, nodeId(1))!.children.map((id) => besideFr.fragments.get(id)!);
+  assert.equal(Number(frKids[0]!.box.borderBox.width), 40, "the auto column is the item's max-content");
+  assert.equal(Number(frKids[1]!.box.borderBox.x), 40);
+  assert.equal(Number(frKids[1]!.box.borderBox.width), 260, "1fr takes what the auto column did not");
+
+  const twoAuto = layout(
+    dom,
+    styleTable(
+      new Map([
+        [1, makeStyle({ display: "grid", width: 300, "grid-template-columns": "auto auto" })],
+        [2, makeStyle({ display: "block", width: 40, height: 10 })],
+        [3, makeStyle({ display: "block", width: 80, height: 10 })],
+      ]),
+    ),
+  );
+  const autoKids = fragmentOf(twoAuto, nodeId(1))!.children.map((id) => twoAuto.fragments.get(id)!);
+  assert.equal(Number(autoKids[1]!.box.borderBox.x), 130, "leftover space is shared on top of 40 and 80");
+
+  const crowded = layout(
+    dom,
+    styleTable(
+      new Map([
+        [1, makeStyle({ display: "grid", width: 50, "grid-template-columns": "auto 20px" })],
+        [2, makeStyle({ display: "block", width: 80, height: 10 })],
+        [3, makeStyle({ display: "block", height: 10 })],
+      ]),
+    ),
+  );
+  const tight = fragmentOf(crowded, nodeId(1))!.children.map((id) => crowded.fragments.get(id)!);
+  assert.equal(Number(tight[1]!.box.borderBox.x), 80, "the auto column does not shrink below its min-content");
 });
 
 void test("grid with fr tracks distributes space proportionally", () => {
@@ -1250,6 +1337,61 @@ void test("named grid lines place items with grid-column: name / name", () => {
   assert.equal(Number(kids[0]!.box.borderBox.width), 100, "start / mid is the first track");
   assert.equal(Number(kids[1]!.box.borderBox.x), 100, "mid starts the second track");
   assert.equal(Number(kids[1]!.box.borderBox.width), 100);
+});
+
+void test("repeat() expands named lines once per repetition", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "div", parent: 0, children: [2, 3] },
+    { id: 2, kind: "element", tag: "div", parent: 1, children: [] },
+    { id: 3, kind: "element", tag: "div", parent: 1, children: [] },
+  ]);
+  const styles = styleTable(
+    new Map([
+      [1, makeStyle({
+        display: "grid",
+        width: 300,
+        "grid-template-columns": "repeat(3, [col] 100px)",
+      })],
+      [2, makeStyle({ display: "block", height: 10, "grid-column": "col 3" })],
+      [3, makeStyle({ display: "block", height: 10 })],
+    ]),
+  );
+  const tree = layout(dom, styles);
+  const kids = fragmentOf(tree, nodeId(1))!.children.map((id) => tree.fragments.get(id)!);
+  assert.equal(Number(kids[0]!.box.borderBox.x), 200, "col 3 is the third repetition's line");
+  assert.equal(Number(kids[0]!.box.borderBox.width), 100);
+  assert.equal(Number(kids[1]!.box.borderBox.x), 0, "the other item takes the first free column");
+});
+
+void test("negative grid lines count from the end and 0 is not a line", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "div", parent: 0, children: [2, 3, 4] },
+    { id: 2, kind: "element", tag: "div", parent: 1, children: [] },
+    { id: 3, kind: "element", tag: "div", parent: 1, children: [] },
+    { id: 4, kind: "element", tag: "div", parent: 1, children: [] },
+  ]);
+  const styles = styleTable(
+    new Map([
+      [1, makeStyle({
+        display: "grid",
+        width: 400,
+        "grid-template-columns": "repeat(4, 1fr)",
+      })],
+      [2, makeStyle({ display: "block", height: 10, "grid-column": "1 / -1" })],
+      [3, makeStyle({ display: "block", height: 10, "grid-column": "-2 / -1" })],
+      [4, makeStyle({ display: "block", height: 10, "grid-column": "2 / 0" })],
+    ]),
+  );
+  const tree = layout(dom, styles);
+  const kids = fragmentOf(tree, nodeId(1))!.children.map((id) => tree.fragments.get(id)!);
+  assert.equal(Number(kids[0]!.box.borderBox.x), 0);
+  assert.equal(Number(kids[0]!.box.borderBox.width), 400, "1 / -1 spans every explicit column");
+  assert.equal(Number(kids[1]!.box.borderBox.x), 300, "-2 / -1 is the last column");
+  assert.equal(Number(kids[1]!.box.borderBox.width), 100);
+  assert.equal(Number(kids[2]!.box.borderBox.x), 100, "a 0 end line is dropped; the start line remains");
+  assert.equal(Number(kids[2]!.box.borderBox.width), 100);
 });
 
 void test("grid-template-columns: subgrid reuses the parent tracks the item spans", () => {
@@ -1988,6 +2130,59 @@ void test("abspos table with a non-cell child fit-content sizes and auto-margins
   assert.equal(Number(table.box.borderBox.y), 10, "auto top/bottom margins center");
 });
 
+void test("in-flow block auto horizontal margins absorb the free space (CSS 2.1 §10.3.3)", () => {
+  const lay = (margins: { marginLeft?: number | "auto"; marginRight?: number | "auto" }, width?: number) => {
+    const dom = buildDom([
+      { id: 0, kind: "document", parent: null, children: [1] },
+      { id: 1, kind: "element", tag: "div", parent: 0, children: [2] },
+      { id: 2, kind: "element", tag: "div", parent: 1, children: [] },
+    ]);
+    const styles = styleTable(
+      new Map([
+        [1, makeStyle({ display: "block", width: 200, height: 40 })],
+        [2, makeStyle({ display: "block", height: 10, ...(width === undefined ? {} : { width }), ...margins })],
+      ]),
+    );
+    return fragmentOf(layout(dom, styles), nodeId(2))!;
+  };
+  const centered = lay({ marginLeft: "auto", marginRight: "auto" }, 100);
+  assert.equal(Number(centered.box.borderBox.x), 50, "both auto ⇒ centred");
+  assert.equal(Number(centered.box.borderBox.width), 100);
+  const pushed = lay({ marginLeft: "auto" }, 100);
+  assert.equal(Number(pushed.box.borderBox.x), 100, "left auto only ⇒ pushed to the right edge");
+  const rightOnly = lay({ marginRight: "auto" }, 100);
+  assert.equal(Number(rightOnly.box.borderBox.x), 0, "right auto only ⇒ stays at the left edge");
+  const autoWidth = lay({ marginLeft: "auto", marginRight: "auto" });
+  assert.equal(Number(autoWidth.box.borderBox.x), 0, "auto width fills the line, no free space");
+  assert.equal(Number(autoWidth.box.borderBox.width), 200);
+});
+
+void test("a flex item's percentage height resolves against its flex container", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "div", parent: 0, children: [2] },
+    { id: 2, kind: "element", tag: "div", parent: 1, children: [3] },
+    { id: 3, kind: "element", tag: "div", parent: 2, children: [] },
+  ]);
+  const styles = styleTable(
+    new Map([
+      [1, makeStyle({ display: "block", width: 200, height: 200 })],
+      [2, makeStyle({ display: "flex", width: 200, height: 64 })],
+      [
+        3,
+        makeStyle({
+          display: "block",
+          width: 40,
+          height: { kind: "specified-length", unit: "%", value: 100 } as never,
+        }),
+      ],
+    ]),
+  );
+  const tree = layout(dom, styles);
+  const item = fragmentOf(tree, nodeId(3))!;
+  assert.equal(Number(item.box.borderBox.height), 64, "100% of the flex container, not of its ancestor");
+});
+
 void test("vertical containing block maps abspos align-self onto the physical width", () => {
   const auto = {
     marginTop: "auto" as const,
@@ -2051,6 +2246,53 @@ void test("aspect-ratio gives an auto-height block a definite height for percent
   const child = fragmentOf(tree, nodeId(2))!;
   assert.equal(Number(box.box.borderBox.height), 100, "200px width at 2/1 is 100px tall");
   assert.equal(Number(child.box.borderBox.y), 50, "top:50% of the aspect-ratio height");
+});
+
+void test("root percentages use the initial containing block and do not cross an auto-height box", () => {
+  const percent = (value: number) => ({ kind: "specified-length", unit: "%", value }) as never;
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "html", parent: 0, children: [2] },
+    { id: 2, kind: "element", tag: "body", parent: 1, children: [3] },
+    { id: 3, kind: "element", tag: "section", parent: 2, children: [4] },
+    { id: 4, kind: "element", tag: "div", parent: 3, children: [5] },
+    { id: 5, kind: "element", tag: "div", parent: 4 },
+  ]);
+  const styles = styleTable(new Map([
+    [1, makeStyle({ display: "block", height: percent(100) })],
+    [2, makeStyle({ display: "block", height: percent(75) })],
+    [3, makeStyle({ display: "block" })],
+    [4, makeStyle({ display: "block", height: percent(50) })],
+    [5, makeStyle({ display: "block", height: 20 })],
+  ]));
+  const tree = layout(dom, styles, { viewportHeight: px(600) });
+  assert.deepEqual([1, 2, 3, 4, 5].map(id => fragmentOf(tree, nodeId(id))?.box.contentBox.height), [600, 450, 20, 20, 20]);
+});
+
+void test("inline-block percentages use the block height through inline ancestors in a stretched grid item", () => {
+  const percent = (value: number) => ({ kind: "specified-length", unit: "%", value }) as never;
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1, 8] },
+    { id: 1, kind: "element", tag: "div", parent: 0, children: [2] },
+    { id: 2, kind: "element", tag: "section", parent: 1, children: [3, 5, 6] },
+    { id: 3, kind: "element", tag: "span", parent: 2, children: [4] },
+    { id: 4, kind: "element", tag: "b", parent: 3 },
+    { id: 5, kind: "element", tag: "b", parent: 2 },
+    { id: 6, kind: "element", tag: "b", parent: 2, children: [7] },
+    { id: 7, kind: "text", parent: 6, text: "x" },
+    { id: 8, kind: "element", tag: "section", parent: 0, children: [9] },
+    { id: 9, kind: "element", tag: "b", parent: 8 },
+  ]);
+  const inlineBlock = makeStyle({ display: "inline-block", width: 20, height: percent(50), verticalAlign: "top" });
+  const styles = styleTable(new Map([
+    [1, makeStyle({ display: "grid", width: 120, height: 60 })],
+    [2, makeStyle({ display: "block" })],
+    [3, makeStyle({ display: "inline" })],
+    [4, inlineBlock], [5, inlineBlock], [6, inlineBlock],
+    [8, makeStyle({ display: "block" })], [9, inlineBlock],
+  ]));
+  const tree = layout(dom, styles);
+  assert.deepEqual([2, 4, 5, 6, 9].map(id => fragmentOf(tree, nodeId(id))?.box.contentBox.height), [60, 30, 30, 30, 0]);
 });
 
 void test("relative percentage top resolves against an abspos percentage height", () => {
@@ -2176,8 +2418,9 @@ void test("a transformed box captures fixed AND absolute descendants (Transforms
   // ITS padding box, not the viewport.
   const dom = buildDom([
     { id: 0, kind: "document", parent: null, children: [1] },
-    { id: 1, kind: "element", tag: "div", parent: 0, children: [2] },
+    { id: 1, kind: "element", tag: "div", parent: 0, children: [2, 3] },
     { id: 2, kind: "element", tag: "div", parent: 1, children: [] },
+    { id: 3, kind: "element", tag: "div", parent: 1, children: [] },
   ]);
   const styles = styleTable(
     new Map([
@@ -2187,18 +2430,21 @@ void test("a transformed box captures fixed AND absolute descendants (Transforms
         transform: [1, 0, 0, 1, 0, 0],
       })],
       [2, makeStyle({ display: "block", height: 30, width: 30, position: "fixed", top: 0, left: 0 })],
+      [3, makeStyle({ display: "block", height: 30, width: 30, position: "absolute", top: 0, left: 0 })],
     ]),
   );
   const tree = layout(dom, styles);
   const host = fragmentOf(tree, nodeId(1))!;
-  const fixed = fragmentOf(tree, nodeId(2))!;
   const rootFrag = tree.fragments.get(tree.root)!;
   // Captured by the transformed ancestor: held in ITS children at the
   // padding-box origin — not drained to the root (initial containing block).
   assert.ok(host.children.includes(fragmentIdOf(tree, nodeId(2))), "fixed captured by transformed ancestor");
   assert.ok(!rootFrag.children.includes(fragmentIdOf(tree, nodeId(2))), "fixed did NOT escape to the ICB");
-  assert.equal(fixed.box.borderBox.x, px(0), "host-local padding-box left edge");
-  assert.equal(fixed.box.borderBox.y, px(0), "host-local padding-box top edge");
+  const fixed = getBoundingClientRect(tree, nodeId(2))!;
+  const absolute = getBoundingClientRect(tree, nodeId(3))!;
+  assert.equal(fixed.x, px(15));
+  assert.equal(fixed.y, px(70));
+  assert.deepEqual(fixed, absolute);
 });
 
 void test("z-index orders positioned children in paint order (negative under in-flow, positive over)", () => {
@@ -2334,9 +2580,62 @@ void test("vertical-align positions atomic boxes against the line baseline and e
   assert.equal(Number(short.box.borderBox.y), 23.2, "bottom: bottom edge at the grown line-box bottom");
 });
 
+const mixedLineMetrics: TextShaper = {
+  shapeLine(text, font) {
+    const run = metricsShaper.shapeLine(text, font);
+    return {
+      ...run,
+      glyphs: run.glyphs.map((glyph) => ({ ...glyph, faceIndex: Number(glyph.glyphId === 0x4e2d) })),
+    };
+  },
+  fontMetrics: () => ({ ascentEm: 0.8, descentEm: 0.2, lineGapEm: 0.1 }),
+  glyphLineMetrics: (faceIndex) => faceIndex === 1 ? { ascentEm: 1.1, descentEm: 0.4 } : undefined,
+};
+
+void test("normal line height uses the fallback font on the line where its glyph appears", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "p", parent: 0, children: [2] },
+    { id: 2, kind: "text", text: "A 中 B", parent: 1 },
+  ]);
+  const textStyle = makeStyle({ fontSize: 20 });
+  const styles = styleTable(new Map([
+    [1, makeStyle({ display: "block", width: 12, fontSize: 20 })],
+    [2, textStyle],
+  ]));
+  const tree = layout(dom, styles, { shaper: mixedLineMetrics });
+  const text = fragmentOf(tree, nodeId(2))!;
+  assert.equal(Math.round(text.box.contentBox.height), 74);
+  assert.deepEqual(text.text?.glyphs.map((glyph) => Math.round(glyph.y + 16)), [17, 44, 69]);
+});
+
+void test("mixed inline text shares a baseline and preserves explicit line height", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "p", parent: 0, children: [2, 4] },
+    { id: 2, kind: "element", tag: "span", parent: 1, children: [3] },
+    { id: 3, kind: "text", text: "A", parent: 2 },
+    { id: 4, kind: "element", tag: "span", parent: 1, children: [5] },
+    { id: 5, kind: "text", text: "中", parent: 4 },
+  ]);
+  for (const { lineHeight, height, baseline } of [
+    { lineHeight: "normal", height: 30, baseline: 22 },
+    { lineHeight: "1.2", height: 24, baseline: 18 },
+  ]) {
+    const textStyle = { ...makeStyle({ fontSize: 20 }), lineHeight };
+    const blockStyle = { ...makeStyle({ display: "block", width: 100, fontSize: 20 }), lineHeight };
+    const styles = styleTable(new Map([[1, blockStyle], [2, textStyle], [3, textStyle], [4, textStyle], [5, textStyle]]));
+    const tree = layout(dom, styles, { shaper: mixedLineMetrics });
+    assert.equal(Math.round(fragmentOf(tree, nodeId(1))!.box.contentBox.height), height);
+    for (const id of [3, 5]) {
+      const wrapper = fragmentOf(tree, nodeId(id - 1))!;
+      const text = fragmentOf(tree, nodeId(id))!;
+      assert.equal(Math.round(wrapper.box.contentBox.y + text.box.contentBox.y + text.text!.glyphs[0]!.y + 16), baseline);
+    }
+  }
+});
+
 void test("vertical-align:middle uses the font x-height when the shaper reports one", () => {
-  // Default middle rise is 0.25em. An x-height of 0.4em rises by 0.2em instead:
-  // y = baseline(12.8) + 3.2 − height/2(5) = 11.
   const dom = buildDom([
     { id: 0, kind: "document", parent: null, children: [1] },
     { id: 1, kind: "element", tag: "p", parent: 0, children: [2] },
@@ -2355,7 +2654,7 @@ void test("vertical-align:middle uses the font x-height when the shaper reports 
     },
   });
   const box = fragmentOf(tree, nodeId(2))!;
-  assert.equal(Number(box.box.borderBox.y), 11);
+  assert.ok(Math.abs(Number(box.box.borderBox.y) - (12.8 - 3.2 - 5)) < 1e-9);
 });
 
 void test("vertical-align:super on an inline span lifts that text above the line baseline", () => {
@@ -3419,6 +3718,136 @@ void test("grid-auto-flow:dense back-fills holes left by spanning items", () => 
   assert.equal(Number(filler.box.borderBox.y), 0);
 });
 
+void test("dense span back-fills a hole left when the previous span did not fit", () => {
+  // 4 columns. A span-3 leaves one column. The next span-2 cannot use it, so
+  // it starts row 2 and leaves a 2-column hole beside itself. The third
+  // span-2 must take that hole, not open a third row.
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "div", parent: 0, children: [2, 3, 4] },
+    { id: 2, kind: "element", tag: "div", parent: 1, children: [] },
+    { id: 3, kind: "element", tag: "div", parent: 1, children: [] },
+    { id: 4, kind: "element", tag: "div", parent: 1, children: [] },
+  ]);
+  const styles = styleTable(
+    new Map([
+      [1, makeStyle({
+        display: "grid",
+        width: 400,
+        "grid-auto-flow": "dense",
+        "grid-template-columns": "repeat(4, 100px)",
+      })],
+      [2, makeStyle({ display: "block", height: 10, "grid-column": "span 3" })],
+      [3, makeStyle({ display: "block", height: 10, "grid-column": "span 2" })],
+      [4, makeStyle({ display: "block", height: 10, "grid-column": "span 2" })],
+    ]),
+  );
+  const tree = layout(dom, styles);
+  const second = fragmentOf(tree, nodeId(3))!;
+  const third = fragmentOf(tree, nodeId(4))!;
+  assert.equal(Number(second.box.borderBox.x), 0);
+  assert.equal(Number(second.box.borderBox.y), 10, "span-2 skips the single leftover column");
+  assert.equal(Number(third.box.borderBox.x), 200, "the next span-2 fills the hole beside it");
+  assert.equal(Number(third.box.borderBox.y), 10);
+});
+
+void test("column dense leaves a short hole when a row span does not fit", () => {
+  // Three explicit rows. A span-2 takes the top of column 1 and leaves the
+  // bottom cell. The next span-2 does not fit there, so it opens column 2.
+  // Dense puts the following single cell back in the hole.
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "div", parent: 0, children: [2, 3, 4] },
+    { id: 2, kind: "element", tag: "div", parent: 1, children: [] },
+    { id: 3, kind: "element", tag: "div", parent: 1, children: [] },
+    { id: 4, kind: "element", tag: "div", parent: 1, children: [] },
+  ]);
+  const styles = styleTable(
+    new Map([
+      [1, makeStyle({
+        display: "grid",
+        width: 80,
+        "grid-auto-flow": "column dense",
+        "grid-template-rows": "20px 20px 20px",
+        "grid-auto-columns": "40px",
+      })],
+      [2, makeStyle({ display: "block", height: 10, "grid-row": "span 2" })],
+      [3, makeStyle({ display: "block", height: 10, "grid-row": "span 2" })],
+      [4, makeStyle({ display: "block", height: 10 })],
+    ]),
+  );
+  const tree = layout(dom, styles);
+  const span = fragmentOf(tree, nodeId(3))!;
+  const hole = fragmentOf(tree, nodeId(4))!;
+  assert.equal(Number(span.box.borderBox.x), 40, "the second span-2 opens the next column");
+  assert.equal(Number(span.box.borderBox.y), 0);
+  assert.equal(Number(hole.box.borderBox.x), 0, "dense fills the cell the span could not use");
+  assert.equal(Number(hole.box.borderBox.y), 40);
+});
+
+void test("grid-auto-rows:1fr shares a definite height and equalizes when height is auto", () => {
+  const four = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "div", parent: 0, children: [2, 3, 4, 5] },
+    { id: 2, kind: "element", tag: "div", parent: 1, children: [] },
+    { id: 3, kind: "element", tag: "div", parent: 1, children: [] },
+    { id: 4, kind: "element", tag: "div", parent: 1, children: [] },
+    { id: 5, kind: "element", tag: "div", parent: 1, children: [] },
+  ]);
+  const definite = layout(
+    four,
+    styleTable(
+      new Map([
+        [1, makeStyle({
+          display: "grid",
+          width: 200,
+          height: 200,
+          "align-content": "start",
+          "grid-template-columns": "100px 100px",
+          "grid-template-rows": "40px",
+          "grid-auto-rows": "1fr",
+        })],
+        [2, makeStyle({ display: "block", height: 10 })],
+        [3, makeStyle({ display: "block", height: 10 })],
+        [4, makeStyle({ display: "block" })],
+        [5, makeStyle({ display: "block" })],
+      ]),
+    ),
+  );
+  const secondRow = fragmentOf(definite, nodeId(4))!;
+  assert.equal(Number(secondRow.box.borderBox.y), 40, "the implicit row starts after the 40px explicit row");
+  assert.equal(Number(secondRow.box.borderBox.height), 160, "1fr takes the definite free space");
+
+  const three = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "div", parent: 0, children: [2, 3, 4] },
+    { id: 2, kind: "element", tag: "div", parent: 1, children: [] },
+    { id: 3, kind: "element", tag: "div", parent: 1, children: [] },
+    { id: 4, kind: "element", tag: "div", parent: 1, children: [] },
+  ]);
+  const indefinite = layout(
+    three,
+    styleTable(
+      new Map([
+        [1, makeStyle({
+          display: "grid",
+          width: 100,
+          "grid-template-columns": "100px",
+          "grid-template-rows": "20px",
+          "grid-auto-rows": "1fr",
+        })],
+        [2, makeStyle({ display: "block", height: 10 })],
+        [3, makeStyle({ display: "block", height: 10 })],
+        [4, makeStyle({ display: "block", height: 40 })],
+      ]),
+    ),
+  );
+  const short = fragmentOf(indefinite, nodeId(3))!;
+  const tall = fragmentOf(indefinite, nodeId(4))!;
+  assert.equal(Number(short.box.borderBox.y), 20, "first implicit 1fr row follows the fixed row");
+  assert.equal(Number(tall.box.borderBox.y), 60, "the shorter 1fr row grows to the taller one's 40px");
+});
+
 void test("justify-self/align-self position a non-stretch cell inside its area", () => {
   const dom = buildDom([
     { id: 0, kind: "document", parent: null, children: [1] },
@@ -3513,6 +3942,44 @@ void test("table: thead/tbody group fragments wrap their rows with correct band 
   assert.deepEqual(rowChildren, [nodeId(6)], "row owns its cell fragment");
 });
 
+void test("table: tfoot lays after thead and tbody even when it is first in the DOM", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "table", parent: 0, children: [10, 8, 9] },
+    { id: 10, kind: "element", tag: "tfoot", parent: 1, children: [11] },
+    { id: 11, kind: "element", tag: "tr", parent: 10, children: [12] },
+    { id: 12, kind: "element", tag: "td", parent: 11, children: [] },
+    { id: 8, kind: "element", tag: "thead", parent: 1, children: [2] },
+    { id: 2, kind: "element", tag: "tr", parent: 8, children: [3] },
+    { id: 3, kind: "element", tag: "th", parent: 2, children: [] },
+    { id: 9, kind: "element", tag: "tbody", parent: 1, children: [5] },
+    { id: 5, kind: "element", tag: "tr", parent: 9, children: [6] },
+    { id: 6, kind: "element", tag: "td", parent: 5, children: [] },
+  ]);
+  const styles = styleTable(
+    new Map([
+      [1, makeStyle({ display: "table", width: 100, "border-collapse": "collapse" })],
+      [10, makeStyle({ display: "table-footer-group" })],
+      [8, makeStyle({ display: "table-header-group" })],
+      [9, makeStyle({ display: "table-row-group" })],
+      [11, makeStyle({ display: "table-row" })],
+      [2, makeStyle({ display: "table-row" })],
+      [5, makeStyle({ display: "table-row" })],
+      [12, makeStyle({ display: "table-cell", height: 15 })],
+      [3, makeStyle({ display: "table-cell", height: 10 })],
+      [6, makeStyle({ display: "table-cell", height: 20 })],
+    ]),
+  );
+  const tree = layout(dom, styles);
+  const thead = fragmentOf(tree, nodeId(8))!;
+  const tbody = fragmentOf(tree, nodeId(9))!;
+  const tfoot = fragmentOf(tree, nodeId(10))!;
+  assert.equal(Number(thead.box.borderBox.y), 0, "thead stays at the top");
+  assert.equal(Number(tbody.box.borderBox.y), 10, "tbody follows thead");
+  assert.equal(Number(tfoot.box.borderBox.y), 30, "tfoot follows the body, not its DOM position");
+  assert.equal(Number(tfoot.box.borderBox.height), 15);
+});
+
 void test("table colspan occupies two columns; rowspan distributes band height across rows", () => {
   const dom = buildDom([
     { id: 0, kind: "document", parent: null, children: [1] },
@@ -3562,12 +4029,14 @@ void test("table border-spacing separates cells AND insets them from the table e
   );
   const tree = layout(dom, styles);
   const table = fragmentOf(tree, nodeId(1))!;
+  const row = fragmentOf(tree, nodeId(2))!;
   const a = fragmentOf(tree, nodeId(3))!;
   const b = fragmentOf(tree, nodeId(4))!;
-  assert.equal(Number(a.box.borderBox.x), 10, "left edge spacing");
-  // avail = 210 - 10*3 = 180 → 90 per column; cell b x = 10+90+10 = 110.
+  assert.equal(Number(row.box.borderBox.x), 10, "left edge spacing");
+  assert.equal(Number(row.box.borderBox.width), 190);
+  assert.equal(Number(a.box.borderBox.x), 0, "first cell begins at the row edge");
   assert.equal(Number(a.box.borderBox.width), 90);
-  assert.equal(Number(b.box.borderBox.x), 110, "edge + col + inner spacing");
+  assert.equal(Number(row.box.borderBox.x + b.box.borderBox.x), 110, "edge + col + inner spacing");
   // table content height = 4 (top) + 20 (row) + 4 (bottom) = 28.
   assert.equal(Number(table.box.borderBox.height), 28, "spacing wraps the grid");
 });
@@ -3624,6 +4093,62 @@ void test("table cells with vertical-align:baseline share the row's first-line b
   const large = fragmentOf(tree, nodeId(6))!;
   assert.equal(Number(large.box.borderBox.y), 0, "the deeper baseline stays at the row top");
   assert.equal(Number(small.box.borderBox.y), 8, "10px run drops so its baseline meets the 20px run");
+});
+
+void test("table: a rowspan cell joins the first row's baseline", () => {
+  // The spanning cell's 20px run baselines at 16. The single-row 10px run
+  // drops by 8 so the two first lines share that baseline.
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "table", parent: 0, children: [2, 7] },
+    { id: 2, kind: "element", tag: "tr", parent: 1, children: [3, 4] },
+    { id: 3, kind: "element", tag: "td", parent: 2, children: [5], attrs: { rowspan: "2" } },
+    { id: 4, kind: "element", tag: "td", parent: 2, children: [6] },
+    { id: 5, kind: "text", text: "A", parent: 3 },
+    { id: 6, kind: "text", text: "b", parent: 4 },
+    { id: 7, kind: "element", tag: "tr", parent: 1, children: [8] },
+    { id: 8, kind: "element", tag: "td", parent: 7, children: [] },
+  ]);
+  const styles = styleTable(
+    new Map([
+      [1, makeStyle({ display: "table", width: 200 })],
+      [2, makeStyle({ display: "table-row" })],
+      [7, makeStyle({ display: "table-row" })],
+      [3, makeStyle({ display: "table-cell", verticalAlign: "baseline" })],
+      [4, makeStyle({ display: "table-cell", verticalAlign: "baseline" })],
+      [8, makeStyle({ display: "table-cell", height: 10 })],
+      [5, makeStyle({ fontSize: 20 })],
+      [6, makeStyle({ fontSize: 10 })],
+    ]),
+  );
+  const tree = layout(dom, styles);
+  const spanText = fragmentOf(tree, nodeId(5))!;
+  const shortText = fragmentOf(tree, nodeId(6))!;
+  assert.equal(Number(spanText.box.borderBox.y), 0, "the spanning run sets the row baseline");
+  assert.equal(Number(shortText.box.borderBox.y), 8, "the single-row run meets the span's first line");
+});
+
+void test("table: a cell with no line box baselines at the content bottom", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "table", parent: 0, children: [2] },
+    { id: 2, kind: "element", tag: "tr", parent: 1, children: [3, 4] },
+    { id: 3, kind: "element", tag: "td", parent: 2, children: [] },
+    { id: 4, kind: "element", tag: "td", parent: 2, children: [5] },
+    { id: 5, kind: "text", text: "a", parent: 4 },
+  ]);
+  const styles = styleTable(
+    new Map([
+      [1, makeStyle({ display: "table", width: 200 })],
+      [2, makeStyle({ display: "table-row" })],
+      [3, makeStyle({ display: "table-cell", height: 20, verticalAlign: "baseline" })],
+      [4, makeStyle({ display: "table-cell", verticalAlign: "baseline" })],
+      [5, makeStyle({ fontSize: 10 })],
+    ]),
+  );
+  const tree = layout(dom, styles);
+  const text = fragmentOf(tree, nodeId(5))!;
+  assert.equal(Number(text.box.borderBox.y), 12, "10px baseline (8) drops to the empty cell's content bottom (20)");
 });
 
 void test("table-layout:fixed takes column widths from the FIRST row only", () => {
@@ -3698,6 +4223,61 @@ void test("table caption sits above the row grid by default and below it when ca
   assert.equal(Number(bottomCaption.box.borderBox.y), 30, "bottom caption follows the grid");
 });
 
+void test("a multi-child inline breaks on the parent line and keeps one fragment per node", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "p", parent: 0, children: [2] },
+    { id: 2, kind: "element", tag: "span", parent: 1, children: [3, 4] },
+    { id: 3, kind: "text", text: "AA", parent: 2 },
+    { id: 4, kind: "text", text: "BB", parent: 2 },
+  ]);
+  const tree = layout(dom, styleTable(new Map([
+    [1, makeStyle({ display: "block", width: 1 })],
+    [2, makeStyle({ display: "inline" })],
+  ])));
+  const spanBoxes = [...tree.fragments.values()].filter((frag) => frag.node === nodeId(2));
+  const first = [...tree.fragments.values()].filter((frag) => frag.node === nodeId(3));
+  const second = [...tree.fragments.values()].filter((frag) => frag.node === nodeId(4));
+  assert.equal(spanBoxes.length, 1, "the inline is one fragment across the lines it breaks onto");
+  assert.equal(first.length, 1, "the first text is one fragment");
+  assert.equal(second.length, 1, "the second text is one fragment");
+  assert.ok(Number(second[0]!.box.borderBox.y) > Number(first[0]!.box.borderBox.y), "the second word wraps to the next line");
+});
+
+void test("::before and ::after generate boxes around the element's text", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "p", parent: 0, children: [2] },
+    { id: 2, kind: "text", text: "hi", parent: 1 },
+  ]);
+  const styles = styleTable(new Map([
+    [1, makeStyle({ display: "block", width: 200, beforeContent: "AB", afterContent: "CD" })],
+  ]));
+  const tree = layout(dom, styles);
+  const paragraph = [...tree.fragments.values()].find((frag) => frag.node === nodeId(1) && frag.children.length > 0)!;
+  const kids = paragraph.children.map((id) => tree.fragments.get(id)!);
+  assert.equal(kids.length, 3);
+  assert.equal(Number(kids[0]!.box.borderBox.x), 0, "::before is the first box");
+  assert.ok(Number(kids[1]!.box.borderBox.x) > 0, "the element's text starts after ::before");
+  assert.ok(Number(kids[2]!.box.borderBox.x) > Number(kids[1]!.box.borderBox.x), "::after follows the text");
+  assert.equal(kids[0]!.text?.glyphs.length, 2);
+  assert.equal(kids[2]!.text?.glyphs.length, 2);
+
+  const empty = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "p", parent: 0, children: [] },
+  ]);
+  const onlyBefore = layout(empty, styleTable(new Map([
+    [1, makeStyle({ display: "block", width: 200, beforeContent: "AB" })],
+  ])));
+  const generatedBox = [...onlyBefore.fragments.values()].find(
+    (frag) => frag.node === nodeId(1) && frag.children.length > 0,
+  )!;
+  const generated = generatedBox.children.map((id) => onlyBefore.fragments.get(id)!);
+  assert.equal(generated.length, 1, "an empty element still grows a ::before box");
+  assert.equal(generated[0]!.text?.glyphs.length, 2);
+});
+
 void test("col and colgroup widths seed table columns, including span", () => {
   const dom = buildDom([
     { id: 0, kind: "document", parent: null, children: [1] },
@@ -3726,6 +4306,16 @@ void test("col and colgroup widths seed table columns, including span", () => {
   assert.equal(Number(a.box.borderBox.width), 50, "first col width seeds column 0");
   assert.equal(Number(b.box.borderBox.x), 50);
   assert.equal(Number(b.box.borderBox.width), 30, "second col width seeds column 1");
+  const group = fragmentOf(tree, nodeId(2))!;
+  const col0 = fragmentOf(tree, nodeId(3))!;
+  const col1 = fragmentOf(tree, nodeId(4))!;
+  assert.equal(group.children.length, 2, "colgroup owns a box for each col");
+  assert.equal(Number(group.box.borderBox.x), 0);
+  assert.equal(Number(group.box.borderBox.width), 80, "colgroup spans every column it contains");
+  assert.equal(Number(group.box.borderBox.height), 10, "column boxes cover the row grid");
+  assert.equal(Number(col0.box.borderBox.width), 50);
+  assert.equal(Number(col1.box.borderBox.x), 50);
+  assert.equal(Number(col1.box.borderBox.width), 30);
 
   const spanned = buildDom([
     { id: 0, kind: "document", parent: null, children: [1] },
@@ -3751,4 +4341,7 @@ void test("col and colgroup widths seed table columns, including span", () => {
   const spanB = fragmentOf(spanTree, nodeId(5))!;
   assert.equal(Number(spanA.box.borderBox.width), 40, "span=2 applies the col width to column 0");
   assert.equal(Number(spanB.box.borderBox.width), 40, "span=2 applies the col width to column 1");
+  const spanCol = fragmentOf(spanTree, nodeId(2))!;
+  assert.equal(Number(spanCol.box.borderBox.width), 80, "a span=2 col box covers both columns");
+  assert.equal(Number(spanCol.box.borderBox.height), 10);
 });

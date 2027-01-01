@@ -17,10 +17,7 @@ export interface FontFeatureSpec {
 }
 
 /** One variation-axis setting (`font-variation-settings` entry). */
-export interface FontVariation {
-  readonly tag: string;
-  readonly value: number;
-}
+export type FontVariation = import("@browser-engine/ir").FontAxisValue;
 
 const GENERIC_FAMILIES = new Set([
   "serif",
@@ -43,6 +40,43 @@ export function isGenericFamily(name: string): boolean {
   return GENERIC_FAMILIES.has(name.trim().toLowerCase());
 }
 
+export function splitTopLevelCommas(value: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let quote: string | null = null;
+  let start = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]!;
+    if (ch === "\\") { i += 1; continue; }
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === "(") { depth += 1; continue; }
+    if (ch === ")") { depth = Math.max(0, depth - 1); continue; }
+    if (ch === "," && depth === 0) {
+      out.push(value.slice(start, i));
+      start = i + 1;
+    }
+  }
+  out.push(value.slice(start));
+  return out.map((s) => s.trim()).filter((s) => s.length > 0);
+}
+
+export function decodeFontName(value: string, foldSpaces: boolean): string {
+  if (!value.includes("\\")) return foldSpaces ? value.replace(/[\t\n\f\r ]+/g, " ") : value;
+  return value.replace(/\\(?:([a-f0-9]{1,6})(?:\r\n|[\t\n\f\r ])?|\r\n|[\n\f\r]|(.))|[\t\n\f\r ]+/gi,
+    (token: string, hex?: string, escaped?: string) => {
+      if (hex !== undefined) {
+        const code = Number.parseInt(hex, 16);
+        return code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? "\ufffd" : String.fromCodePoint(code);
+      }
+      if (token.startsWith("\\")) return escaped ?? "";
+      return foldSpaces ? " " : token;
+    });
+}
+
 /**
  * Parse a `font-family` value into the ordered name list. Quoted names keep
  * their inner spaces; unquoted names are whitespace-folded and lowercased for
@@ -51,17 +85,10 @@ export function isGenericFamily(name: string): boolean {
  */
 export function parseFontFamilyList(value: string): string[] {
   const out: string[] = [];
-  for (const raw of value.split(",")) {
-    const item = raw.trim();
-    if (item === "") continue;
+  for (const item of splitTopLevelCommas(value)) {
     const quoted = item.match(/^(['"])(.*)\1$/s);
-    if (quoted !== null) {
-      const inner = (quoted[2] ?? "").trim();
-      if (inner !== "") out.push(inner.toLowerCase());
-      continue;
-    }
-    const folded = item.replace(/\s+/g, " ").trim().toLowerCase();
-    if (folded !== "") out.push(folded);
+    const name = decodeFontName(quoted?.[2] ?? item, quoted === null);
+    if (name !== "") out.push(name.toLowerCase());
   }
   return out;
 }
@@ -256,10 +283,11 @@ export function parseVariationSettings(value: string): FontVariation[] {
   const trimmed = value.trim().toLowerCase();
   if (trimmed === "" || trimmed === "normal") return [];
   const out: FontVariation[] = [];
-  for (const raw of value.split(",")) {
-    const m = raw.trim().match(/^(['"])?([a-zA-Z0-9 ]{4})\1\s+([-+]?\d+(?:\.\d+)?)$/);
+  for (const raw of value.match(/(?:"[^"]*"|'[^']*'|[^,"'])+/g) ?? []) {
+    const m = raw.trim().match(/^(['"])([\x20-\x7e]{4})\1\s+([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?)$/i);
     if (m === null) continue;
-    out.push({ tag: m[2] ?? "", value: Number.parseFloat(m[3] ?? "0") });
+    const numeric = Number(m[3]);
+    if (Number.isFinite(numeric)) out.push({ tag: m[2]!, value: numeric });
   }
   return out;
 }
@@ -269,33 +297,27 @@ export function parseVariationSettings(value: string): FontVariation[] {
  * match should prefer. Returns `null` for `normal` (no preference).
  */
 export function fontStretchWidthClass(value: string): number | null {
-  const v = value.trim().toLowerCase();
-  const table: Record<string, number> = {
-    "ultra-condensed": 1,
-    "extra-condensed": 2,
-    condensed: 3,
-    "semi-condensed": 4,
-    normal: 5,
-    "semi-expanded": 6,
-    expanded: 7,
-    "extra-expanded": 8,
-    "ultra-expanded": 9,
-  };
-  if (v in table) return table[v] === 5 ? null : (table[v] ?? null);
-  const pct = Number.parseFloat(v);
-  if (v.endsWith("%") && !Number.isNaN(pct)) {
-    // CSS Fonts: 50%→1, 62.5%→2, 75%→3, 87.5%→4, 100%→5, 112.5%→6, 125%→7, 150%→8, 200%→9.
-    const bands = [50, 62.5, 75, 87.5, 100, 112.5, 125, 150, 200];
-    let best = 5;
-    let dist = Infinity;
-    bands.forEach((b, i) => {
-      const d = Math.abs(pct - b);
-      if (d < dist) {
-        dist = d;
-        best = i + 1;
-      }
-    });
-    return best === 5 ? null : best;
+  const percent = fontStretchPercent(value);
+  if (percent === undefined) return null;
+  const bands = STRETCH_BANDS;
+  let best = 4;
+  for (let index = 0; index < bands.length; index += 1) {
+    if (Math.abs(percent - bands[index]!) < Math.abs(percent - bands[best]!)) best = index;
   }
-  return null;
+  return best === 4 ? null : best + 1;
 }
+
+const STRETCH_PERCENTAGES: Readonly<Record<string, number>> = {
+  "ultra-condensed": 50, "extra-condensed": 62.5, condensed: 75, "semi-condensed": 87.5,
+  normal: 100, "semi-expanded": 112.5, expanded: 125, "extra-expanded": 150, "ultra-expanded": 200,
+};
+const STRETCH_BANDS = Object.values(STRETCH_PERCENTAGES);
+
+export function fontStretchPercent(value: string): number | undefined {
+  const keyword = value.trim().toLowerCase();
+  if (Object.hasOwn(STRETCH_PERCENTAGES, keyword)) return STRETCH_PERCENTAGES[keyword];
+  const percent = Number(keyword.endsWith("%") ? keyword.slice(0, -1) : NaN);
+  return Number.isFinite(percent) && percent > 0 ? percent : undefined;
+}
+
+export { fontObliqueAngle } from "@browser-engine/ir";

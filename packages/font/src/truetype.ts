@@ -14,6 +14,8 @@
  * placeholder; it reads the same `.ttf` files browsers and the OS ship.
  */
 import { Reader } from "./sfnt.js";
+import { cffOutlineReader } from "./cff.js";
+import { nominalGlyphReader, readFontAxes } from "./variations.js";
 import type { Contour, FontFace, GlyphMetrics, GlyphOutline, GlyphPoint } from "./types.js";
 
 interface TableRec {
@@ -26,7 +28,7 @@ interface TableRec {
  * `faceIndex` selects a member of a `ttcf` collection (0/default = standalone
  * or first member); each member is a self-contained sfnt directory.
  */
-export function parseTrueType(bytes: Uint8Array, faceIndex = 0): FontFace {
+export function parseSfnt(bytes: Uint8Array, faceIndex = 0): FontFace {
   const r = new Reader(bytes);
   let sfntVersion = r.uint32();
   if (sfntVersion === 0x74746366) {
@@ -39,10 +41,6 @@ export function parseTrueType(bytes: Uint8Array, faceIndex = 0): FontFace {
     r.seek(12 + faceIndex * 4);
     r.seek(r.uint32());
     sfntVersion = r.uint32();
-  }
-  // 0x00010000 = TrueType outlines; "true"/"ttcf" variants; "OTTO" = CFF (no glyf).
-  if (sfntVersion === 0x4f54544f) {
-    throw new Error("font: OpenType/CFF (OTTO) outlines are not supported — need a glyf-based TrueType font");
   }
   const numTables = r.uint16();
   r.skip(6); // searchRange, entrySelector, rangeShift.
@@ -78,37 +76,46 @@ export function parseTrueType(bytes: Uint8Array, faceIndex = 0): FontFace {
   r.seek(hhea.offset + 4);
   const ascent = r.int16();
   const descent = r.int16();
+  const lineGap = r.int16();
   r.seek(hhea.offset + 34);
   const numberOfHMetrics = r.uint16();
 
   // ---- hmtx: advance widths + left side bearings ---------------------------
   const hmtx = need("hmtx");
-  const advances = new Array<number>(numGlyphs);
-  const lsbs = new Array<number>(numGlyphs);
-  r.seek(hmtx.offset);
-  let lastAdvance = 0;
-  for (let i = 0; i < numGlyphs; i += 1) {
-    if (i < numberOfHMetrics) {
-      lastAdvance = r.uint16();
-      lsbs[i] = r.int16();
-    } else {
-      lsbs[i] = r.int16();
+  const fullMetrics = Math.min(numGlyphs, numberOfHMetrics);
+  const metricBytes = (fullMetrics + numGlyphs) * 2;
+  if (hmtx.length < metricBytes) throw new Error("font: truncated hmtx");
+  const metrics = new DataView(bytes.buffer, bytes.byteOffset + hmtx.offset, metricBytes);
+  const metricsOf = (glyphId: number): GlyphMetrics => {
+    const id = Math.min(glyphId, numGlyphs - 1);
+    if (!Number.isInteger(id) || id < 0) return { advanceWidth: 0, leftSideBearing: 0 };
+    return {
+      advanceWidth: fullMetrics ? metrics.getUint16(Math.min(id, fullMetrics - 1) * 4) : 0,
+      leftSideBearing: metrics.getInt16(id < fullMetrics ? id * 4 + 2 : (fullMetrics + id) * 2),
+    };
+  };
+
+  let decodeOutline: (glyphId: number) => GlyphOutline;
+  if (sfntVersion === 0x4f54544f) {
+    const cff = tables.get("CFF ") ?? tables.get("CFF2");
+    if (cff === undefined || cff.length === 0 || cff.offset + cff.length > bytes.length) {
+      throw new Error("font: invalid CFF outline table");
     }
-    advances[i] = lastAdvance;
-  }
-
-  // ---- loca: per-glyph glyf offsets ----------------------------------------
-  const loca = need("loca");
-  const glyfOffsets = new Array<number>(numGlyphs + 1);
-  r.seek(loca.offset);
-  if (indexToLocFormat === 0) {
-    for (let i = 0; i <= numGlyphs; i += 1) glyfOffsets[i] = r.uint16() * 2;
+    decodeOutline = cffOutlineReader(bytes, faceIndex, unitsPerEm);
   } else {
-    for (let i = 0; i <= numGlyphs; i += 1) glyfOffsets[i] = r.uint32();
+    const loca = need("loca");
+    const shortOffsets = indexToLocFormat === 0;
+    const size = (numGlyphs + 1) * (shortOffsets ? 2 : 4);
+    if (loca.length < size) throw new Error("font: truncated loca");
+    const locations = new DataView(bytes.buffer, bytes.byteOffset + loca.offset, size);
+    const glyfOffsets = (id: number) => id > numGlyphs ? 0 :
+      shortOffsets ? locations.getUint16(id * 2) * 2 : locations.getUint32(id * 4);
+    const glyf = need("glyf");
+    decodeOutline = (glyphId) => decodeGlyph(r, glyf.offset, glyfOffsets, glyphId, 0);
   }
-
-  const glyf = need("glyf");
-  const cmap = parseCmap(r, need("cmap").offset);
+  need("cmap");
+  const fvar = tables.get("fvar");
+  const variationAxes = fvar === undefined ? undefined : readFontAxes(bytes, fvar.offset, fvar.length);
 
   // ---- OS/2: usWeightClass (optional — some minimal fonts omit OS/2) -------
   const os2 = tables.get("OS/2");
@@ -117,6 +124,8 @@ export function parseTrueType(bytes: Uint8Array, faceIndex = 0): FontFace {
   let italic = false;
   let subscriptOffset: number | undefined;
   let superscriptOffset: number | undefined;
+  let strikeoutPosition: number | undefined;
+  let strikeoutThickness: number | undefined;
   if (os2 !== undefined && os2.length >= 6) {
     r.seek(os2.offset);
     const version = r.uint16();
@@ -128,6 +137,11 @@ export function parseTrueType(bytes: Uint8Array, faceIndex = 0): FontFace {
       r.seek(os2.offset + 24);
       superscriptOffset = r.int16();
     }
+    if (os2.length >= 30) {
+      r.seek(os2.offset + 26);
+      strikeoutThickness = r.int16();
+      strikeoutPosition = r.int16();
+    }
     if (os2.length >= 64) {
       r.seek(os2.offset + 62);
       italic = (r.uint16() & 0x1) !== 0;
@@ -137,12 +151,20 @@ export function parseTrueType(bytes: Uint8Array, faceIndex = 0): FontFace {
       xHeight = r.int16();
     }
   }
+  const post = tables.get("post");
+  let underlinePosition: number | undefined;
+  let underlineThickness: number | undefined;
+  if (post !== undefined && post.length >= 12) {
+    r.seek(post.offset + 8);
+    underlinePosition = r.int16();
+    underlineThickness = r.int16();
+  }
 
   const outlineCache = new Map<number, GlyphOutline>();
   const readOutline = (glyphId: number): GlyphOutline => {
     const cached = outlineCache.get(glyphId);
     if (cached !== undefined) return cached;
-    const out = decodeGlyph(r, glyf.offset, glyfOffsets, glyphId, 0);
+    const out = decodeOutline(glyphId);
     outlineCache.set(glyphId, out);
     return out;
   };
@@ -152,22 +174,29 @@ export function parseTrueType(bytes: Uint8Array, faceIndex = 0): FontFace {
     numGlyphs,
     ascent,
     descent,
+    lineGap,
     data: bytes,
+    ...(variationAxes === undefined ? {} : { variationAxes }),
+    ...(tables.has("COLR") && tables.has("CPAL") ? { hasColorGlyphs: true } : {}),
+    ...(tables.has("sbix") ? { bitmapStrikes: true } : {}),
     ...(faceIndex > 0 ? { collectionIndex: faceIndex } : {}),
     ...(weight !== undefined ? { weight } : {}),
     ...(xHeight !== undefined ? { xHeight } : {}),
     ...(italic ? { italic: true } : {}),
     ...(subscriptOffset !== undefined && subscriptOffset !== 0 ? { subscriptOffset } : {}),
     ...(superscriptOffset !== undefined && superscriptOffset !== 0 ? { superscriptOffset } : {}),
-    glyphIdForCodePoint: (cp: number): number => cmap.get(cp) ?? 0,
-    metricsOf: (glyphId: number): GlyphMetrics => ({
-      advanceWidth: advances[Math.min(glyphId, numGlyphs - 1)] ?? 0,
-      leftSideBearing: lsbs[Math.min(glyphId, numGlyphs - 1)] ?? 0,
-    }),
+    ...(underlinePosition === undefined ? {} : { underlinePosition }),
+    ...(underlineThickness === undefined ? {} : { underlineThickness }),
+    ...(strikeoutPosition === undefined ? {} : { strikeoutPosition }),
+    ...(strikeoutThickness === undefined ? {} : { strikeoutThickness }),
+    glyphIdForCodePoint: nominalGlyphReader(bytes, faceIndex),
+    metricsOf,
     outlineOf: (glyphId: number): GlyphOutline =>
       glyphId < 0 || glyphId >= numGlyphs ? EMPTY_OUTLINE : readOutline(glyphId),
   };
 }
+
+export const parseTrueType = parseSfnt;
 
 const EMPTY_OUTLINE: GlyphOutline = { contours: [], xMin: 0, yMin: 0, xMax: 0, yMax: 0 };
 
@@ -193,12 +222,12 @@ const WE_HAVE_A_TWO_BY_TWO = 0x0080;
 function decodeGlyph(
   r: Reader,
   glyfBase: number,
-  offsets: readonly number[],
+  offsets: (id: number) => number,
   glyphId: number,
   depth: number,
 ): GlyphOutline {
-  const start = offsets[glyphId] ?? 0;
-  const end = offsets[glyphId + 1] ?? start;
+  const start = offsets(glyphId);
+  const end = offsets(glyphId + 1);
   if (end <= start) return EMPTY_OUTLINE; // empty glyph (e.g. space).
   r.seek(glyfBase + start);
   const numberOfContours = r.int16();
@@ -285,7 +314,7 @@ function readCoords(
 function decodeComposite(
   r: Reader,
   glyfBase: number,
-  offsets: readonly number[],
+  offsets: (id: number) => number,
   depth: number,
   xMin: number,
   yMin: number,
@@ -345,99 +374,4 @@ function decodeComposite(
 /** Convert a TrueType F2Dot14 fixed-point value to a float. */
 function f2dot14(v: number): number {
   return v / 16384;
-}
-
-// ---------------------------------------------------------------------------
-// cmap (Unicode → glyph id)
-// ---------------------------------------------------------------------------
-
-/** Parse the `cmap` table, returning a Unicode→glyphId map from the best subtable. */
-function parseCmap(r: Reader, base: number): Map<number, number> {
-  r.seek(base + 2);
-  const numSub = r.uint16();
-  let best = -1;
-  let bestScore = -1;
-  for (let i = 0; i < numSub; i += 1) {
-    const platformId = r.uint16();
-    const encodingId = r.uint16();
-    const offset = r.uint32();
-    // Prefer Unicode BMP (3,1) > Unicode (0,*) > (3,0) symbol > Mac (1,0).
-    const score =
-      platformId === 3 && encodingId === 1
-        ? 4
-        : platformId === 0
-          ? 3
-          : platformId === 3 && encodingId === 0
-            ? 2
-            : platformId === 1
-              ? 1
-              : 0;
-    if (score > bestScore) {
-      bestScore = score;
-      best = base + offset;
-    }
-  }
-  if (best < 0) return new Map();
-  r.seek(best);
-  const format = r.uint16();
-  if (format === 0) return parseCmap0(r);
-  if (format === 4) return parseCmap4(r, best);
-  return new Map();
-}
-
-/** cmap format 0: a 256-entry byte map (legacy Mac). */
-function parseCmap0(r: Reader): Map<number, number> {
-  r.uint16(); // length
-  r.uint16(); // language
-  const map = new Map<number, number>();
-  for (let i = 0; i < 256; i += 1) {
-    const g = r.uint8();
-    if (g !== 0) map.set(i, g);
-  }
-  return map;
-}
-
-/** cmap format 4: segmented BMP coverage (the standard Unicode subtable). */
-function parseCmap4(r: Reader, subtableStart: number): Map<number, number> {
-  r.uint16(); // length
-  r.uint16(); // language
-  const segCountX2 = r.uint16();
-  const segCount = segCountX2 / 2;
-  r.skip(6); // searchRange, entrySelector, rangeShift.
-  const endCodes = readU16Array(r, segCount);
-  r.uint16(); // reservedPad
-  const startCodes = readU16Array(r, segCount);
-  const idDeltas = readU16Array(r, segCount);
-  const idRangeOffsetPos = r.pos;
-  const idRangeOffsets = readU16Array(r, segCount);
-
-  const map = new Map<number, number>();
-  for (let s = 0; s < segCount; s += 1) {
-    const start = startCodes[s] ?? 0;
-    const end = endCodes[s] ?? 0;
-    const delta = idDeltas[s] ?? 0;
-    const rangeOffset = idRangeOffsets[s] ?? 0;
-    if (start > end || start === 0xffff) continue;
-    for (let cp = start; cp <= end; cp += 1) {
-      let gid: number;
-      if (rangeOffset === 0) {
-        gid = (cp + delta) & 0xffff;
-      } else {
-        // Spec's glyphIdArray indexing trick, resolved to an absolute offset.
-        const addr = idRangeOffsetPos + s * 2 + rangeOffset + (cp - start) * 2;
-        r.seek(addr);
-        const g = r.uint16();
-        gid = g === 0 ? 0 : (g + delta) & 0xffff;
-      }
-      if (gid !== 0) map.set(cp, gid);
-    }
-  }
-  void subtableStart;
-  return map;
-}
-
-function readU16Array(r: Reader, n: number): number[] {
-  const out = new Array<number>(n);
-  for (let i = 0; i < n; i += 1) out[i] = r.uint16();
-  return out;
 }

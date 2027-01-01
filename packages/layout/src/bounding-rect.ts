@@ -51,6 +51,7 @@
  * This module imports ONLY the frozen IR (`@browser-engine/ir`) — the single
  * sanctioned inter-stage channel — so it never reaches across a stage boundary.
  */
+import { retainedFragmentIndex } from "./retained-flow.js";
 import { px } from "@browser-engine/ir";
 import type { FragmentTree, NodeId, Rect } from "@browser-engine/ir";
 
@@ -83,6 +84,11 @@ const ZERO_RECT: Rect = Object.freeze({
  *   (`display:none` / not laid out).
  */
 export function getBoundingClientRect(tree: FragmentTree, node: NodeId): Rect {
+  const index = retainedFragmentIndex(tree);
+  if (index) {
+    const id = index.byNode.get(node);
+    return id === undefined ? ZERO_RECT : tree.fragments.get(id)?.box.borderBox ?? ZERO_RECT;
+  }
   for (const fragment of tree.fragments.values()) {
     if (fragment.node === node) {
       return fragment.box.borderBox; // the SOLE legal source (Req 3.4).

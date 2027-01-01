@@ -1,4 +1,5 @@
-import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
+import { readFontFile } from "./font-file.js";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseTrueType } from "./truetype.js";
 import type { FontFace } from "./types.js";
@@ -62,28 +63,34 @@ const PREFERRED_SYSTEM_TTF_PATHS: readonly string[] = [
 ];
 
 export function preferredSystemTrueTypePaths(): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  const push = (p: string): void => {
-    if (seen.has(p)) return;
-    seen.add(p);
-    out.push(p);
-  };
-  for (const p of PREFERRED_SYSTEM_TTF_PATHS) push(p);
+  return [...systemTrueTypeCandidates()];
+}
+
+export function preferredSystemTrueTypePath(): string | undefined {
+  for (const path of systemTrueTypeCandidates()) if (existsSync(path)) return path;
+  return undefined;
+}
+
+function* systemTrueTypeCandidates(): Generator<string> {
+  yield* PREFERRED_SYSTEM_TTF_PATHS;
+  const seen = new Set(PREFERRED_SYSTEM_TTF_PATHS);
   for (const dir of discoverSystemFontDirs()) {
     if (!existsSync(dir)) continue;
     try {
       for (const name of readdirSync(dir)) {
         if (!/\.ttf$/i.test(name)) continue;
         if (/arial unicode|notosanscjk|notoserifcjk|sourcehansans|wqy|droidsansfallback|uming|ukai/i.test(name)) {
-          push(join(dir, name));
+          const path = join(dir, name);
+          if (!seen.has(path)) {
+            seen.add(path);
+            yield path;
+          }
         }
       }
     } catch {
       // Guest/page code may throw here; swallowed by design.
     }
   }
-  return out;
 }
 
 export function loadTrueTypeFontFromPath(path: string, faceIndex = 0): FontFace | null {
@@ -92,8 +99,7 @@ export function loadTrueTypeFontFromPath(path: string, faceIndex = 0): FontFace 
     const st = statSync(path);
     if (!st.isFile()) return null;
     if (!/\.(ttf|ttc|otf)$/i.test(path)) return null;
-    const bytes = new Uint8Array(readFileSync(path));
-    return loadTrueTypeFontFromBytes(bytes, faceIndex);
+    return loadTrueTypeFontFromBytes(readFontFile(path), faceIndex);
   } catch {
     return null;
   }
@@ -101,7 +107,7 @@ export function loadTrueTypeFontFromPath(path: string, faceIndex = 0): FontFace 
 
 export function loadPreferredSystemFont(): FontFace | null {
   let latin: FontFace | null = null;
-  for (const path of preferredSystemTrueTypePaths()) {
+  for (const path of systemTrueTypeCandidates()) {
     const face = loadTrueTypeFontFromPath(path);
     if (face === null || face.numGlyphs <= 200) continue;
     if (face.glyphIdForCodePoint(0x4e2d) !== 0) return face;
@@ -119,6 +125,10 @@ const PREFERRED_SYSTEM_BOLD_TTF_PATHS: readonly string[] = [
   "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
   "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
 ];
+
+export function preferredSystemBoldPath(): string | undefined {
+  return PREFERRED_SYSTEM_BOLD_TTF_PATHS.find(path => existsSync(path));
+}
 
 export function loadPreferredSystemBoldFont(): FontFace | null {
   for (const path of PREFERRED_SYSTEM_BOLD_TTF_PATHS) {

@@ -68,6 +68,22 @@ void test("linear-gradient to the right blends red into blue", () => {
   assert.ok(right[2] > right[0], "the right pixel is bluer than it is red");
 });
 
+void test("a multiply layer blacks out red under blue", () => {
+  const surface = createSurface(2, 2);
+  const blue = {
+    width: 1,
+    height: 1,
+    pixels: new Uint8ClampedArray([0, 0, 255, 255]),
+  };
+  new ScreenshotBackend().render(displayList([
+    { op: "rect", rect: rect(0, 0, 2, 2), fill: RED },
+    { op: "push-layer", opacity: 1, transform: [1, 0, 0, 1, 0, 0], blend: "multiply" },
+    { op: "image", rect: rect(0, 0, 2, 2), src: blue },
+    { op: "pop-layer" },
+  ]), surface);
+  assert.deepEqual(pixelAt(surface, 0, 0), [0, 0, 0, 255]);
+});
+
 void test("radial-gradient is red at the center and bluer at the corner", () => {
   const surface = createSurface(3, 3);
   new ScreenshotBackend().render(displayList([{

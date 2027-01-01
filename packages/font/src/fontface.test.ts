@@ -11,11 +11,12 @@ import assert from "node:assert/strict";
 import { compileTrueType, type CompileFont } from "./compile.js";
 import {
   collectFontFaceDescriptors,
-  faceFromSourceBytes,
   fontFaceFormatSupported,
   parseFontFaceRule,
 } from "./fontface.js";
+import { faceFromSourceBytes } from "./font-source.js";
 import { isWoff, unwrapWoff } from "./woff.js";
+import { isWoff2, unwrapWoff2 } from "./woff2.js";
 import { FontRegistry } from "./registry.js";
 import { parseTrueType } from "./truetype.js";
 
@@ -68,11 +69,26 @@ void test("parseFontFaceRule: missing family or empty src is dropped", () => {
   assert.equal(parseFontFaceRule([decl("font-family", "X"), decl("src", "nonsense()")]), null);
 });
 
-void test("fontFaceFormatSupported: woff2/svg/eot rejected, truetype/woff ok", () => {
+void test("unicode-range merges valid code point intervals and ignores invalid declarations", () => {
+  const rule = [decl("font-family", "Segmented"), decl("src", "url(font.ttf)")];
+  const valid = decl("unicode-range", "u+1F6??, U+41, U+42-5A, U+?????, U+100000-10FFFF");
+  assert.deepEqual(parseFontFaceRule([...rule, valid])?.unicodeRanges, [[0, 0x10ffff]]);
+  const previous = decl("unicode-range", "u+1F6??, U+41, U+42-5A, U+A0");
+  const expected = [[0x41, 0x5a], [0xa0, 0xa0], [0x1f600, 0x1f6ff]];
+  for (const value of ["U+110000", "U+61-60", "U+61,", "U+ 0061", "U+A?0", "U+00?????", "U+??????", "U+61, nonsense"]) {
+    const invalid = decl("unicode-range", value);
+    assert.equal(parseFontFaceRule([...rule, invalid])?.unicodeRanges, undefined, value);
+    assert.deepEqual(parseFontFaceRule([...rule, previous, invalid])?.unicodeRanges, expected, value);
+  }
+  assert.deepEqual(parseFontFaceRule([...rule, previous, { ...valid, important: true }])?.unicodeRanges, expected);
+});
+
+void test("fontFaceFormatSupported accepts TrueType, WOFF and WOFF2 hints", () => {
   assert.equal(fontFaceFormatSupported(undefined), true);
   assert.equal(fontFaceFormatSupported("truetype"), true);
   assert.equal(fontFaceFormatSupported("woff"), true);
-  assert.equal(fontFaceFormatSupported("woff2"), false);
+  assert.equal(fontFaceFormatSupported("woff2"), true);
+  assert.equal(fontFaceFormatSupported("woff2-variations"), true);
   assert.equal(fontFaceFormatSupported("svg"), false);
   assert.equal(fontFaceFormatSupported("embedded-opentype"), false);
 });
@@ -161,7 +177,36 @@ void test("faceFromSourceBytes: raw sfnt and WOFF round-trip", () => {
   assert.ok(unwrapped.byteLength > 44);
 });
 
-void test("faceFromSourceBytes rejects woff2 and garbage", () => {
+void test("faceFromSourceBytes reconstructs transformed WOFF2 fonts and accepts a sliced input", () => {
+  const encoded = "d09GMgABAAAAAAHsAA0AAAAABIQAAAGbAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHEQGYABMCoEMawE2AiQDDgsOAAQgBYIUB0AXJBgYG3IDAK4H7GAafhk+2EqDebqKcj326SPsC6aORYrI8Tz9vXnua9tDnzMLksqlgnXQ0JKGYlgpZAEJFDim90nK5NCyqiVSZUtDlJN6Uk/NuCakiHpCshnDBhxgIpssvA3u6/mFbt8A/+HQE6FW//9u6o0pdDSKPaCxKLRJgQRyoj0voE8BLqIoQM7clZu6h1o0Nnn5AVhgT1aQpOlutFiTp3+JpgKGSIoDgYgS9o03EseWvd50jprMBb5MCra7eGBLUKDCxBJMnA4s+RlGUfdYu/Il2Cf3vlddAAAGsIYOE+wDNCCQopsL7CI9zNUJtwJEHwaB4PO1fzib2H/4O8j85XPqnJ8SqAwQ1PVFKC/gNwQAIGUPAAgMjoACAABLPwREEgIUPkkCqoACAU0SAgxxZZZaAKlq29aI2lor6Tx3fl2vou/727vDIffmW4vrsdJBXftOU+mU5n1Wbt05KNq68q43fufk4JF/by9dufHl0cF7VFtDiclZSiwwKsCAqppCLNZODs+RJxnKtX4AIf9fo7/7yGUJtl8fbRoBAAAA";
+  const raw = Buffer.from(encoded, "base64");
+  const buffer = new Uint8Array(raw.length + 8);
+  buffer.set(raw, 4);
+  const bytes = buffer.subarray(4, 4 + raw.length);
+  assert.equal(isWoff2(bytes), true);
+  const corrupt = bytes.slice();
+  corrupt[corrupt.length - 25] = corrupt[corrupt.length - 25]! ^ 0xff;
+  assert.equal(faceFromSourceBytes(corrupt), null);
+  const sfnt = unwrapWoff2(bytes);
+  assert.equal(sfnt.byteOffset, 0);
+  assert.equal(sfnt.buffer.byteLength, sfnt.length);
+  const face = faceFromSourceBytes(bytes);
+  assert.ok(face !== null);
+  assert.deepEqual(face.data, sfnt);
+  assert.equal(face.unitsPerEm, 1000);
+  const glyph = face.glyphIdForCodePoint(0x41);
+  assert.ok(glyph > 0);
+  assert.ok(face.outlineOf(glyph).contours.length > 0);
+  unwrapWoff2(bytes).fill(0);
+  assert.deepEqual(face.data, sfnt);
+  for (const size of [sfnt.length - 32, sfnt.length + 32]) {
+    const advisorySize = bytes.slice();
+    new DataView(advisorySize.buffer).setUint32(16, size);
+    assert.deepEqual(faceFromSourceBytes(advisorySize)?.data, sfnt);
+  }
+});
+
+void test("faceFromSourceBytes rejects a truncated WOFF2 and garbage", () => {
   assert.equal(faceFromSourceBytes(new Uint8Array([0x77, 0x4f, 0x46, 0x32, 0, 0, 0, 0])), null);
   assert.equal(faceFromSourceBytes(new Uint8Array([1, 2, 3, 4])), null);
 });

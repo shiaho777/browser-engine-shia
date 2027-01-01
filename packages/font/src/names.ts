@@ -53,7 +53,7 @@ interface TableRec {
 }
 
 /** Read the sfnt table directory at `base` (0 for standalone files). */
-function readTableDir(r: Reader, base: number): Map<string, TableRec> {
+function readTableDir(r: Reader, base: number): { name?: TableRec; os2?: TableRec } {
   r.seek(base);
   const sfntVersion = r.uint32();
   if (sfntVersion === 0x74746366) {
@@ -70,13 +70,16 @@ function readTableDir(r: Reader, base: number): Map<string, TableRec> {
   }
   const numTables = r.uint16();
   r.skip(6); // searchRange, entrySelector, rangeShift
-  const tables = new Map<string, TableRec>();
+  const tables: { name?: TableRec; os2?: TableRec } = {};
+  if (base + 12 + numTables * 16 > r.bytes.length) throw new Error("font: incomplete directory");
   for (let i = 0; i < numTables; i += 1) {
-    const tag = r.tag();
-    r.uint32(); // checksum
-    const offset = r.uint32();
-    const length = r.uint32();
-    tables.set(tag, { offset, length });
+    const tag = r.uint32();
+    if (tag !== 0x6e616d65 && tag !== 0x4f532f32) {
+      r.skip(12);
+      continue;
+    }
+    r.skip(4);
+    tables[tag === 0x6e616d65 ? "name" : "os2"] = { offset: r.uint32(), length: r.uint32() };
   }
   return tables;
 }
@@ -88,64 +91,51 @@ function decodeName(
   offset: number,
   length: number,
 ): string {
-  const slice = bytes.subarray(offset, offset + length);
   if (platformId === 0 || platformId === 3) {
     let out = "";
-    for (let i = 0; i + 1 < slice.length; i += 2) {
-      out += String.fromCharCode(((slice[i] ?? 0) << 8) | (slice[i + 1] ?? 0));
+    for (let i = offset; i + 1 < offset + length; i += 2) {
+      out += String.fromCharCode((bytes[i]! << 8) | bytes[i + 1]!);
     }
     return out;
   }
   // Macintosh platform names are MacRoman; the ASCII range round-trips and
   // that is all real family names need.
-  return String.fromCharCode(...slice);
+  return Buffer.from(bytes.buffer, bytes.byteOffset + offset, length).toString("latin1");
 }
 
-interface NameRecord {
-  readonly platformId: number;
-  readonly languageId: number;
-  readonly nameId: number;
-  readonly text: string;
-}
+const selectedNames = Object.values(NAME).reduce<number>((mask, id) => mask | (1 << id), 0);
 
-function readNameTable(r: Reader, rec: TableRec): NameRecord[] {
+function readNameTable(r: Reader, rec: TableRec): Map<number, string> {
   r.seek(rec.offset);
-  r.uint16(); // format
+  r.uint16();
   const count = r.uint16();
   const storage = rec.offset + r.uint16();
-  const records: NameRecord[] = [];
-  for (let i = 0; i < count; i += 1) {
-    const platformId = r.uint16();
-    r.uint16(); // encodingID
-    const languageId = r.uint16();
-    const nameId = r.uint16();
+  const records = new Map<number, string>();
+  let preferred = 0;
+  for (let i = 0; i < count; i++) {
+    const platform = r.uint16();
+    r.skip(2);
+    const language = r.uint16();
+    const name = r.uint16();
     const length = r.uint16();
     const offset = r.uint16();
-    if (offset + length <= rec.length) {
-      records.push({
-        platformId,
-        languageId,
-        nameId,
-        text: decodeName(r.bytes, platformId, storage + offset, length),
-      });
+    if (!length || name > 31 || !(selectedNames & (1 << name)) || (preferred & (1 << name)) ||
+        storage + offset + length > rec.offset + rec.length || storage + offset + length > r.bytes.length) continue;
+    const best = platform === 0 || platform === 3 && language === 0x409;
+    if (!best && records.has(name)) continue;
+    const value = decodeName(r.bytes, platform, storage + offset, length);
+    if (!value.length) continue;
+    records.set(name, value);
+    if (best) {
+      preferred |= 1 << name;
+      if (preferred === selectedNames) break;
     }
   }
   return records;
 }
 
-/**
- * Pick the best record for `nameId`: Windows-English and Unicode platforms
- * first, then anything at all (a Japanese-only name beats no name).
- */
-function pick(records: readonly NameRecord[], nameId: number): string | null {
-  let fallback: string | null = null;
-  for (const rec of records) {
-    if (rec.nameId !== nameId || rec.text.length === 0) continue;
-    if (fallback === null) fallback = rec.text;
-    if (rec.platformId === 3 && (rec.languageId === 0x409 || fallback === null)) return rec.text;
-    if (rec.platformId === 0) return rec.text;
-  }
-  return fallback;
+function pick(records: ReadonlyMap<number, string>, nameId: number): string | null {
+  return records.get(nameId) ?? null;
 }
 
 function readOs2(r: Reader, rec: TableRec | undefined): {
@@ -166,7 +156,7 @@ function readOs2(r: Reader, rec: TableRec | undefined): {
 
 function faceInfoAt(r: Reader, base: number, faceIndex: number): SfntFaceInfo {
   const tables = readTableDir(r, base);
-  const nameRec = tables.get("name");
+  const nameRec = tables.name;
   let family: string | null = null;
   let subfamily: string | null = null;
   let fullName: string | null = null;
@@ -178,7 +168,7 @@ function faceInfoAt(r: Reader, base: number, faceIndex: number): SfntFaceInfo {
     fullName = pick(records, NAME.fullName);
     postscriptName = pick(records, NAME.postscriptName);
   }
-  const os2 = readOs2(r, tables.get("OS/2"));
+  const os2 = readOs2(r, tables.os2);
   const italic = os2.italic || /italic|oblique/i.test(subfamily ?? "");
   return {
     faceIndex,
@@ -218,15 +208,22 @@ export function readSfntFaceInfo(bytes: Uint8Array): SfntFaceInfo[] {
  * sfnt directory plus the `name`/`OS/2` table ranges — a font directory scan
  * never loads glyph data, so probing a whole system font folder is cheap.
  */
-export function readSfntFaceInfoFromFile(path: string): SfntFaceInfo[] {
+export function readSfntFaceInfoFromFile(path: string, scratch?: Uint8Array): SfntFaceInfo[] {
   const fd = openSync(path, "r");
   try {
-    const read = (offset: number, length: number): Uint8Array => {
-      const buf = new Uint8Array(length);
-      const got = readSync(fd, buf, 0, length, offset);
-      return buf.subarray(0, got);
+    const read = (offset: number, length: number, buffer?: Uint8Array): Uint8Array => {
+      const buf = buffer && buffer.length >= length ? buffer : Buffer.allocUnsafe(length);
+      let got = 0;
+      while (got < length) {
+        const count = readSync(fd, buf, got, length - got, offset + got);
+        if (!count) break;
+        got += count;
+      }
+      return got === buf.length ? buf : buf.subarray(0, got);
     };
-    const header = read(0, 16 * 1024); // directory (+ ttcf member dirs) fits.
+    const header = read(0, 16 * 1024, scratch);
+    const range = (offset: number, length: number): Uint8Array =>
+      offset + length <= header.length ? header.subarray(offset, offset + length) : read(offset, length);
     if (header.length < 12) return [];
     const hr = new Reader(header);
     const magic = hr.uint32();
@@ -235,10 +232,7 @@ export function readSfntFaceInfoFromFile(path: string): SfntFaceInfo[] {
       hr.skip(4);
       const numFonts = hr.uint32();
       for (let i = 0; i < numFonts; i += 1) {
-        const off = hr.uint32();
-        const memberDir = read(off, 4);
-        if (memberDir.length < 4) continue;
-        bases.push(off);
+        bases.push(hr.uint32());
       }
     } else {
       bases.push(0);
@@ -246,11 +240,15 @@ export function readSfntFaceInfoFromFile(path: string): SfntFaceInfo[] {
     const infos: SfntFaceInfo[] = [];
     for (let i = 0; i < bases.length; i += 1) {
       const base = bases[i]!;
-      const dirBytes = base === 0 ? header : read(base, 16 * 1024);
+      let dirBytes = base < header.length - 6 ? header.subarray(base) : read(base, 4096);
+      if (dirBytes.length < 6) continue;
+      const dirSize = 12 + ((dirBytes[4]! << 8) | dirBytes[5]!) * 16;
+      if (dirSize > 16 * 1024) continue;
+      if (dirBytes.length < dirSize) dirBytes = read(base, dirSize);
       const dr = new Reader(dirBytes);
       const tables = readTableDir(dr, 0);
-      const nameRec = tables.get("name");
-      const os2Rec = tables.get("OS/2");
+      const nameRec = tables.name;
+      const os2Rec = tables.os2;
       if (nameRec === undefined) {
         infos.push({
           faceIndex: i,
@@ -264,14 +262,15 @@ export function readSfntFaceInfoFromFile(path: string): SfntFaceInfo[] {
         });
         continue;
       }
-      const nameBytes = read(nameRec.offset, nameRec.length);
+      if (nameRec.length > 16 * 1024 * 1024) continue;
+      const nameBytes = range(nameRec.offset, nameRec.length);
       const nr = new Reader(nameBytes);
       const records = readNameTable(nr, { offset: 0, length: nameBytes.length });
       const family = pick(records, NAME.typographicFamily) ?? pick(records, NAME.family);
       const os2 =
         os2Rec === undefined
           ? { weightClass: null, widthClass: null, italic: false }
-          : readOs2(new Reader(read(os2Rec.offset, Math.min(os2Rec.length, 78))), {
+          : readOs2(new Reader(range(os2Rec.offset, Math.min(os2Rec.length, 78))), {
               offset: 0,
               length: Math.min(os2Rec.length, 78),
             });

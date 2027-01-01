@@ -2,17 +2,20 @@
  * glsl.ts — a real GLSL ES 1.00 front-end: lexer → recursive-descent parser →
  * typed AST consumed by {@link ./interp.ts}.
  *
- * Honest scope: the shading-language SUBSET real pages use — global
- * `attribute`/`uniform`/`varying`/`const` declarations, function definitions,
- * `main()`, declarations/assignments (`=` `+=` `-=` `*=` `/=` and swizzle
- * l-values), `if/else`, `for`, `while`, `do/while`, `return`, `discard`,
- * `break`/`continue`, the full expression grammar (ternary, short-circuit
- * `&&`/`||`, swizzles, indexing, constructors `vec4(...)`, calls), and
- * `precision` statements (parsed, semantically ignored — everything runs
- * fp64). NOT implemented: preprocessor beyond stripping `#` directives,
- * structs, arrays beyond `type name[N]` declarations for uniforms, in/out
- * parameters (`inout` params are supported by copy-in/copy-out), bitwise ops,
- * and `? :` chains past right-associativity (which IS right-associative).
+ * Honest scope: the shading-language SUBSET real pages use — a preprocessor
+ * (`#define` object/function-like macros with recursive expansion, `#undef`,
+ * `#if`/`#ifdef`/`#ifndef`/`#elif`/`#else`/`#endif` with integer constant
+ * expressions and `defined`), global `attribute`/`uniform`/`varying`/`const`
+ * declarations, user `struct` definitions (constructors, fields, params,
+ * struct uniforms), function definitions, `main()`, declarations/assignments
+ * (`=` `+=` `-=` `*=` `/=` and swizzle l-values), `if/else`, `for`, `while`,
+ * `do/while`, `return`, `discard`, `break`/`continue`, the full expression
+ * grammar (ternary, short-circuit `&&`/`||`, swizzles, indexing, constructors
+ * `vec4(...)`, calls), and `precision` statements (parsed, semantically
+ * ignored — everything runs fp64). NOT implemented: `#include`/token pasting/
+ * variadic macros, arrays beyond `type name[N]` declarations for uniforms,
+ * function-overload resolution, full static type checking, and `#version`/
+ * `#extension` semantics.
  *
  * Compile diagnostics are real: parse/semantic errors land in `infoLog` with
  * 1-based line numbers, so `getShaderInfoLog` reports like a real driver.
@@ -37,7 +40,306 @@ const KEYWORDS = new Set([
   "true", "false",
 ]);
 
-export function tokenize(src: string): Token[] {
+// ---------------------------------------------------------------------------
+// Preprocessor — object/function macros + conditional compilation
+// ---------------------------------------------------------------------------
+
+interface MacroDef {
+  /** `null` for object-like macros. */
+  readonly params: readonly string[] | null;
+  readonly body: string;
+}
+
+/** Expand object/function-like macros (recursive, depth-capped). */
+function expandMacros(text: string, macros: ReadonlyMap<string, MacroDef>, depth = 0): string {
+  if (depth > 32) return text;
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i] as string;
+    if (!/[A-Za-z_]/u.test(c)) {
+      out += c;
+      i += 1;
+      continue;
+    }
+    let j = i + 1;
+    while (j < text.length && /[A-Za-z0-9_]/u.test(text[j] as string)) j += 1;
+    const name = text.slice(i, j);
+    const macro = macros.get(name);
+    if (macro === undefined) {
+      out += name;
+      i = j;
+      continue;
+    }
+    if (macro.params === null) {
+      out += expandMacros(macro.body, macros, depth + 1);
+      i = j;
+      continue;
+    }
+    // Function-like macro: only expands when immediately invoked.
+    let k = j;
+    while (k < text.length && /\s/u.test(text[k] as string)) k += 1;
+    if (text[k] !== "(") {
+      out += name;
+      i = j;
+      continue;
+    }
+    const args: string[] = [];
+    let cur = "";
+    let paren = 0;
+    let closed = false;
+    for (k += 1; k < text.length; k += 1) {
+      const ch = text[k] as string;
+      if (ch === "(") {
+        paren += 1;
+        cur += ch;
+      } else if (ch === ")") {
+        if (paren === 0) {
+          args.push(cur);
+          closed = true;
+          break;
+        }
+        paren -= 1;
+        cur += ch;
+      } else if (ch === "," && paren === 0) {
+        args.push(cur);
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    if (!closed) {
+      out += name;
+      i = j;
+      continue;
+    }
+    const actual = args.length === 1 && (args[0] as string).trim() === ""
+      ? []
+      : args.map((a) => a.trim());
+    if (actual.length !== macro.params.length) {
+      out += name;
+      i = j;
+      continue;
+    }
+    let body = macro.body;
+    macro.params.forEach((p, idx) => {
+      body = body.replace(new RegExp(`\\b${p}\\b`, "gu"), actual[idx] ?? "");
+    });
+    out += expandMacros(body, macros, depth + 1);
+    i = k + 1;
+  }
+  return out;
+}
+
+const PREPROC_BINARY_PREC: Record<string, number> = {
+  "||": 1,
+  "&&": 2,
+  "|": 3,
+  "^": 4,
+  "&": 5,
+  "==": 6,
+  "!=": 6,
+  "<": 7,
+  "<=": 7,
+  ">": 7,
+  ">=": 7,
+  "<<": 8,
+  ">>": 8,
+  "+": 9,
+  "-": 9,
+  "*": 10,
+  "/": 10,
+  "%": 10,
+};
+
+/** Evaluate a `#if` expression (integer arithmetic + `defined`). */
+function evalPreprocessorExpr(expr: string, macros: ReadonlyMap<string, MacroDef>): boolean {
+  let text = expr
+    .replace(/\bdefined\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)/gu, (_m, n: string) =>
+      macros.has(n) ? "1" : "0",
+    )
+    .replace(/\bdefined\s+([A-Za-z_][A-Za-z0-9_]*)/gu, (_m, n: string) =>
+      macros.has(n) ? "1" : "0",
+    );
+  text = expandMacros(text, macros);
+  text = text.replace(/[A-Za-z_][A-Za-z0-9_]*/gu, "0");
+  const tokens =
+    text.match(/\d+(?:\.\d+)?|&&|\|\||==|!=|<=|>=|<<|>>|[()!~+\-*/%<>&|^]/gu) ?? [];
+  let pos = 0;
+  const peek = (): string | undefined => tokens[pos];
+  const parseUnary = (): number => {
+    const t = peek();
+    if (t === "(") {
+      pos += 1;
+      const v = parseExpr(0);
+      if (peek() === ")") pos += 1;
+      return v;
+    }
+    if (t === "!") {
+      pos += 1;
+      return parseUnary() === 0 ? 1 : 0;
+    }
+    if (t === "~") {
+      pos += 1;
+      return ~parseUnary();
+    }
+    if (t === "-") {
+      pos += 1;
+      return -parseUnary();
+    }
+    if (t === "+") {
+      pos += 1;
+      return parseUnary();
+    }
+    pos += 1;
+    return t === undefined ? 0 : Number(t) || 0;
+  };
+  const parseExpr = (minPrec: number): number => {
+    let lhs = parseUnary();
+    for (;;) {
+      const op = peek();
+      const prec = op === undefined ? undefined : PREPROC_BINARY_PREC[op];
+      if (op === undefined || prec === undefined || prec < minPrec) break;
+      pos += 1;
+      const rhs = parseExpr(prec + 1);
+      switch (op) {
+        case "||": lhs = lhs !== 0 || rhs !== 0 ? 1 : 0; break;
+        case "&&": lhs = lhs !== 0 && rhs !== 0 ? 1 : 0; break;
+        case "|": lhs |= rhs; break;
+        case "^": lhs ^= rhs; break;
+        case "&": lhs &= rhs; break;
+        case "==": lhs = lhs === rhs ? 1 : 0; break;
+        case "!=": lhs = lhs !== rhs ? 1 : 0; break;
+        case "<": lhs = lhs < rhs ? 1 : 0; break;
+        case "<=": lhs = lhs <= rhs ? 1 : 0; break;
+        case ">": lhs = lhs > rhs ? 1 : 0; break;
+        case ">=": lhs = lhs >= rhs ? 1 : 0; break;
+        case "<<": lhs <<= rhs; break;
+        case ">>": lhs >>= rhs; break;
+        case "+": lhs += rhs; break;
+        case "-": lhs -= rhs; break;
+        case "*": lhs *= rhs; break;
+        case "/": lhs = rhs === 0 ? 0 : Math.trunc(lhs / rhs); break;
+        case "%": lhs = rhs === 0 ? 0 : lhs % rhs; break;
+      }
+    }
+    return lhs;
+  };
+  return parseExpr(0) !== 0;
+}
+
+/**
+ * Strip/interpret preprocessor directives, preserving one output line per
+ * physical input line (so parser line numbers stay honest). Macro
+ * continuation lines collapse into the first line with blank placeholders.
+ */
+export function preprocess(src: string): string {
+  const macros = new Map<string, MacroDef>();
+  interface Cond {
+    readonly parentActive: boolean;
+    active: boolean;
+    taken: boolean;
+  }
+  const cond: Cond[] = [];
+  const active = (): boolean => cond.every((c) => c.active);
+  const outerActive = (): boolean => cond.slice(0, -1).every((c) => c.active);
+  const lines = src.split("\n");
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    let line = lines[i] as string;
+    let consumed = 0;
+    while (/\\[ \t]*$/u.test(line) && i + 1 < lines.length) {
+      line = line.replace(/\\[ \t]*$/u, " ");
+      i += 1;
+      consumed += 1;
+      line += lines[i] as string;
+    }
+    const dir = /^\s*#\s*([A-Za-z_][A-Za-z0-9_]*)(.*)$/u.exec(line);
+    if (dir !== null) {
+      const name = dir[1] as string;
+      const rest = (dir[2] ?? "").trim();
+      switch (name) {
+        case "define": {
+          if (active()) {
+            const dm = /^([A-Za-z_][A-Za-z0-9_]*)/u.exec(rest);
+            if (dm !== null) {
+              const macroName = dm[1] as string;
+              let idx = macroName.length;
+              let params: string[] | null = null;
+              if (rest[idx] === "(") {
+                const close = rest.indexOf(")", idx + 1);
+                if (close > idx) {
+                  params = rest
+                    .slice(idx + 1, close)
+                    .split(",")
+                    .map((s) => s.trim())
+                    .filter((s) => s !== "");
+                  idx = close + 1;
+                }
+              }
+              macros.set(macroName, { params, body: rest.slice(idx).trim() });
+            }
+          }
+          break;
+        }
+        case "undef":
+          if (active()) macros.delete(rest.split(/\s+/u)[0] ?? "");
+          break;
+        case "ifdef":
+        case "ifndef": {
+          const parent = active();
+          const defined = macros.has(rest.split(/\s+/u)[0] ?? "");
+          const on = parent && (name === "ifdef" ? defined : !defined);
+          cond.push({ parentActive: parent, active: on, taken: on });
+          break;
+        }
+        case "if": {
+          const parent = active();
+          const on = parent && evalPreprocessorExpr(rest, macros);
+          cond.push({ parentActive: parent, active: on, taken: on });
+          break;
+        }
+        case "elif": {
+          const top = cond[cond.length - 1];
+          if (top !== undefined) {
+            if (!top.parentActive || top.taken || !outerActive()) {
+              top.active = false;
+            } else {
+              const on = evalPreprocessorExpr(rest, macros);
+              top.active = on;
+              top.taken = on;
+            }
+          }
+          break;
+        }
+        case "else": {
+          const top = cond[cond.length - 1];
+          if (top !== undefined) {
+            top.active = top.parentActive && outerActive() && !top.taken;
+            top.taken = true;
+          }
+          break;
+        }
+        case "endif":
+          cond.pop();
+          break;
+        // #version / #extension / #pragma / #line / #error are ignored —
+        // the language subset is fixed at GLSL ES 1.00.
+        default:
+          break;
+      }
+      out.push("");
+      for (let k = 0; k < consumed; k += 1) out.push("");
+      continue;
+    }
+    out.push(active() ? expandMacros(line, macros) : "");
+    for (let k = 0; k < consumed; k += 1) out.push("");
+  }
+  return out.join("\n");
+}
+
+export function tokenize(source: string): Token[] {
+  const src = preprocess(source);
   const out: Token[] = [];
   let i = 0;
   let line = 1;
@@ -110,6 +412,7 @@ export function tokenize(src: string): Token[] {
 // AST
 // ---------------------------------------------------------------------------
 
+/** Built-in scalar/vector/matrix/sampler types. */
 export type GLSLScalarType =
   | "void" | "bool" | "int" | "float"
   | "vec2" | "vec3" | "vec4"
@@ -118,9 +421,22 @@ export type GLSLScalarType =
   | "mat2" | "mat3" | "mat4"
   | "sampler2D" | "samplerCube";
 
+/** Any declared type name: a built-in ({@link GLSLScalarType}) or a struct. */
+export type GLSLType = string;
+
+export interface GLSLStructField {
+  readonly type: GLSLType;
+  readonly name: string;
+}
+
+export interface GLSLStructDef {
+  readonly name: string;
+  readonly fields: readonly GLSLStructField[];
+}
+
 export interface GLSLDecl {
   readonly kind: "decl";
-  readonly type: GLSLScalarType;
+  readonly type: GLSLType;
   readonly name: string;
   readonly arraySize: number | null;
   readonly init: GLSLExpr | null;
@@ -166,9 +482,9 @@ export type GLSLExpr =
   | { readonly kind: "assign"; readonly op: string; readonly target: GLSLExpr; readonly value: GLSLExpr; readonly line: number };
 
 export interface GLSLFunction {
-  readonly returnType: GLSLScalarType;
+  readonly returnType: GLSLType;
   readonly name: string;
-  readonly params: readonly { readonly dir: "in" | "out" | "inout"; readonly type: GLSLScalarType; readonly name: string }[];
+  readonly params: readonly { readonly dir: "in" | "out" | "inout"; readonly type: GLSLType; readonly name: string }[];
   readonly body: readonly GLSLStmt[];
   readonly line: number;
 }
@@ -178,6 +494,7 @@ export type GLSLGlobal = GLSLDecl;
 export interface GLSLProgram {
   readonly globals: readonly GLSLGlobal[];
   readonly functions: readonly GLSLFunction[];
+  readonly structs: readonly GLSLStructDef[];
 }
 
 // ---------------------------------------------------------------------------
@@ -201,8 +518,21 @@ const TYPE_NAMES = new Set<GLSLScalarType>([
 class Parser {
   #toks: readonly Token[];
   #i = 0;
+  readonly #structs = new Map<string, GLSLStructDef>();
   constructor(src: string) {
     this.#toks = tokenize(src);
+  }
+
+  #isTypeName(name: string): boolean {
+    return TYPE_NAMES.has(name as GLSLScalarType) || this.#structs.has(name);
+  }
+
+  #expectTypeName(): Token {
+    const t = this.#peek();
+    if (t.kind !== "ident" || !this.#isTypeName(t.text)) {
+      throw new GLSLParseError(`expected a type name, got '${t.text === "" ? "EOF" : t.text}'`, t.line);
+    }
+    return this.#next();
   }
 
   #peek(): Token {
@@ -258,6 +588,10 @@ class Parser {
         this.#next(); // `invariant varying vec4 v;` — qualifier ignored.
         continue;
       }
+      if (t.text === "struct") {
+        globals.push(...this.#structDecl());
+        continue;
+      }
       let qualifier: GLSLGlobal["qualifier"] = "";
       if (t.text === "const") {
         this.#next();
@@ -265,12 +599,9 @@ class Parser {
       } else if (t.text === "attribute" || t.text === "uniform" || t.text === "varying") {
         qualifier = this.#next().text as GLSLGlobal["qualifier"];
       }
-      // `const float X = 1.0;` — const + base type.
-      const typeTok = this.#next();
-      const type = typeTok.text as GLSLScalarType;
-      if (!TYPE_NAMES.has(type)) {
-        throw new GLSLParseError(`expected a type name, got '${typeTok.text}'`, typeTok.line);
-      }
+      // `const float X = 1.0;` — const + base/struct type.
+      const typeTok = this.#expectTypeName();
+      const type = typeTok.text;
       const nameTok = this.#expectIdent();
       // function definition?
       if (this.#isPunct("(")) {
@@ -290,11 +621,43 @@ class Parser {
       }
       this.#expectPunct(";");
     }
-    return { globals, functions };
+    return { globals, functions, structs: [...this.#structs.values()] };
+  }
+
+  /** `struct Name { type field; … };` (plus optional trailing declarators). */
+  #structDecl(): GLSLGlobal[] {
+    this.#next(); // struct
+    const nameTok = this.#expectIdent();
+    if (this.#structs.has(nameTok.text)) {
+      throw new GLSLParseError(`redefinition of struct '${nameTok.text}'`, nameTok.line);
+    }
+    this.#expectPunct("{");
+    const fields: GLSLStructField[] = [];
+    while (!this.#isPunct("}")) {
+      if (this.#peek().kind === "eof") {
+        throw new GLSLParseError("unterminated struct", this.#peek().line);
+      }
+      const ft = this.#expectTypeName();
+      const fn = this.#expectIdent();
+      this.#expectPunct(";");
+      fields.push({ type: ft.text, name: fn.text });
+    }
+    this.#expectPunct("}");
+    this.#structs.set(nameTok.text, { name: nameTok.text, fields });
+    const out: GLSLGlobal[] = [];
+    if (!this.#isPunct(";")) {
+      out.push(this.#declarator("", nameTok.text, this.#expectIdent()));
+      while (this.#isPunct(",")) {
+        this.#next();
+        out.push(this.#declarator("", nameTok.text, this.#expectIdent()));
+      }
+    }
+    this.#expectPunct(";");
+    return out;
   }
 
   /** Parse one declarator: `name`, `name[N]`, `name = expr`, `name[N] = expr`. */
-  #declarator(qualifier: GLSLGlobal["qualifier"], type: GLSLScalarType, nameTok: Token): GLSLGlobal {
+  #declarator(qualifier: GLSLGlobal["qualifier"], type: GLSLType, nameTok: Token): GLSLGlobal {
     let arraySize: number | null = null;
     let init: GLSLExpr | null = null;
     if (this.#isPunct("[")) {
@@ -313,7 +676,7 @@ class Parser {
     return { kind: "decl", qualifier, type, name: nameTok.text, arraySize, init, line: nameTok.line };
   }
 
-  #function(ret: GLSLScalarType, nameTok: Token): GLSLFunction {
+  #function(ret: GLSLType, nameTok: Token): GLSLFunction {
     this.#expectPunct("(");
     const params: GLSLFunction["params"][number][] = [];
     if (!this.#isPunct(")")) {
@@ -323,17 +686,14 @@ class Parser {
         if (t.text === "in" || t.text === "out" || t.text === "inout") {
           dir = this.#next().text as typeof dir;
         }
-        const pt = this.#next();
-        if (!TYPE_NAMES.has(pt.text as GLSLScalarType)) {
-          throw new GLSLParseError(`parameter type expected, got '${pt.text}'`, pt.line);
-        }
+        const pt = this.#expectTypeName();
         const pn = this.#expectIdent();
         // array param suffix `float v[4]` — treat as unindexed (documented).
         if (this.#isPunct("[")) {
           this.#next();
           this.#expectPunct("]");
         }
-        params.push({ dir, type: pt.text as GLSLScalarType, name: pn.text });
+        params.push({ dir, type: pt.text, name: pn.text });
         if (!this.#isPunct(",")) break;
         this.#next();
       }
@@ -450,14 +810,14 @@ class Parser {
 
   #declOrExprStmt(): GLSLStmt {
     const t = this.#peek();
-    if (t.text === "const" || TYPE_NAMES.has(t.text as GLSLScalarType)) {
+    if (t.text === "const" || this.#isTypeName(t.text)) {
       let qualifier: GLSLDecl["qualifier"] = "";
       if (t.text === "const") {
         this.#next();
         qualifier = "const";
       }
-      const typeTok = this.#next();
-      const type = typeTok.text as GLSLScalarType;
+      const typeTok = this.#expectTypeName();
+      const type = typeTok.text;
       const nameTok = this.#expectIdent();
       const decl = this.#declarator(qualifier, type, nameTok);
       // Multi-declarator `float a, b;` — emit as a synthetic comma chain is

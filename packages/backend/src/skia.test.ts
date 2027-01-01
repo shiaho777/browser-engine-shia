@@ -25,6 +25,7 @@ import { builtinFont } from "@browser-engine/font";
 import { ScreenshotBackend } from "./screenshot.js";
 import { createSurface, type Surface } from "./surface.js";
 import { createSkiaBackend, type SkiaBackend } from "./skia.js";
+import { renderDisplayListOnGpu } from "./gpu-render.js";
 
 /** The REAL glyph id of `cp` in the default face table (`[builtinFont]`, faceIndex 0). */
 function gidOf(cp: number): number {
@@ -174,6 +175,66 @@ void test("Skia applies a translate layer transform", async () => {
   assert.equal(diffCount(a, b, 0), 0, "integer-translated layer composite is identical");
 });
 
+void test("all backends preserve a distant gradient through nested transformed clips", async () => {
+  const stops = [{ offset: 0, color: RED }, { offset: 1, color: BLUE }];
+  const clip: PaintCmd = { op: "push-clip", rect: rect(6, 8, 12, 8) };
+  const list = displayList([
+    clip,
+    { op: "push-layer", opacity: 1, transform: [2, 0, 0, 2, 0, 200000] },
+    { op: "push-layer", opacity: 1, transform: [0, -1, 1, 0, 2, -99998] },
+    { op: "linear-gradient", rect: rect(-8, 0, 8, 10), angle: 180, stops },
+    { op: "pop-layer" },
+    { op: "pop-layer" },
+    { op: "pop-clip" },
+  ]);
+  const expected = cpu(displayList([
+    clip, { op: "linear-gradient", rect: rect(4, 4, 20, 16), angle: 90, stops }, { op: "pop-clip" },
+  ]), 32, 20);
+  assert.equal(diffCount(expected, cpu(list, 32, 20), 1), 0);
+  assert.equal(diffCount(expected, await skia(list, 32, 20), 1), 0);
+  assert.equal(diffCount(expected, renderDisplayListOnGpu(list, 32, 20), 1), 0);
+});
+
+void test("transformed groups apply filtering, the tile mask and group opacity in order", async () => {
+  const area = rect(4, -99996, 8, 8);
+  const list = displayList([
+    {
+      op: "push-layer", opacity: 0.5, transform: [2, 0, 0, 2, 0, 200000], filter: "invert(1) blur(0.5px)",
+      mask: {
+        op: "tile", area, origin: { x: area.x, y: area.y }, tile: { width: px(8), height: px(8) },
+        step: { x: px(8), y: px(8) }, repeatX: false, repeatY: false, unclipped: true,
+        src: { width: 2, height: 1, pixels: Uint8ClampedArray.of(0, 0, 0, 255, 0, 0, 0, 0) },
+      },
+    },
+    { op: "rect", rect: area, fill: RED },
+    { op: "pop-layer" },
+  ]);
+  for (const surface of [cpu(list, 32, 32), await skia(list, 32, 32), renderDisplayListOnGpu(list, 32, 32)]) {
+    const at = (x: number, y: number): number[] => [...surface.pixels.subarray((y * surface.width + x) * 4, (y * surface.width + x + 1) * 4)];
+    const inside = at(12, 14);
+    assert.ok(Math.abs(inside[0]! - 128) <= 1, String(inside));
+    assert.deepEqual(inside.slice(1), [255, 255, 255]);
+    assert.deepEqual(at(16, 14), [255, 255, 255, 255]);
+    assert.deepEqual(at(18, 14), [255, 255, 255, 255]);
+  }
+});
+
+void test("all backends sample a minified tiled image without expanding every tile", async () => {
+  const list = displayList([
+    { op: "push-layer", opacity: 1, transform: [0.00001, 0, 0, 0.00001, 0, 0] },
+    {
+      op: "tile", area: rect(200000, 300000, 1600000, 1000000), origin: { x: px(0), y: px(0) },
+      tile: { width: px(1), height: px(1) }, step: { x: px(1), y: px(1) }, repeatX: true, repeatY: true,
+      src: { width: 1, height: 1, pixels: Uint8ClampedArray.of(0, 0, 255, 255) },
+    },
+    { op: "pop-layer" },
+  ]);
+  const expected = cpu(displayList([{ op: "rect", rect: rect(2, 3, 16, 10), fill: BLUE }]), 24, 16);
+  assert.deepEqual(cpu(list, 24, 16).pixels, expected.pixels);
+  assert.deepEqual((await skia(list, 24, 16)).pixels, expected.pixels);
+  assert.deepEqual(renderDisplayListOnGpu(list, 24, 16).pixels, expected.pixels);
+});
+
 // ---------------------------------------------------------------------------
 // Text — real glyph rasterization through Skia's FreeType scaler
 // ---------------------------------------------------------------------------
@@ -199,16 +260,11 @@ void test("Skia rasterizes real glyphs (ink present where the run draws)", async
   assert.ok(diff < inkedCount(b) * 4, `text AA delta bounded (diff=${diff})`);
 });
 
-// ---------------------------------------------------------------------------
-// New capability: `line` (text-decoration) — the oracle cannot render it
-// ---------------------------------------------------------------------------
-
-void test("Skia renders line commands the CPU oracle rejects", async () => {
+void test("both backends render horizontal lines", async () => {
   const list = displayList([
     { op: "line", from: { x: px(4), y: px(10) }, to: { x: px(36), y: px(10) }, fill: BLACK, width: px(1) },
   ]);
-  // The documented coverage gap: the CPU oracle throws on `line`.
-  assert.throws(() => cpu(list, 40, 20), /unsupported PaintCmd: "line"/);
+  assert.ok(inkedCount(cpu(list, 40, 20)) > 0);
   const b = await skia(list, 40, 20);
   let darkRow = -1;
   for (let y = 0; y < 20 && darkRow < 0; y += 1) {
@@ -216,6 +272,23 @@ void test("Skia renders line commands the CPU oracle rejects", async () => {
     if ((b.pixels[i] as number) < 128) darkRow = y;
   }
   assert.ok(darkRow >= 9 && darkRow <= 11, `1px stroke lands at y≈10 (got row ${darkRow})`);
+});
+
+void test("diagonal strokes retain coverage through clipping and rendering", async () => {
+  const list = displayList([
+    { op: "push-clip", rect: rect(5, 5, 20, 18) },
+    { op: "line", from: { x: px(3), y: px(5) }, to: { x: px(27), y: px(21) }, fill: BLACK, width: px(2) },
+    { op: "pop-clip" },
+  ]);
+  const software = cpu(list, 32, 25);
+  const accelerated = renderDisplayListOnGpu(list, 32, 25);
+  const native = await skia(list, 32, 25);
+  assert.deepEqual(accelerated.pixels, software.pixels);
+  for (const frame of [software, native]) {
+    assert.ok(frame.pixels[(13 * 32 + 15) * 4]! < 128);
+    assert.equal(frame.pixels[(5 * 32 + 4) * 4], 255);
+    assert.equal(frame.pixels[(13 * 32 + 22) * 4], 255);
+  }
 });
 
 // ---------------------------------------------------------------------------

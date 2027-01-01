@@ -19,15 +19,38 @@
  * injected interfaces without violating `local/no-cross-stage-import`.
  */
 
-/** A point in font design units. `onCurve=false` is a quadratic off-curve control point. */
 export interface GlyphPoint {
   readonly x: number;
   readonly y: number;
   readonly onCurve: boolean;
+  readonly cubic?: true;
 }
 
-/** One closed contour: a ring of on/off-curve points (TrueType quadratic convention). */
 export type Contour = readonly GlyphPoint[];
+
+export type UnicodeRange = readonly [start: number, end: number];
+
+export interface FontAxis {
+  readonly min: number;
+  readonly default: number;
+  readonly max: number;
+}
+
+export type FontAxisLimits = Readonly<Record<string, readonly [number, number]>>;
+
+export function includesCodePoint(ranges: readonly UnicodeRange[] | undefined, codePoint: number): boolean {
+  if (ranges === undefined) return true;
+  let low = 0;
+  let high = ranges.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    const [start, end] = ranges[middle]!;
+    if (codePoint < start) high = middle;
+    else if (codePoint > end) low = middle + 1;
+    else return true;
+  }
+  return false;
+}
 
 /** A glyph outline: zero or more contours, plus its glyph-space bounding box. */
 export interface GlyphOutline {
@@ -52,6 +75,13 @@ export interface GlyphMetrics {
  * multiply by the pixel font-size to get device pixels.
  */
 export interface FontFace {
+  readonly bitmapStrikes?: true;
+  readonly systemFont?: { readonly path: string; readonly postscriptName: string };
+  readonly unicodeRanges?: readonly UnicodeRange[];
+  readonly variationAxes?: Readonly<Record<string, FontAxis>>;
+  readonly variationLimits?: FontAxisLimits;
+  readonly variationDefaults?: readonly import("@browser-engine/ir").FontAxisValue[];
+  readonly hasColorGlyphs?: true;
   /** Font units per em — the scale denominator (`head.unitsPerEm`). */
   readonly unitsPerEm: number;
   /** Number of glyphs in the font (`maxp.numGlyphs`). */
@@ -59,6 +89,7 @@ export interface FontFace {
   /** Typographic ascent / descent in font units (`hhea`). */
   readonly ascent: number;
   readonly descent: number;
+  readonly lineGap?: number;
   /** Map a Unicode code point to a glyph id (0 = `.notdef` / missing). */
   glyphIdForCodePoint(codePoint: number): number;
   /** The horizontal metrics of a glyph id. */
@@ -100,6 +131,10 @@ export interface FontFace {
   readonly subscriptOffset?: number;
   /** OS/2 ySuperscriptYOffset in font units (positive ⇒ above the baseline). */
   readonly superscriptOffset?: number;
+  readonly underlinePosition?: number;
+  readonly underlineThickness?: number;
+  readonly strikeoutPosition?: number;
+  readonly strikeoutThickness?: number;
 }
 
 /**
@@ -108,11 +143,12 @@ export interface FontFace {
  * on the baseline. `top` is the distance from the baseline UP to the grid's top
  * row (positive = above the baseline).
  */
-export interface GlyphRaster {
+export interface GlyphRaster<Mask extends Float64Array | Uint8Array = Float64Array> {
   readonly width: number;
   readonly height: number;
   /** `width * height` coverage values, row-major, top-to-bottom. */
-  readonly coverage: Float64Array;
+  readonly coverage: Mask;
+  readonly rgba?: Uint8ClampedArray;
   /** Device-pixel offset of the grid's top-left from the pen origin on the baseline. */
   readonly left: number;
   readonly top: number;
@@ -137,7 +173,16 @@ export interface GlyphCoverageSource {
  * (the table injected at backend construction — the contract is positional:
  * identical list, identical order, on both sides of the boundary).
  */
+export interface GlyphRasterOptions {
+  readonly subpixelX?: number;
+  readonly variations?: readonly import("@browser-engine/ir").FontAxisValue[] | undefined;
+  readonly foreground?: import("@browser-engine/ir").Color;
+  readonly palette?: string | undefined;
+}
+
 export interface GlyphRasterSource {
+  trimCache?(maxBytes: number): void;
+  rasterMask?(faceIndex: number, glyphId: number, fontSizePx: number, options?: GlyphRasterOptions): GlyphRaster<Float64Array | Uint8Array>;
   /** Em ascent of the PRIMARY face — the shared baseline metric for a run. */
   readonly ascentEm: number;
   /**
@@ -145,15 +190,15 @@ export interface GlyphRasterSource {
    * face or glyph yields an empty raster (a `.notdef` is itself a real glyph
    * id — `outlineOf(0)` draws the font's own box, never a fabricated blank).
    */
-  raster(faceIndex: number, glyphId: number, fontSizePx: number): GlyphRaster;
+  raster(faceIndex: number, glyphId: number, fontSizePx: number, options?: GlyphRasterOptions): GlyphRaster;
   /**
    * The face's own `OS/2.usWeightClass` (RFC 0006) — the backends compare it
    * against a run's requested `fontWeight` to decide whether SYNTHETIC bolding
    * is needed (a genuinely-bold face is never double-bolded). Absent on
    * hand-rolled sources ⇒ treated as 400.
    */
-  faceWeight?(faceIndex: number): number | undefined;
+  faceWeight?(faceIndex: number, variations?: readonly import("@browser-engine/ir").FontAxisValue[]): number | undefined;
   /** True when the face's OS/2 fsSelection marks it italic. */
-  faceItalic?(faceIndex: number): boolean | undefined;
+  faceItalic?(faceIndex: number, variations?: readonly import("@browser-engine/ir").FontAxisValue[]): boolean | undefined;
 }
 

@@ -57,6 +57,7 @@ import type { Px } from "@browser-engine/ir";
  * shaper may ignore the whole bag (the placeholders do).
  */
 export interface CssFontSelection {
+  readonly standardFamily?: true;
   /** Computed `font-family` list syntax (`"Georgia, 'Times New Roman', serif"`). */
   readonly family?: string;
   /** Computed `font-style` keyword (`normal`/`italic`/`oblique`). */
@@ -103,6 +104,8 @@ export interface ShapingFont {
    * direction handed to a real shaper; a bare `shapeLine` call without
    * itemization falls back to HarfBuzz's own detection when this is absent. */
   readonly direction?: "ltr" | "rtl";
+  readonly textOrientation?: "upright" | "mixed" | "sideways";
+  readonly vertical?: "standard" | "alternate";
   /** ISO 15924 script tag for the run ("Latn", "Hebr", "Arab", "Hani", …). */
   readonly script?: string;
   /** BCP 47 language tag for language-sensitive shaping. */
@@ -125,6 +128,9 @@ export interface ShapingFont {
  * true font-local ids.
  */
 export interface ShapedGlyph {
+  readonly invisible?: true;
+  readonly sizeScale?: number;
+  readonly variations?: readonly import("@browser-engine/ir").FontAxisValue[];
   /** Horizontal advance contributed by this glyph, in CSS pixels. */
   readonly advance: Px;
   readonly glyphId: number;
@@ -132,6 +138,7 @@ export interface ShapedGlyph {
   readonly xOffset: Px;
   readonly yOffset: Px;
   readonly cluster: number;
+  readonly verticalOrigin?: { readonly x: Px; readonly y: Px };
 }
 
 /**
@@ -144,6 +151,37 @@ export interface ShapedRun {
   readonly advance: Px;
   /** Per-glyph advances, in run order. */
   readonly glyphs: readonly ShapedGlyph[];
+}
+
+export interface FontLineMetrics {
+  readonly ascentEm?: number;
+  readonly descentEm?: number;
+  readonly lineGapEm?: number;
+  readonly roundLineMetrics?: boolean;
+  readonly ascentAdjustment?: number;
+  readonly underlineOffsetEm?: number;
+  readonly underlineThicknessEm?: number;
+  readonly strikeoutOffsetEm?: number;
+  readonly strikeoutThicknessEm?: number;
+}
+
+export function roundedFontAscent(ascent: number, descent: number, adjustment = 0): number {
+  const rounded = Math.round(ascent);
+  return rounded + Math.round((rounded + Math.round(descent)) * adjustment);
+}
+
+export function fontLineBounds(
+  metrics: FontLineMetrics | undefined, fontSize: number,
+): { readonly above: number; readonly below: number } | undefined {
+  if (metrics?.ascentEm === undefined || metrics.descentEm === undefined) return undefined;
+  const ascent = metrics.ascentEm * fontSize;
+  const descent = metrics.descentEm * fontSize;
+  const gap = Math.max(0, metrics.lineGapEm ?? 0) * fontSize;
+  if (metrics.roundLineMetrics !== true) return { above: ascent + gap / 2, below: descent + gap / 2 };
+  const roundedGap = Math.round(gap);
+  const before = Math.floor(roundedGap / 2);
+  return { above: roundedFontAscent(ascent, descent, metrics.ascentAdjustment) + before,
+    below: Math.round(descent) + roundedGap - before };
 }
 
 /**
@@ -160,17 +198,212 @@ export interface TextShaper {
    * the returned advances) into glyph advances under `font`.
    */
   shapeLine(text: string, font: ShapingFont): ShapedRun;
+  measureLine?(text: string, font: ShapingFont): MeasuredRun;
   /**
    * Font metrics the shaper resolved for `font`. Absent, or an absent
    * `xHeightEm`, keeps the 0.5em x-height approximation.
    */
-  fontMetrics?(font: ShapingFont): {
+  fontMetrics?(font: ShapingFont): FontLineMetrics & {
     readonly xHeightEm?: number;
     /** Positive: how far `vertical-align: sub` drops the baseline, in em. */
     readonly subscriptEm?: number;
     /** Positive: how far `vertical-align: super` raises the baseline, in em. */
     readonly superscriptEm?: number;
   } | undefined;
+  glyphLineMetrics?(faceIndex: number, variations?: ShapedGlyph["variations"]): FontLineMetrics | undefined;
+}
+
+/**
+ * Shaping cache (#83). Re-shaping the same word under the same font on every
+ * layout pass is the hot path: a page's text repeats, and `getBoundingClientRect`
+ * can force several layouts in one turn. Cache `shapeLine` results per shaper,
+ * keyed by run text + every font property that affects glyph selection. The
+ * cache is a WeakMap, so a discarded shaper (and its fonts) is collected; each
+ * shaper's FIFO is bounded.
+ */
+const SHAPING_CACHE_LIMIT = 4096;
+type MeasuredRun = Pick<ShapedRun, "advance"> & Partial<Pick<ShapedRun, "glyphs">>;
+interface RunGroup {
+  readonly key: string;
+  readonly font: ShapingFont;
+  runs: Map<string, MeasuredRun>;
+}
+
+interface ShapingCache {
+  readonly groups: Map<string, RunGroup>;
+  fifo: ({ group: RunGroup; text: string; cost: number } | undefined)[];
+  size: number;
+  oldest: number;
+  cost: number;
+  last?: RunGroup | undefined;
+  previous?: RunGroup | undefined;
+  third?: RunGroup | undefined;
+  fourth?: RunGroup | undefined;
+}
+
+const shapingCaches = new WeakMap<TextShaper, ShapingCache>();
+
+const selectionKeys = new WeakMap<CssFontSelection, string>();
+
+function selectionKey(css: CssFontSelection | undefined): string {
+  if (!css) return "";
+  const known = selectionKeys.get(css);
+  if (known !== undefined) return known;
+  const key = JSON.stringify([
+    css?.family ?? "",
+    css?.standardFamily === true ? "standard" : "",
+    css?.style ?? "",
+    css?.stretch ?? "",
+    css?.kerning ?? "",
+    css?.variantLigatures ?? "",
+    css?.variantCaps ?? "",
+    css?.variantPosition ?? "",
+    css?.variantEastAsian ?? "",
+    css?.variantAlternates ?? "",
+    css?.variantNumeric ?? "",
+    css?.featureSettings ?? "",
+    css?.variationSettings ?? "",
+    css?.opticalSizing ?? "",
+    css?.synthesis ?? "",
+  ]);
+  if (Object.isFrozen(css)) selectionKeys.set(css, key);
+  return key;
+}
+
+function sameFont(group: RunGroup | undefined, font: ShapingFont, direction: ShapingFont["direction"],
+  script: ShapingFont["script"]): group is RunGroup {
+  if (!group) return false;
+  const last = group.font;
+  return last.fontSize === font.fontSize && last.fontWeight === font.fontWeight &&
+    last.direction === direction && last.textOrientation === font.textOrientation &&
+    last.vertical === font.vertical && last.script === script && last.language === font.language &&
+    (last.css === font.css || selectionKey(last.css) === selectionKey(font.css));
+}
+
+function runFont(font: ShapingFont, direction: ShapingFont["direction"], script: ShapingFont["script"]): ShapingFont {
+  if (direction !== undefined && script !== undefined) return { ...font, direction, script };
+  return { ...font, ...(direction === undefined ? {} : { direction }), ...(script === undefined ? {} : { script }) };
+}
+
+function forgetGroup(cache: ShapingCache, group: RunGroup): void {
+  cache.groups.delete(group.key);
+  if (cache.last === group) cache.last = undefined;
+  if (cache.previous === group) cache.previous = undefined;
+  if (cache.third === group) cache.third = undefined;
+  if (cache.fourth === group) cache.fourth = undefined;
+}
+
+/**
+ * {@link TextShaper.shapeLine} through the per-shaper cache. Invalidate with
+ * {@link clearShapingCache} when a font is registered/changed after shaping
+ * has begun (FOUT-style late font loads).
+ */
+export function shapeLineCached(shaper: TextShaper, text: string, font: ShapingFont,
+  direction?: ShapingFont["direction"], script?: ShapingFont["script"]): ShapedRun;
+export function shapeLineCached(shaper: TextShaper, text: string, font: ShapingFont,
+  direction: ShapingFont["direction"], script: ShapingFont["script"], measureOnly: true): MeasuredRun;
+export function shapeLineCached(
+  shaper: TextShaper,
+  text: string,
+  font: ShapingFont,
+  direction = font.direction,
+  script = font.script,
+  measureOnly = false,
+): MeasuredRun {
+  const override = direction !== font.direction || script !== font.script;
+  if (text.length > 512) return shaper.shapeLine(text, override ? runFont(font, direction, script) : font);
+  let cache = shapingCaches.get(shaper);
+  if (cache === undefined) {
+    cache = { groups: new Map(), fifo: [], size: 0, oldest: 0, cost: 0 };
+    shapingCaches.set(shaper, cache);
+  }
+  const reusable = !font.css || Object.isFrozen(font.css);
+  let group = reusable && sameFont(cache.last, font, direction, script) ? cache.last
+    : reusable && sameFont(cache.previous, font, direction, script) ? cache.previous
+    : reusable && sameFont(cache.third, font, direction, script) ? cache.third
+    : reusable && sameFont(cache.fourth, font, direction, script) ? cache.fourth : undefined;
+  if (!group) {
+    if (override) font = runFont(font, direction, script);
+    const key = JSON.stringify([font.fontSize, font.fontWeight ?? 400, direction, font.textOrientation,
+      font.vertical, script, font.language, selectionKey(font.css)]);
+    if (key.length > 2048) return shaper.shapeLine(text, font);
+    group = cache.groups.get(key);
+    if (!group) {
+      group = { key, font: reusable ? Object.freeze({ ...font }) : { ...font, css: { ...font.css } }, runs: new Map() };
+      cache.groups.set(key, group);
+    }
+  }
+  if (reusable && group !== cache.last) {
+    if (group !== cache.previous) {
+      if (group !== cache.third) cache.fourth = cache.third;
+      cache.third = cache.previous;
+    }
+    cache.previous = cache.last;
+    cache.last = group;
+  }
+  const hit = group.runs.get(text);
+  if (hit && (measureOnly || hit.glyphs)) return hit;
+  const prior = group.font;
+  const request = direction === font.direction && script === font.script ? font
+    : reusable && prior.css === font.css && prior.fontWeight === font.fontWeight &&
+        prior.ascentEm === font.ascentEm && prior.xHeightEm === font.xHeightEm ? prior : runFont(font, direction, script);
+  const shaped = measureOnly && shaper.measureLine ? shaper.measureLine(text, request) : shaper.shapeLine(text, request);
+  const cost = Math.max(text.length, shaped.glyphs?.length ?? 0, 1);
+  if (hit) {
+    if (cost <= Math.max(1, text.length)) group.runs.set(text, shaped);
+    return shaped;
+  }
+  if (cost > 65536) {
+    if (!group.runs.size) forgetGroup(cache, group);
+    return shaped;
+  }
+  let slot: ShapingCache["fifo"][number];
+  while (cache.size === SHAPING_CACHE_LIMIT || cache.cost + cost > 65536) slot = dropOldestRun(cache, group);
+  if (slot) {
+    slot.text = text;
+    slot.group = group;
+    slot.cost = cost;
+  } else slot = { group, text, cost };
+  group.runs.set(text, shaped);
+  cache.fifo[(cache.oldest + cache.size) % SHAPING_CACHE_LIMIT] = slot;
+  cache.size++;
+  cache.cost += cost;
+  return shaped;
+}
+
+function dropOldestRun(cache: ShapingCache, preserve?: RunGroup) {
+  const slot = cache.fifo[cache.oldest]!;
+  cache.fifo[cache.oldest] = undefined;
+  cache.oldest = (cache.oldest + 1) % SHAPING_CACHE_LIMIT;
+  cache.size--;
+  cache.cost -= slot.cost;
+  slot.group.runs.delete(slot.text);
+  if (slot.group !== preserve && !slot.group.runs.size) forgetGroup(cache, slot.group);
+  return slot;
+}
+
+export function trimShapingCache(shaper: TextShaper, budget: number): void {
+  const cache = shapingCaches.get(shaper);
+  if (!cache || cache.cost <= budget) return;
+  if (!(budget > 0)) {
+    shapingCaches.delete(shaper);
+    return;
+  }
+  while (cache.size && cache.cost > budget) dropOldestRun(cache);
+  if (!cache.size) {
+    shapingCaches.delete(shaper);
+    return;
+  }
+  const kept = cache.fifo.slice(cache.oldest, cache.oldest + cache.size);
+  if (kept.length < cache.size) kept.push(...cache.fifo.slice(0, cache.size - kept.length));
+  cache.fifo = kept;
+  cache.oldest = 0;
+  for (const group of cache.groups.values()) group.runs = new Map(group.runs);
+}
+
+/** Drop cached shaping for `shaper` (font registration invalidated it). */
+export function clearShapingCache(shaper: TextShaper): void {
+  shapingCaches.delete(shaper);
 }
 
 /**

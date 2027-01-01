@@ -1,0 +1,81 @@
+--- a/src/tree/text.rs
++++ b/src/tree/text.rs
+@@ -329,6 +329,7 @@
+ /// Spans do not overlap inside a text chunk.
+ #[derive(Clone, Debug)]
+ pub struct TextSpan {
++    pub(crate) source_ids: Vec<String>,
+     pub(crate) start: usize,
+     pub(crate) end: usize,
+     pub(crate) fill: Option<Fill>,
+@@ -716,6 +717,29 @@
+         &self.layouted
+     }
+ 
++    #[cfg(feature = "text")]
++    #[allow(missing_docs)]
++    pub fn span_bounding_boxes(&self, id: &str) -> Option<(Rect, Rect)> {
++        let mut local: Option<Rect> = None;
++        let mut absolute: Option<Rect> = None;
++        for span in &self.layouted {
++            if !span.source_ids.iter().any(|source| source == id) {
++                continue;
++            }
++            let bounds = span.bounding_box.to_rect();
++            let transformed = span.bounding_box.transform(self.abs_transform)?.to_rect();
++            local = Some(match local {
++                Some(previous) => previous.join(&bounds)?,
++                None => bounds,
++            });
++            absolute = Some(match absolute {
++                Some(previous) => previous.join(&transformed)?,
++                None => transformed,
++            });
++        }
++        Some((local?, absolute?))
++    }
++
+     pub(crate) fn subroots(&self, f: &mut dyn FnMut(&Group)) {
+         f(&self.flattened);
+     }
+--- a/src/parser/text.rs
++++ b/src/parser/text.rs
+@@ -279,7 +279,18 @@
+ 
+         let visibility: Visibility = parent.find_attribute(AId::Visibility).unwrap_or_default();
+ 
++        let source_ids = if state.inside_marker {
++            Vec::new()
++        } else {
++            parent.ancestors()
++                .take_while(|node| node.tag_name() != Some(EId::Text))
++                .map(|node| node.element_id())
++                .filter(|id| !id.is_empty())
++                .map(str::to_owned)
++                .collect()
++        };
+         let span = TextSpan {
++            source_ids,
+             start: 0,
+             end: 0,
+             fill: style::resolve_fill(parent, true, state, cache),
+--- a/src/text/layout.rs
++++ b/src/text/layout.rs
+@@ -125,6 +125,8 @@
+ /// visibility.
+ #[derive(Clone, Debug)]
+ pub struct Span {
++    pub(crate) source_ids: Vec<String>,
++    pub(crate) bounding_box: NonZeroRect,
+     /// The fill of the span.
+     pub fill: Option<Fill>,
+     /// The stroke of the span.
+@@ -328,6 +330,8 @@
+                     .collect();
+ 
+                 spans.push(Span {
++                    source_ids: span.source_ids.clone(),
++                    bounding_box: span_bbox,
+                     fill,
+                     stroke: span.stroke.clone(),
+                     paint_order: span.paint_order,

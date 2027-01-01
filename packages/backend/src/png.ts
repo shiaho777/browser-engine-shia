@@ -17,10 +17,15 @@
  */
 import zlib from "node:zlib";
 
+import type { ImageIntrinsicSize } from "@browser-engine/ir";
 import type { Surface } from "./surface.js";
 
 /** The 8-byte PNG file signature. */
 const PNG_SIGNATURE = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_END_CHUNK = Uint8Array.from([0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
+const PNG_DEPTHS: ReadonlyMap<number, readonly number[]> = new Map([
+  [0, [1, 2, 4, 8, 16]], [2, [8, 16]], [3, [1, 2, 4, 8]], [4, [8, 16]], [6, [8, 16]],
+]);
 
 /** Standard CRC-32 lookup table (PNG chunk integrity). */
 const CRC_TABLE: Uint32Array = (() => {
@@ -36,7 +41,7 @@ const CRC_TABLE: Uint32Array = (() => {
 })();
 
 /** CRC-32 of a byte range (PNG chunk checksum). */
-function crc32(bytes: Uint8Array): number {
+export function crc32(bytes: Uint8Array): number {
   let c = 0xffffffff;
   for (let i = 0; i < bytes.length; i += 1) {
     const byte = bytes[i] as number;
@@ -46,8 +51,35 @@ function crc32(bytes: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
+export function readPngIntrinsicSize(prefix: Uint8Array): ImageIntrinsicSize | null | undefined {
+  if (prefix.length < PNG_SIGNATURE.length) return undefined;
+  if (!PNG_SIGNATURE.every((byte, index) => prefix[index] === byte)) return null;
+  if (prefix.length < 33) return undefined;
+  const view = new DataView(prefix.buffer, prefix.byteOffset, prefix.byteLength);
+  if (view.getUint32(8) !== 13 || view.getUint32(12) !== 0x49484452 ||
+      view.getUint32(29) !== crc32(prefix.subarray(12, 29))) return null;
+  const width = view.getUint32(16);
+  const height = view.getUint32(20);
+  if (width === 0 || height === 0 || width > 0x7fffffff || height > 0x7fffffff) return null;
+  if (PNG_DEPTHS.get(view.getUint8(25))?.includes(view.getUint8(24)) !== true ||
+      view.getUint8(26) !== 0 || view.getUint8(27) !== 0 || view.getUint8(28) > 1) return null;
+  for (let offset = 33; offset + 8 <= prefix.length;) {
+    const length = view.getUint32(offset);
+    const type = view.getUint32(offset + 4);
+    if (type === 0x49444154) return { width, height };
+    if (type === 0x65584966 || type === 0x49454e44 || length > 0x7fffffff) return null;
+    offset += 12 + length;
+  }
+  return undefined;
+}
+
+export function endsWithPngImageEnd(bytes: Uint8Array): boolean {
+  const offset = bytes.length - PNG_END_CHUNK.length;
+  return offset >= 0 && PNG_END_CHUNK.every((byte, index) => bytes[offset + index] === byte);
+}
+
 /** Assemble one length-tagged, CRC-checked PNG chunk (`type` + `data`). */
-function makeChunk(type: string, data: Uint8Array): Uint8Array {
+export function makeChunk(type: string, data: Uint8Array): Uint8Array {
   const chunk = new Uint8Array(12 + data.length);
   const view = new DataView(chunk.buffer);
   view.setUint32(0, data.length);
@@ -85,11 +117,8 @@ export function encodeSurfaceToPng(surface: Surface, options: EncodePngOptions =
   const filtered = new Uint8Array((stride + 1) * height);
   for (let y = 0; y < height; y += 1) {
     const rowStart = y * (stride + 1);
-    filtered[rowStart] = 0; // filter type None.
     const inStart = y * stride;
-    for (let x = 0; x < stride; x += 1) {
-      filtered[rowStart + 1 + x] = pixels[inStart + x] as number;
-    }
+    filtered.set(pixels.subarray(inStart, inStart + stride), rowStart + 1);
   }
 
   const level = options.level ?? 1;

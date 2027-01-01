@@ -14,6 +14,10 @@
  * resolving `local()` names belongs to the wiring layer (cli's webfonts.ts).
  */
 
+import type { FontAxisLimits, UnicodeRange } from "./types.js";
+import { decodeFontName, splitTopLevelCommas, fontObliqueAngle, fontStretchPercent, fontStretchWidthClass, parseVariationSettings, type FontVariation } from "./features.js";
+export { fontStretchWidthClass } from "./features.js";
+
 /** One `src` item, in descriptor order. */
 export type FontFaceSource =
   | { readonly kind: "local"; readonly name: string }
@@ -24,10 +28,13 @@ export type FontFaceSource =
       readonly format?: string | undefined;
     };
 
+export type FontDisplay = "auto" | "block" | "swap" | "fallback" | "optional";
+
 /** The parsed `@font-face` block. */
 export interface FontFaceDescriptor {
   /** The declared family name (required — a face with no family matches nothing). */
   readonly family: string;
+  readonly familyName?: string;
   /** Ordered `src` candidates — first usable wins. */
   readonly sources: readonly FontFaceSource[];
   /** Declared weight: a single class, or an inclusive `[lo, hi]` range. */
@@ -36,48 +43,24 @@ export interface FontFaceDescriptor {
   readonly italic: boolean;
   /** Declared stretch as an OS/2 width class 1..9 (5 = normal). */
   readonly widthClass: number;
+  readonly unicodeRanges?: readonly UnicodeRange[];
+  readonly display?: FontDisplay;
+  readonly variationLimits: FontAxisLimits;
+  readonly variationDefaults?: readonly FontVariation[];
 }
 
 /** Minimal declaration shape — structurally satisfied by the IR `Declaration`. */
 interface Decl {
   readonly property: string;
   readonly value: string;
+  readonly important?: boolean;
 }
 
-/** Split on commas not inside parentheses or quotes (for `src` lists). */
-function splitTopLevelCommas(value: string): string[] {
-  const out: string[] = [];
-  let depth = 0;
-  let quote: string | null = null;
-  let start = 0;
-  for (let i = 0; i < value.length; i += 1) {
-    const ch = value[i]!;
-    if (quote !== null) {
-      if (ch === "\\") i += 1;
-      else if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") { quote = ch; continue; }
-    if (ch === "(") { depth += 1; continue; }
-    if (ch === ")") { depth = Math.max(0, depth - 1); continue; }
-    if (ch === "," && depth === 0) {
-      out.push(value.slice(start, i));
-      start = i + 1;
-    }
-  }
-  out.push(value.slice(start));
-  return out.map((s) => s.trim()).filter((s) => s.length > 0);
-}
-
-/**
- * Strip surrounding quotes from a `local()` argument / bare string, and fold
- * CSS escapes minimally (`\"` → `"`, `\\` → `\` — the common cases).
- */
 function unquote(s: string): string {
   const t = s.trim();
   const m = /^(['"])(.*)\1$/s.exec(t);
   const inner = m !== null ? (m[2] ?? "") : t;
-  return inner.replace(/\\(.)/g, "$1").trim();
+  return decodeFontName(inner, false);
 }
 
 /** Parse one `src` item into a source, or `null` when unparseable. */
@@ -109,34 +92,29 @@ function parseSource(item: string): FontFaceSource | null {
     : { kind: "url", url, format };
 }
 
-const STRETCH_CLASSES: Readonly<Record<string, number>> = {
-  "ultra-condensed": 1,
-  "extra-condensed": 2,
-  condensed: 3,
-  "semi-condensed": 4,
-  normal: 5,
-  "semi-expanded": 6,
-  expanded: 7,
-  "extra-expanded": 8,
-  "ultra-expanded": 9,
-};
-
-/** Parse a `font-stretch` DESCRIPTOR value (keyword or %) → width class 1..9. */
-function stretchDescriptor(value: string): number {
-  const v = value.trim().toLowerCase();
-  if (v in STRETCH_CLASSES) return STRETCH_CLASSES[v] ?? 5;
-  const pct = Number.parseFloat(v);
-  if (v.endsWith("%") && !Number.isNaN(pct) && pct > 0) {
-    const bands = [50, 62.5, 75, 87.5, 100, 112.5, 125, 150, 200];
-    let best = 5;
-    let dist = Infinity;
-    bands.forEach((b, i) => {
-      const d = Math.abs(pct - b);
-      if (d < dist) { dist = d; best = i + 1; }
-    });
-    return best;
+function parseUnicodeRanges(value: string): readonly UnicodeRange[] | undefined {
+  const ranges: UnicodeRange[] = [];
+  for (const item of value.split(",")) {
+    const range = /^u\+([0-9a-f]{1,6})(?:-([0-9a-f]{1,6}))?$|^u\+([0-9a-f]*\?+)$/i.exec(item.trim());
+    if (range === null) return undefined;
+    const [, lower, upper, wildcard] = range;
+    if (wildcard !== undefined && wildcard.length > 6) return undefined;
+    const start = Number.parseInt(lower ?? wildcard!.replace(/\?/g, "0"), 16);
+    const end = Number.parseInt(upper ?? lower ?? wildcard!.replace(/\?/g, "f"), 16);
+    if (start > end || end > 0x10ffff) return undefined;
+    ranges.push([start, end]);
   }
-  return 5;
+  ranges.sort((a, b) => a[0] - b[0]);
+  const merged: UnicodeRange[] = [];
+  for (const [start, end] of ranges) {
+    const last = merged.at(-1);
+    if (last !== undefined && start <= last[1] + 1) {
+      merged[merged.length - 1] = [last[0], Math.max(last[1], end)];
+    } else {
+      merged.push([start, end]);
+    }
+  }
+  return merged;
 }
 
 /**
@@ -144,19 +122,23 @@ function stretchDescriptor(value: string): number {
  * when the block lacks the two REQUIRED descriptors (`font-family` or a usable
  * `src`) — per CSS Fonts §4.4 the rule is then invalid and dropped.
  */
-export function parseFontFaceRule(decls: readonly Decl[]): FontFaceDescriptor | null {
+export function parseFontFaceRule(decls: readonly Decl[], binary = false): FontFaceDescriptor | null {
   let family: string | null = null;
   const sources: FontFaceSource[] = [];
   let weight: { lo: number; hi: number } = { lo: 400, hi: 400 };
   let italic = false;
   let widthClass = 5;
+  let unicodeRanges: readonly UnicodeRange[] | undefined;
+  let display: FontDisplay | undefined;
+  const variationLimits: Record<string, readonly [number, number]> = { wght: [400, 400], wdth: [100, 100], ital: [0, 0], slnt: [0, 0] };
+  let variationDefaults: readonly FontVariation[] | undefined;
 
   for (const decl of decls) {
     const prop = decl.property.trim().toLowerCase();
     const value = decl.value.trim();
     switch (prop) {
       case "font-family": {
-        family = unquote(value).toLowerCase();
+        family = unquote(value);
         break;
       }
       case "src": {
@@ -167,29 +149,79 @@ export function parseFontFaceRule(decls: readonly Decl[]): FontFaceDescriptor | 
         break;
       }
       case "font-weight": {
-        const nums = value.split(/\s+/).map((t) => Number.parseInt(t, 10)).filter((n) => !Number.isNaN(n));
-        if (nums.length >= 2) weight = { lo: Math.min(nums[0]!, nums[1]!), hi: Math.max(nums[0]!, nums[1]!) };
-        else if (nums.length === 1) weight = { lo: nums[0]!, hi: nums[0]! };
-        else if (value.toLowerCase() === "bold") weight = { lo: 700, hi: 700 };
-        else if (value.toLowerCase() === "normal") weight = { lo: 400, hi: 400 };
+        const keyword = value.toLowerCase();
+        const values = (keyword === "normal" ? "400" : keyword === "bold" ? "700" : keyword).split(/\s+/).map(Number);
+        if (keyword === "auto") {
+          delete variationLimits["wght"];
+          weight = { lo: 400, hi: 400 };
+        } else if (values.length <= 2 && values.every((number) => number >= 1 && number <= 1000)) {
+          weight = { lo: Math.min(...values), hi: Math.max(...values) };
+          variationLimits["wght"] = [weight.lo, weight.hi];
+        }
         break;
       }
       case "font-style": {
-        const v = value.toLowerCase();
-        italic = v.startsWith("italic") || v.startsWith("oblique");
+        const [keyword, ...args] = value.toLowerCase().split(/\s+/);
+        if (keyword === "auto") {
+          delete variationLimits["ital"];
+          delete variationLimits["slnt"];
+          italic = false;
+        } else if (keyword === "normal" || keyword === "italic") {
+          italic = keyword === "italic";
+          variationLimits["ital"] = italic ? [1, 1] : [0, 0];
+          variationLimits["slnt"] = italic ? [-14, -14] : [0, 0];
+        } else if (keyword === "oblique" && args.length <= 2) {
+          const angles = args.length === 0 ? [14] : args.map(fontObliqueAngle);
+          if (angles.every((angle): angle is number => angle !== undefined)) {
+            italic = true;
+            variationLimits["ital"] = [0, 0];
+            variationLimits["slnt"] = [-Math.max(...angles), -Math.min(...angles)];
+          }
+        }
         break;
       }
-      case "font-stretch": {
-        widthClass = stretchDescriptor(value);
+      case "font-stretch":
+      case "font-width": {
+        const keyword = value.toLowerCase();
+        const tokens = keyword.split(/\s+/);
+        const percents = tokens.map(fontStretchPercent);
+        if (keyword === "auto") {
+          delete variationLimits["wdth"];
+          widthClass = 5;
+        } else if (tokens.length <= 2 && percents.every((percent): percent is number => percent !== undefined)) {
+          variationLimits["wdth"] = [Math.min(...percents), Math.max(...percents)];
+          const approximate = Math.max(Math.min(100, variationLimits["wdth"][1]), variationLimits["wdth"][0]);
+          widthClass = fontStretchWidthClass(`${approximate}%`) ?? 5;
+        }
+        break;
+      }
+      case "unicode-range": {
+        if (!decl.important) unicodeRanges = parseUnicodeRanges(value) ?? unicodeRanges;
+        break;
+      }
+      case "font-display": {
+        const keyword = value.toLowerCase();
+        if (!decl.important && (keyword === "auto" || keyword === "block" || keyword === "swap" ||
+          keyword === "fallback" || keyword === "optional")) display = keyword;
+        break;
+      }
+      case "font-variation-settings": {
+        const parsed = parseVariationSettings(value);
+        if (!decl.important && (parsed.length > 0 || value.toLowerCase() === "normal")) variationDefaults = parsed;
         break;
       }
       default:
-        break; // unicode-range/font-display/feature descriptors — not consumed.
+        break;
     }
   }
 
-  if (family === null || family === "" || sources.length === 0) return null;
-  return { family, sources, weight, italic, widthClass };
+  if (family === null || family === "" || (!binary && sources.length === 0)) return null;
+  return {
+    family: family.toLowerCase(), familyName: family, sources, weight, italic, widthClass, variationLimits,
+    ...(unicodeRanges === undefined ? {} : { unicodeRanges }),
+    ...(display === undefined ? {} : { display }),
+    ...(variationDefaults === undefined ? {} : { variationDefaults }),
+  };
 }
 
 /** Extract the descriptors of every `fontFaces` rule on a sheet list. */
@@ -206,21 +238,6 @@ export function collectFontFaceDescriptors(
   return out;
 }
 
-// ---------------------------------------------------------------------------
-// Source bytes → FontFace (pure decode — no I/O).
-// ---------------------------------------------------------------------------
-
-import { parseTrueType } from "./truetype.js";
-import { isWoff, unwrapWoff } from "./woff.js";
-import type { FontFace } from "./types.js";
-
-/** sfnt flavor magics we can decode: TrueType, ttcf collections, `true`. */
-function isSfnt(bytes: Uint8Array): boolean {
-  if (bytes.length < 4) return false;
-  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, false);
-  return v === 0x00010000 || v === 0x74746366 || v === 0x74727565;
-}
-
 /**
  * Whether a declared `format()` hint names a container we can decode. An
  * unsupported format disqualifies only that `src` item (CSS Fonts §4.3 walks
@@ -234,22 +251,8 @@ export function fontFaceFormatSupported(format: string | undefined): boolean {
     "truetype-variations",
     "opentype-variations",
     "woff",
+    "woff2",
+    "woff2-variations",
     "collection",
   ]).has(format);
-}
-
-/**
- * Decode `src: url()` bytes into the first usable {@link FontFace}: WOFF is
- * unwrapped to sfnt, then `parseTrueType` builds face 0. Returns `null` for
- * formats we cannot rasterize (WOFF2/brotli, CFF-only `.otf`) — the caller
- * moves to the next `src` item, exactly the spec's source-list walk.
- */
-export function faceFromSourceBytes(bytes: Uint8Array): FontFace | null {
-  try {
-    const sfnt = isWoff(bytes) ? unwrapWoff(bytes) : isSfnt(bytes) ? bytes : null;
-    if (sfnt === null) return null;
-    return parseTrueType(sfnt, 0);
-  } catch {
-    return null;
-  }
 }

@@ -28,6 +28,8 @@ void test("font-family list: quotes, whitespace folding, generics, case", () => 
     "helvetica neue",
     "monospace",
   ]);
+  assert.deepEqual(parseFontFamilyList('"A, B", A\\,B, Sans\\20 Serif, " X "'), ["a, b", "a,b", "sans serif", " x "]);
+  assert.deepEqual(parseFontFamilyList('"A\\"B", \\0 , \\1f600'), ['a"b', "�", "😀"]);
   assert.deepEqual(parseFontFamilyList(" , , "), []);
   assert.ok(isGenericFamily("SANS-SERIF"));
   assert.ok(isGenericFamily("ui-monospace"));
@@ -140,6 +142,9 @@ void test("font-variation-settings parses tag + number pairs", () => {
     { tag: "wdth", value: 75.5 },
   ]);
   assert.deepEqual(parseVariationSettings('"slnt" -7.5'), [{ tag: "slnt", value: -7.5 }]);
+  assert.deepEqual(parseVariationSettings('"GRAD" -1.5e2, "X Y?" .25'), [
+    { tag: "GRAD", value: -150 }, { tag: "X Y?", value: 0.25 },
+  ]);
   assert.deepEqual(parseVariationSettings("normal"), []);
   assert.deepEqual(parseVariationSettings(""), []);
   assert.deepEqual(parseVariationSettings('"wg" 5'), []); // tags are 4 chars

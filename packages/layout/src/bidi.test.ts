@@ -24,6 +24,7 @@ import {
   baseDirection,
   bidiClass,
   bidiRuns,
+  logicalOrderParts,
   reorderVisual,
   resolveLevels,
   scriptOf,
@@ -175,4 +176,74 @@ void test("scriptRuns on empty text is empty", () => {
 
 void test("reorderVisual on empty text is empty", () => {
   assert.equal(reorderVisual(""), "");
+});
+
+void test("Bidi_Class comes from the generated UCD table (not hand ranges)", () => {
+  // Assigned code points across several blocks.
+  assert.equal(bidiClass("\u05D0"), "R", "Hebrew alef");
+  assert.equal(bidiClass("\u0627"), "AL", "Arabic alef");
+  assert.equal(bidiClass("1"), "EN", "ASCII digit");
+  assert.equal(bidiClass("\u0661"), "AN", "Arabic-Indic digit");
+  assert.equal(bidiClass("\t"), "S", "tab");
+  assert.equal(bidiClass("\n"), "B", "newline");
+  assert.equal(bidiClass("a"), "L", "Latin");
+  assert.equal(bidiClass("\u4E00"), "L", "CJK ideograph");
+  // Unassigned code point in the Hebrew block: the UCD's @missing default is R.
+  assert.equal(bidiClass("\u0590"), "R", "unassigned Hebrew-block default");
+  // Unassigned code point outside any @missing block falls back to the global L.
+  assert.equal(bidiClass("\u{2FFF0}"), "L", "global default for unassigned");
+});
+
+void test("N0 pairs brackets from the UCD's BidiBrackets, not just ASCII", () => {
+  // "א（a）ב" with an LTR base: the fullwidth parentheses wrap an LTR run inside
+  // RTL context. N0 sees the enclosed embedding-direction strong and sets both
+  // brackets to L (level 0); unpaired neutrals would have taken R (level 1) from
+  // the surrounding Hebrew. ASCII parens must behave identically.
+  const fullwidth = resolveLevels("\u05D0\uFF08a\uFF09\u05D1", "ltr");
+  const ascii = resolveLevels("\u05D0(a)\u05D1", "ltr");
+  assert.deepEqual(fullwidth, ascii, "UCD bracket pairs match the ASCII behaviour");
+  assert.equal(fullwidth[1]! % 2, 0, "opening bracket takes the embedding direction");
+  assert.equal(fullwidth[3]! % 2, 0, "closing bracket takes the embedding direction");
+  assert.equal(fullwidth[0]! % 2, 1, "surrounding Hebrew stays RTL");
+  assert.equal(fullwidth[4]! % 2, 1, "surrounding Hebrew stays RTL");
+});
+
+void test("L1 restores original spaces and separators after explicit overrides", () => {
+  const text = "\u202eאב \tגד  \u202c\nxyz";
+  assert.deepEqual(resolveLevels(text, "ltr"), [0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0]);
+  assert.equal(reorderVisual(text, "ltr"), "בא \tדג  \nxyz");
+});
+
+void test("paragraphs and Unicode line separators retain their source line order", () => {
+  const text = "\u202eאב \u2028גד \u202c\nוז";
+  assert.deepEqual(resolveLevels(text, "ltr"), [0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 1, 1]);
+  assert.equal(reorderVisual(text, "ltr"), "בא \u2028דג \nזו");
+});
+
+void test("isolated strong text leaves the containing paragraph and object neutrals independent", () => {
+  assert.equal(baseDirection("\u2067א\u2069A"), "ltr");
+  assert.equal(baseDirection("\u2066A\u2069א"), "rtl");
+  assert.deepEqual(resolveLevels("א-\u2066A\u2069\ufffc-ב", "ltr"), [1, 1, 1, 2, 1, 1, 1, 1]);
+  assert.equal(reorderVisual("A\u2067א\u2069ב", "ltr"), "Aאב");
+});
+
+void test("joining controls reach shaping without changing the bidi class of adjacent marks", () => {
+  const emoji = "👩🏽‍💻";
+  assert.equal(bidiClass("\u200d"), "BN");
+  assert.equal(bidiClass("\u200c"), "BN");
+  assert.equal(bidiRuns(emoji, "rtl").map(({ text }) => text).join(""), emoji);
+  assert.equal(bidiRuns("ل\u200cا", "rtl")[0]?.text, "ل\u200cا");
+
+  const text = "A\u200f[א]\u200d\u200b\u20d6";
+  assert.equal(resolveLevels(text, "ltr").at(-1), 1);
+});
+
+void test("plain multiline logical parts keep owners, blank lines, tabs and RTL fallback", () => {
+  const pieces = [{ text: "one\n\n" }, { text: "\ttwo\r" }, { text: "“three”" }];
+  const parts = logicalOrderParts(pieces, "ltr");
+  assert.deepEqual(parts.map(p => [p.owner, p.hardBreak ? null : p.text, p.level, p.baseLevel]), [
+    [0, "one", 0, 0], [0, null, 0, 0], [0, null, 0, 0], [1, "\ttwo", 0, 0], [1, null, 0, 0], [2, "“three”", 0, 0],
+  ]);
+  assert.equal(logicalOrderParts([{ text: "12\n" }], undefined, "rtl")[0]?.baseLevel, 1);
+  assert.equal(logicalOrderParts([...pieces, { text: HEBREW }], "ltr").at(-1)?.level, 1);
 });

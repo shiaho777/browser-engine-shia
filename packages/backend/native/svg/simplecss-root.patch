@@ -1,0 +1,26 @@
+--- a/src/selector.rs
++++ b/src/selector.rs
+@@ -48,6 +48,7 @@
+ #[allow(missing_docs)]
+ pub enum PseudoClass<'a> {
+     FirstChild,
++    Root,
+     Link,
+     Visited,
+     Hover,
+@@ -60,6 +61,7 @@
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         match self {
+             PseudoClass::FirstChild => write!(f, "first-child"),
++            PseudoClass::Root => write!(f, "root"),
+             PseudoClass::Link => write!(f, "link"),
+             PseudoClass::Visited => write!(f, "visited"),
+             PseudoClass::Hover => write!(f, "hover"),
+@@ -309,6 +311,7 @@
+             SelectorToken::PseudoClass(ident) => {
+                 let class = match ident {
+                     "first-child" => PseudoClass::FirstChild,
++                    "root" => PseudoClass::Root,
+                     "link" => PseudoClass::Link,
+                     "visited" => PseudoClass::Visited,
+                     "hover" => PseudoClass::Hover,

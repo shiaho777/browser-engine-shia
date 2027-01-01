@@ -1,0 +1,45 @@
+--- a/src/parser/converter.rs
++++ b/src/parser/converter.rs
+@@ -427,8 +427,10 @@
+     };
+ 
+     let def = Length::new(100.0, Unit::Percent);
+-    let mut width: Length = svg.attribute(AId::Width).unwrap_or(def);
+-    let mut height: Length = svg.attribute(AId::Height).unwrap_or(def);
++    let width_attr = svg.attribute::<Length>(AId::Width).filter(|length| length.number >= 0.0);
++    let height_attr = svg.attribute::<Length>(AId::Height).filter(|length| length.number >= 0.0);
++    let mut width = width_attr.unwrap_or(def);
++    let mut height = height_attr.unwrap_or(def);
+ 
+     let view_box = svg.parse_viewbox();
+ 
+@@ -471,18 +473,23 @@
+ 
+         // If exactly one of width and height is specified, compute the missing
+         // dimension from the specified one and the viewBox aspect ratio.
+-        match (
+-            svg.attribute::<Length>(AId::Width),
+-            svg.attribute::<Length>(AId::Height),
+-        ) {
++        match (width_attr, height_attr) {
+             (Some(_), None) => Size::from_wh(w, vbox.height() * w / vbox.width()),
+             (None, Some(_)) => Size::from_wh(vbox.width() * h / vbox.height(), h),
+             (_, _) => Size::from_wh(w, h),
+         }
+     } else {
+         Size::from_wh(
+-            svg.convert_user_length(AId::Width, &state, def),
+-            svg.convert_user_length(AId::Height, &state, def),
++            if width.unit == Unit::None {
++                width.number as f32
++            } else {
++                svg.convert_user_length(AId::Width, &state, def)
++            },
++            if height.unit == Unit::None {
++                height.number as f32
++            } else {
++                svg.convert_user_length(AId::Height, &state, def)
++            },
+         )
+     };
+ 

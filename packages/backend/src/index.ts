@@ -36,19 +36,26 @@ export { createSurface, clampAlpha, WHITE } from "./surface.js";
 export type { PaintBackend, ScreenshotBackendOptions } from "./screenshot.js";
 export { ScreenshotBackend, UnsupportedPaintCommandError } from "./screenshot.js";
 
-export { renderDisplayListOnGpu } from "./gpu-render.js";
+export { paintCmdRasterBounds, renderDisplayRows, renderDisplayListBands, renderDisplayListOnGpu } from "./gpu-render.js";
+export type { RetainedLayerSurface } from "@browser-engine/gpu";
 
 export type { SkiaBackendOptions } from "./skia.js";
 export {
   SkiaBackend,
   canvasKitIfReady,
+  canvasKitDeferred,
+  canvasKitForDrawing,
+  deferCanvasKitInitialization,
   createSkiaBackend,
   loadCanvasKit,
 } from "./skia.js";
 
+export { encodeLosslessWebP } from "./webp.js";
 export { encodeSurfaceToPng } from "./png.js";
+export { svgPathMetrics, setSvgFontBackground, measureSvg, type SvgFontSource } from "./svg.js";
+export { rasterImageBodyComplete, readRasterImageHeader } from "./raster-header.js";
 
 export { needsSyntheticBold } from "./embolden.js";
 
 export type { ImageFormat } from "./codecs.js";
-export { sniffImageFormat, decodeImageBytes, decodeImageBytesAsync } from "./codecs.js";
+export { sniffImageFormat, pngIsAnimated, decodeImageBytes, decodeImageBytesAsync } from "./codecs.js";
