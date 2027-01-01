@@ -24,8 +24,11 @@ function reusable(response: NetworkResponse): boolean {
     !/no-store|private/i.test(h["cache-control"] ?? "");
 }
 
-export function passiveDocument(dom: PageState["dom"], address: string): boolean {
+export function passiveDocument(dom: PageState["dom"], address: string, layout = false): boolean {
   for (const node of dom.nodes.values()) {
+    if (layout && (node.shadow !== undefined || (node.styleSheet && node.tag !== "style") || node.customElementIs ||
+        node.adoptedStyleSheets?.length || node.inlineStyleSource?.declarationBases?.size ||
+        node.templateContent !== undefined || node.embeddedContent || node.prefix)) return false;
     if (node.kind !== "element") continue;
     if (!node.tag || !passive.has(node.tag)) return false;
     if (node.tag === "style" && dynamicStyle.test(node.children.map(id => dom.nodes.get(id)?.text).join(""))) return false;
