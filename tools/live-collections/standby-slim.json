@@ -1,0 +1,42 @@
+{
+  "load": [
+    57.5458984375,
+    52.81396484375,
+    50.27880859375
+  ],
+  "driver": "SDL dummy software",
+  "sample": {
+    "policy": "auto",
+    "ms": {
+      "launcher-main": 52.572,
+      "window-request": 52.703,
+      "window-main": 113.354,
+      "submit-clock": 150.94,
+      "input-clock": 151.004,
+      "presented": 239.425
+    },
+    "details": {
+      "window-route": {
+        "event": "window-route",
+        "standbyLevel": 0,
+        "pid": 94171
+      },
+      "surface-composition": {
+        "event": "surface-composition",
+        "token": 1,
+        "compiledHome": true,
+        "reference": true,
+        "rendererBytes": 0,
+        "windowBytes": 32,
+        "fullBytes": 2618880,
+        "patch": false
+      },
+      "window-exit": {
+        "event": "window-exit",
+        "code": 0,
+        "signal": null,
+        "forced": false
+      }
+    }
+  }
+}

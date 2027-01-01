@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shia · 页面忙时，视频在等谁</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f4ef;color:#1b3031;font:16px/1.65 system-ui,sans-serif}main{max-width:1000px;margin:auto;padding:40px 5vw 56px}h1{font-size:clamp(24px,4vw,44px);line-height:1.2;margin:14px 0}h2{font-size:21px;margin:0 0 8px}section{padding:22px clamp(14px,3vw,32px);background:white;border:1px solid #dbdfd9;border-radius:16px;margin-top:22px}small,p{font-size:14px;color:#506464}strong{color:#00736c}p{margin:6px 0 14px}.tag{font:700 13px monospace;letter-spacing:2px;color:#00695f}.plot{display:grid;grid-template-columns:90px 1fr;align-items:center;gap:9px 0;margin:20px 0 14px;font-size:14px}.lane{height:30px;position:relative;background:#f0f3f1;border-radius:4px;overflow:hidden}i{position:absolute;top:0;bottom:0;display:block;min-width:2px;background:#117b74}.copper{background:#b45130}.pale{background:#f6dfce}.line{background:#25323b;min-width:1px}.note{font-size:13px;padding:9px 12px;background:#f1f5f3;border-radius:6px}.numbers{font-variant-numeric:tabular-nums;font-weight:650}input{accent-color:#117b74;width:100%;margin:12px 0}button{font:inherit;cursor:pointer;padding:5px 13px;border-radius:7px;border:1px solid #c6ceca;background:white;color:inherit;font-size:14px}button[aria-pressed=true]{background:#163d3d;color:white}output{display:block;font-size:15px}.orange{color:#a24326}.axis{display:flex;justify-content:space-between;color:#5b696b;font-size:12px}.muted{opacity:.25}
+</style>
+<main>
+<div class="tag">SHIA / CONTINUITY LAB</div>
+<h1>页面忙时，视频在等谁？</h1>
+<p>两组独立证据。上图复盘旧站点日志，下图用可控的合成帧检验线程阻塞。</p>
+<section>
+<h2>一次新帧观测空档</h2>
+<button id="a" aria-pressed="true">详情页</button> <button id="b" aria-pressed="false">单独播放</button>
+<div class="plot" id="history"></div><div class="note" id="explain"></div>
+<small>不同轨道存在包含关系，耗时不能相加。观测来自页面脚本采样，物理屏幕呈现时间未知。</small>
+</section>
+<section>
+<h2>播放两个连续片段，阻塞其中一条转发路径</h2>
+<p>每个短线代表一帧按序送达。浅橙色是阻塞区间，黑线是换段时刻。拖动滑块查看累计送达量。</p>
+<div id="relay" class="plot"></div>
+<label for="cursor">观察到 <span class="numbers" id="ms"></span> 毫秒</label>
+<input id="cursor" type="range" min="0" step="1">
+<output class="numbers" id="counts"></output>
+<p class="note" id="summary"></p>
+<small>每秒 30 帧，每段 36 帧，638 × 360。计时止于接收端读取像素。没有实际网络、音频、视频解码或屏幕显示。</small>
+</section>
+</main>
+<script>
+const model=__DATA__;
+const $=id=>document.getElementById(id);
+function add(el,tag,txt="",cls=""){
+ const n=document.createElement(tag);n.className=cls;n.textContent=txt;el.append(n);return n;
+}
+function row(el,name){
+ add(el,"span",name);return add(el,"div","","lane");
+}
+function bar(el,x,y,limit,cls){
+ const b=add(el,"i","",cls);b.style.left=(100*x/limit)+"%";b.style.width=(100*(y-x)/limit)+"%";return b;
+}
+function axis(el,max){
+ add(el,"span","毫秒");const a=add(el,"div","","axis");for(let i=0;i<=4;i++)add(a,"span",String(Math.round(max*i/4)));
+}
+function select(i){
+ for(const [k,id] of ["a","b"].entries())$(id).setAttribute("aria-pressed",String(i===k));
+ const {frameGapMs:max,events,unionMs}=model.gaps[i],el=$("history");el.replaceChildren();
+ for(const [label,keys,cls] of [["任务队列",["queue"],"copper"],["长回调",["dom-task","media-timer","timer"],"copper"],["解码首帧",["first-frame"],"line"],["绘制流程",["full-repaint","media-fast-paint"],""],["样式排版",["layout+cascade"],""],["GPU 阶段",["gpu"],""]]){
+ const list=events.filter(e=>keys.includes(e.kind));if(!list.length)continue;
+ const r=row(el,label);for(const e of list)bar(r,e.from,e.to,max,cls).title=e.kind+"  "+e.from+" – "+e.to+" ms";
+ }
+ axis(el,max);
+ $("explain").textContent=max+" 毫秒内，任务队列与绘制流程合计覆盖 "+unionMs+" 毫秒。"+(i?"单个定时器回调持续约 1.34 秒。":"第 20 秒视频段的首帧在空档开始约 305 毫秒后写入队列。");
+}
+$("a").onclick=()=>select(0);$("b").onclick=()=>select(1);select(0);
+const max=Math.ceil(Math.max(...model.times.flat().map(f=>f[1]))/100)*100, marks=[];
+for(const [i,frames] of model.times.entries()){
+ const r=row($("relay"),["共用线程","独立转发"][i]);
+ bar(r,model.start,model.end,max,"pale");bar(r,model.edge,model.edge,max,"line");
+ for(const [id,t] of frames){const b=bar(r,t,t,max,i?"":"copper");b.title="第 "+(id+1)+" 帧 · "+t+" ms";marks.push([t,b]);}
+}
+axis($("relay"),max);
+const slider=$("cursor");slider.max=max;slider.value=Math.floor(model.end);
+slider.oninput=()=>{
+ const t=Number(slider.value);$("ms").textContent=t;
+ for(const [at,b] of marks)b.classList.toggle("muted",at>t);
+ const [a,b]=model.times.map(fs=>fs.filter(f=>f[1]<=t).length);
+ $("counts").textContent="共用线程 "+a+" 帧　独立转发 "+b+" 帧";
+};
+slider.oninput();
+const gaps=model.times.map(fs=>Math.max(...fs.slice(1).map((f,i)=>f[1]-fs[i][1])).toFixed(1));
+$("summary").textContent="全程最大送达间隔分别为 "+gaps[0]+" 毫秒和 "+gaps[1]+" 毫秒。";
+</script>
+</html>

@@ -1,0 +1,130 @@
+{
+  "platform": "darwin",
+  "arch": "arm64",
+  "node": "v24.12.0",
+  "load": [
+    8.375,
+    6.9853515625,
+    6.98291015625
+  ],
+  "cases": [
+    {
+      "mode": "default",
+      "viewport": {
+        "width": 960,
+        "height": 682,
+        "devicePixelRatio": 1
+      },
+      "importsMs": 92.34,
+      "connectedMs": 94.158,
+      "resizedMs": 1227.826,
+      "surfaceMs": 1235.046,
+      "hash": "d193826c9b16f14158d8cdeca9e61a852b3f669207f0165f1c30f23500179732",
+      "events": [
+        {
+          "event": "navigate",
+          "id": 1,
+          "from": 95.474,
+          "at": 1199.335,
+          "width": 1280,
+          "height": 800
+        },
+        {
+          "event": "applyViewport",
+          "id": 1,
+          "from": 1199.63,
+          "at": 1227.76,
+          "width": 960,
+          "height": 682
+        }
+      ]
+    },
+    {
+      "mode": "explicit",
+      "viewport": {
+        "width": 960,
+        "height": 682,
+        "devicePixelRatio": 1
+      },
+      "importsMs": 64.132,
+      "connectedMs": 66.615,
+      "resizedMs": 424.23,
+      "surfaceMs": 429.1,
+      "hash": "d193826c9b16f14158d8cdeca9e61a852b3f669207f0165f1c30f23500179732",
+      "events": [
+        {
+          "event": "navigate",
+          "id": 1,
+          "from": 67.53,
+          "at": 424.03,
+          "width": 960,
+          "height": 682
+        }
+      ]
+    },
+    {
+      "mode": "restore",
+      "viewport": {
+        "width": 1024,
+        "height": 720,
+        "devicePixelRatio": 1
+      },
+      "importsMs": 32.107,
+      "connectedMs": 33.322,
+      "resizedMs": 1018.483,
+      "surfaceMs": 1019.384,
+      "hash": "123d616f9c5be2349c9443a4cc6aa19cdaef07b7dbb6f764aeb43a225e231872",
+      "events": [
+        {
+          "event": "response",
+          "path": "/active",
+          "at": 150.359
+        },
+        {
+          "event": "importSessionHistory",
+          "id": 2,
+          "from": 34.187,
+          "at": 212.9,
+          "width": 1024,
+          "height": 720
+        },
+        {
+          "event": "applyViewport",
+          "id": 2,
+          "from": 288.663,
+          "at": 296.866,
+          "width": 1280,
+          "height": 800
+        },
+        {
+          "event": "response",
+          "path": "/background",
+          "at": 1006.859
+        },
+        {
+          "event": "importSessionHistory",
+          "id": 3,
+          "from": 57.34,
+          "at": 1016.282,
+          "width": 1024,
+          "height": 720
+        },
+        {
+          "event": "applyViewport",
+          "id": 2,
+          "from": 1016.548,
+          "at": 1018.433,
+          "width": 1024,
+          "height": 720
+        }
+      ],
+      "delayMs": 850,
+      "early": {
+        "at": 214.774,
+        "digest": "123d616f9c5be2349c9443a4cc6aa19cdaef07b7dbb6f764aeb43a225e231872"
+      },
+      "gapMs": 804.61
+    }
+  ],
+  "matchingHome": true
+}

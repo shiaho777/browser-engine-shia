@@ -1,0 +1,161 @@
+{
+  "node": "v24.12.0",
+  "system": "darwin-arm64",
+  "viewport": [
+    1280,
+    800,
+    1
+  ],
+  "pairs": [
+    {
+      "name": "configuring-npm/package-json",
+      "selector": "#_content, #edit",
+      "cutFirst": false,
+      "original": {
+        "html": "684b449483cf4c998ee291b2a484f8203271f30aa499b2613aded4226bbcbb07",
+        "title": "package.json",
+        "entry": "launch",
+        "bootCpuMs": 86.95,
+        "bootRss": 70139904,
+        "bootMs": 192.14987499999998,
+        "navigationMs": 1552.135292,
+        "transferMs": 9.655541999999969,
+        "firstSurfaceMs": 1753.940709,
+        "pixels": "1cfeec15b575828816971909fbcb1b445d088dddf2a4147354a0751277d6d724",
+        "layoutMs": 814.021,
+        "layoutCpuMs": 271.964,
+        "treeCpuMs": 1161.5301666666667,
+        "peakRss": 223100928,
+        "maxGapMs": 65,
+        "load": [
+          17.00537109375,
+          9.42822265625,
+          6.6875
+        ]
+      },
+      "cut": {
+        "html": "58b293f042a28b875bace4d30417b4df76cdf4a7fe61efb49f8479f1ee695c8f",
+        "title": "package.json",
+        "entry": "launch",
+        "bootCpuMs": 59.636,
+        "bootRss": 69844992,
+        "bootMs": 77.85466600000001,
+        "navigationMs": 459.82675,
+        "transferMs": 2.6180839999999534,
+        "firstSurfaceMs": 540.2995,
+        "pixels": "1cfeec15b575828816971909fbcb1b445d088dddf2a4147354a0751277d6d724",
+        "layoutMs": 50.362,
+        "layoutCpuMs": 44.429,
+        "treeCpuMs": 621.1782916666666,
+        "peakRss": 253771776,
+        "maxGapMs": 8,
+        "load": [
+          17.00537109375,
+          9.42822265625,
+          6.6875
+        ]
+      },
+      "sameViewport": true
+    },
+    {
+      "name": "commands/npm-install",
+      "selector": "#_content > :nth-child(n+13), #edit",
+      "cutFirst": true,
+      "cut": {
+        "html": "5fb242d737e118cdabf49a95b32ec17d4c211dcd6aefbff052514ddc07c2806f",
+        "title": "npm-install",
+        "entry": "launch",
+        "bootCpuMs": 36.271,
+        "bootRss": 70074368,
+        "bootMs": 27.261542,
+        "navigationMs": 271.163542,
+        "transferMs": 2.583915999999988,
+        "firstSurfaceMs": 301.009,
+        "pixels": "fd59523cb4317808a6f53e497190888549fe98ac45fc9106f3f41be2d690801a",
+        "layoutMs": 83.462,
+        "layoutCpuMs": 81.325,
+        "treeCpuMs": 571.774625,
+        "peakRss": 279805952,
+        "maxGapMs": 5,
+        "load": [
+          17.00537109375,
+          9.42822265625,
+          6.6875
+        ]
+      },
+      "original": {
+        "html": "e22760805f875263c091e2eee64e70df9582993a21428305b1c434fe8c94c86e",
+        "title": "npm-install",
+        "entry": "launch",
+        "bootCpuMs": 32.514,
+        "bootRss": 70090752,
+        "bootMs": 24.283125000000002,
+        "navigationMs": 366.042416,
+        "transferMs": 12.503292000000044,
+        "firstSurfaceMs": 402.82883300000003,
+        "pixels": "fd59523cb4317808a6f53e497190888549fe98ac45fc9106f3f41be2d690801a",
+        "layoutMs": 112.005,
+        "layoutCpuMs": 108.172,
+        "treeCpuMs": 649.8169583333333,
+        "peakRss": 270303232,
+        "maxGapMs": 9,
+        "load": [
+          17.00537109375,
+          9.42822265625,
+          6.6875
+        ]
+      },
+      "sameViewport": true
+    },
+    {
+      "name": "configuring-npm/npmrc",
+      "selector": "#_content, #edit",
+      "cutFirst": false,
+      "original": {
+        "html": "4b639c20dc367d0f798f18550c641f4cfc6838f11753a0897efb8030eed5a712",
+        "title": "npmrc",
+        "entry": "launch",
+        "bootCpuMs": 55.154,
+        "bootRss": 69795840,
+        "bootMs": 44.809167,
+        "navigationMs": 254.135917,
+        "transferMs": 2.959374999999966,
+        "firstSurfaceMs": 301.904459,
+        "pixels": "d404247e208b7c7b7b2f8c088fe49093b156090c4bc577459c0f21447ae94e05",
+        "layoutMs": 54.121,
+        "layoutCpuMs": 53.435,
+        "treeCpuMs": 515.32825,
+        "peakRss": 272826368,
+        "maxGapMs": 8,
+        "load": [
+          17.00537109375,
+          9.42822265625,
+          6.6875
+        ]
+      },
+      "cut": {
+        "html": "d7bb72826a04c7997b15713940a662fd815a42627a2b2ed628b6bac5b4243f57",
+        "title": "npmrc",
+        "entry": "launch",
+        "bootCpuMs": 31.642,
+        "bootRss": 69943296,
+        "bootMs": 23.56625,
+        "navigationMs": 205.65416599999998,
+        "transferMs": 4.012334000000038,
+        "firstSurfaceMs": 233.23275000000004,
+        "pixels": "4d41b8ce16ed8916dc39a035b11da5affc92e0250e01686cd4c7a9e14413ae2d",
+        "layoutMs": 32.368,
+        "layoutCpuMs": 31.828,
+        "treeCpuMs": 395.5951666666666,
+        "peakRss": 262963200,
+        "maxGapMs": 6,
+        "load": [
+          17.00537109375,
+          9.42822265625,
+          6.6875
+        ]
+      },
+      "sameViewport": false
+    }
+  ]
+}

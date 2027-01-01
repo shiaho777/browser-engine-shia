@@ -1,0 +1,189 @@
+{
+  "system": "macOS-26.6.2-arm64-arm-64bit",
+  "load": [
+    40.85107421875,
+    50.2275390625,
+    49.00439453125
+  ],
+  "driver": "SDL dummy software",
+  "pressure": "simulated normal",
+  "levels": [
+    {
+      "policy": "auto",
+      "ms": {
+        "launcher-main": 49.136,
+        "window-request": 49.195,
+        "window-main": 859.556,
+        "submit-clock": 889.009,
+        "input-clock": 889.068,
+        "presented": 901.586
+      },
+      "details": {
+        "window-route": {
+          "event": "window-route",
+          "standbyLevel": 0,
+          "pid": 91127
+        },
+        "surface-composition": {
+          "event": "surface-composition",
+          "token": 1,
+          "compiledHome": true,
+          "reference": true,
+          "rendererBytes": 0,
+          "windowBytes": 32,
+          "fullBytes": 2618880,
+          "patch": false
+        },
+        "window-exit-request": {
+          "event": "window-exit-request",
+          "reason": "close"
+        },
+        "window-exit": {
+          "event": "window-exit",
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "standby-requested": {
+          "event": "standby-requested",
+          "pid": 91150,
+          "level": 1,
+          "seconds": 3
+        }
+      }
+    },
+    {
+      "policy": "auto",
+      "ms": {
+        "launcher-main": 19.954,
+        "window-request": 20.031,
+        "window-wake": 21.796,
+        "submit-clock": 27.309,
+        "input-clock": 27.366,
+        "presented": 157.144
+      },
+      "details": {
+        "window-route": {
+          "event": "window-route",
+          "standbyLevel": 1,
+          "pid": 91150
+        },
+        "surface-composition": {
+          "event": "surface-composition",
+          "token": 1,
+          "compiledHome": true,
+          "reference": true,
+          "rendererBytes": 0,
+          "windowBytes": 32,
+          "fullBytes": 2618880,
+          "patch": false
+        },
+        "window-exit-request": {
+          "event": "window-exit-request",
+          "reason": "close"
+        },
+        "window-exit": {
+          "event": "window-exit",
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "standby-requested": {
+          "event": "standby-requested",
+          "pid": 91154,
+          "level": 2,
+          "seconds": 3
+        }
+      }
+    },
+    {
+      "policy": "auto",
+      "ms": {
+        "launcher-main": 12.004,
+        "window-request": 12.144,
+        "window-wake": 12.482,
+        "submit-clock": 13.417,
+        "input-clock": 13.467,
+        "presented": 83.736
+      },
+      "details": {
+        "window-route": {
+          "event": "window-route",
+          "standbyLevel": 2,
+          "pid": 91154
+        },
+        "surface-composition": {
+          "event": "surface-composition",
+          "token": 1,
+          "compiledHome": true,
+          "reference": true,
+          "rendererBytes": 0,
+          "windowBytes": 32,
+          "fullBytes": 2618880,
+          "patch": false
+        },
+        "window-exit-request": {
+          "event": "window-exit-request",
+          "reason": "close"
+        },
+        "window-exit": {
+          "event": "window-exit",
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "standby-requested": {
+          "event": "standby-requested",
+          "pid": 91183,
+          "level": 3,
+          "seconds": 3
+        }
+      }
+    },
+    {
+      "policy": "auto",
+      "ms": {
+        "launcher-main": 10.32,
+        "window-request": 10.536,
+        "window-wake": 24.754,
+        "submit-clock": 25.34,
+        "input-clock": 25.401,
+        "presented": 323.794
+      },
+      "details": {
+        "window-route": {
+          "event": "window-route",
+          "standbyLevel": 3,
+          "pid": 91183
+        },
+        "surface-composition": {
+          "event": "surface-composition",
+          "token": 1,
+          "compiledHome": true,
+          "reference": true,
+          "rendererBytes": 0,
+          "windowBytes": 32,
+          "fullBytes": 2618880,
+          "patch": false
+        },
+        "window-exit-request": {
+          "event": "window-exit-request",
+          "reason": "close"
+        },
+        "window-exit": {
+          "event": "window-exit",
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "standby-requested": {
+          "event": "standby-requested",
+          "pid": 91191,
+          "level": 3,
+          "seconds": 3
+        }
+      }
+    }
+  ],
+  "cancelled": true
+}

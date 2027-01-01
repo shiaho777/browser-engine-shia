@@ -1,0 +1,43 @@
+{
+  "platform": "darwin",
+  "arch": "arm64",
+  "cpu": "Apple M4 Pro",
+  "node": "v24.12.0",
+  "inputs": {
+    "cli-dist-script.js": {
+      "production": "16ae3f1def9d89ea137798e36d339fe8fa4c1435d110e4ca3cbe03302211bdaa"
+    },
+    "cli-dist-fine.js": {
+      "production": "567478c13ee6d8b17bc51847f4fb4baa672e5f57a5da9ee092f5328e0b4cf34b"
+    },
+    "cascade-dist-index.js": {
+      "production": "6a098f26213dd1451b4f8119eaa6129149e83e1d7dc383a022ea256a05da635f"
+    },
+    "cascade-dist-rule-index.js": {
+      "production": "32f60c373cdfc4684f35ebd03e9e83866da723d4e328d590e5722901daff0b46"
+    },
+    "layout-dist-index.js": {
+      "production": "e9243efa9285bcd87c513ff4056e3a0f550f3440899cf0e0792a83ea813c0207"
+    }
+  },
+  "indexHash": "a8cb0a8b55f83d2cdb960c439ae2ea5d9b6a7254b678da249d09afadf953c233",
+  "documentHash": "0f3a6e51f875979c694bd0e7a332c00ac649506b5bff5bfa8757dc48bbf1c5bb",
+  "results": [
+    {
+      "name": "highlight",
+      "size": 21970,
+      "rounds": 256,
+      "initial": 0,
+      "checkedValues": 1024,
+      "valuesHash": "d2ba225d5628c79fded90ea4d1119fac79fa3e01a524ad75153712b03ef49b57",
+      "production": {
+        "firstReadMs": 16.46367,
+        "firstTwoMs": 1.07425,
+        "updatesMs": 4.8955,
+        "queryAndUpdatesMs": 21.35917,
+        "domMs": 237.07888,
+        "domAndWorkloadMs": 276.77713
+      }
+    }
+  ]
+}

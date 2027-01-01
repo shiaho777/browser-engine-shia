@@ -1,0 +1,51 @@
+{
+  "platform": "darwin",
+  "arch": "arm64",
+  "node": "v24.12.0",
+  "load": [
+    53.7373046875,
+    43.96728515625,
+    29.99755859375
+  ],
+  "driver": "SDL dummy software",
+  "tabs": 10,
+  "events": [
+    {
+      "event": "launcher-window",
+      "home": true,
+      "parentMs": 15.357
+    },
+    {
+      "event": "native-first-submit",
+      "home": true,
+      "nativeNs": 3921541,
+      "parentMs": 71.297
+    },
+    {
+      "event": "native-ready",
+      "nativeNs": 3984125,
+      "parentMs": 71.309
+    },
+    {
+      "event": "surface-composition",
+      "token": 1,
+      "compiledHome": true,
+      "reference": true,
+      "rendererBytes": 0,
+      "windowBytes": 32,
+      "fullBytes": 2618880,
+      "patch": false,
+      "parentMs": 173.413
+    },
+    {
+      "event": "presented",
+      "sinceSpawnMs": 158.049128890625,
+      "tab": 7,
+      "seq": 1,
+      "token": 1,
+      "sdlTicksNS": "105511291",
+      "surfaceToAcknowledgementMs": 1.753957999999983,
+      "parentMs": 176.635
+    }
+  ]
+}

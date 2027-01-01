@@ -1,0 +1,325 @@
+{
+  "platform": "darwin",
+  "arch": "arm64",
+  "node": "v24.12.0",
+  "load": [
+    18.501953125,
+    16.97705078125,
+    16.064453125
+  ],
+  "driver": "SDL dummy software",
+  "width": 960,
+  "height": 682,
+  "hash": "d193826c9b16f14158d8cdeca9e61a852b3f669207f0165f1c30f23500179732",
+  "programBytes": 107392,
+  "uniqueRows": 207,
+  "script": "7a95b3493040c8042332efb2b10fb7f8a595488a67f0d3f397312ce81d324006",
+  "runs": [
+    {
+      "mode": "control",
+      "delay": 0,
+      "engineStartMs": 0.042,
+      "marks": {
+        "toolbar": 711.082,
+        "ready": 711.1,
+        "echo": 712.393,
+        "packet": 723.321,
+        "home": 725.274,
+        "adopted": 725.281,
+        "shellAck": 725.789
+      },
+      "packetBytes": 2618900,
+      "events": [
+        {
+          "event": "toolbar",
+          "ms": 711.082,
+          "nativeMs": 8.9095,
+          "bytes": 0
+        },
+        {
+          "event": "ready",
+          "ms": 711.1,
+          "nativeMs": 8.929,
+          "bytes": 0
+        },
+        {
+          "event": "echo",
+          "ms": 712.393,
+          "nativeMs": 10.65875,
+          "bytes": 0
+        },
+        {
+          "event": "packet",
+          "ms": 723.321,
+          "nativeMs": 21.570291,
+          "bytes": 2618900
+        },
+        {
+          "event": "home",
+          "ms": 725.274,
+          "nativeMs": 23.528791,
+          "bytes": 0
+        },
+        {
+          "event": "adopted",
+          "ms": 725.281,
+          "nativeMs": 23.540416,
+          "bytes": 0
+        },
+        {
+          "event": "shellAck",
+          "ms": 725.789
+        }
+      ]
+    },
+    {
+      "mode": "local",
+      "delay": 0,
+      "engineStartMs": 0.943,
+      "marks": {
+        "decoded": 10.824,
+        "toolbar": 14.73,
+        "home": 14.792,
+        "ready": 14.849,
+        "echo": 16.041,
+        "packet": 78.565,
+        "adopted": 80.373,
+        "shellAck": 80.814
+      },
+      "packetBytes": 52,
+      "events": [
+        {
+          "event": "decoded",
+          "ms": 10.824,
+          "nativeMs": 2.96225,
+          "bytes": 107360
+        },
+        {
+          "event": "toolbar",
+          "ms": 14.73,
+          "nativeMs": 7.074833,
+          "bytes": 0
+        },
+        {
+          "event": "home",
+          "ms": 14.792,
+          "nativeMs": 7.09325,
+          "bytes": 0
+        },
+        {
+          "event": "ready",
+          "ms": 14.849,
+          "nativeMs": 7.1495,
+          "bytes": 0
+        },
+        {
+          "event": "echo",
+          "ms": 16.041,
+          "nativeMs": 8.467208,
+          "bytes": 0
+        },
+        {
+          "event": "packet",
+          "ms": 78.565,
+          "nativeMs": 71.209583,
+          "bytes": 52
+        },
+        {
+          "event": "adopted",
+          "ms": 80.373,
+          "nativeMs": 73.060583,
+          "bytes": 0
+        },
+        {
+          "event": "shellAck",
+          "ms": 80.814
+        }
+      ]
+    },
+    {
+      "mode": "local",
+      "delay": 0,
+      "engineStartMs": 0.986,
+      "marks": {
+        "decoded": 7.985,
+        "toolbar": 9.809,
+        "home": 9.814,
+        "ready": 9.849,
+        "echo": 10.718,
+        "packet": 86.168,
+        "adopted": 88.611,
+        "shellAck": 89.092
+      },
+      "packetBytes": 52,
+      "events": [
+        {
+          "event": "decoded",
+          "ms": 7.985,
+          "nativeMs": 1.950166,
+          "bytes": 107360
+        },
+        {
+          "event": "toolbar",
+          "ms": 9.809,
+          "nativeMs": 3.827458,
+          "bytes": 0
+        },
+        {
+          "event": "home",
+          "ms": 9.814,
+          "nativeMs": 3.834625,
+          "bytes": 0
+        },
+        {
+          "event": "ready",
+          "ms": 9.849,
+          "nativeMs": 3.860416,
+          "bytes": 0
+        },
+        {
+          "event": "echo",
+          "ms": 10.718,
+          "nativeMs": 4.762083,
+          "bytes": 0
+        },
+        {
+          "event": "packet",
+          "ms": 86.168,
+          "nativeMs": 80.122541,
+          "bytes": 52
+        },
+        {
+          "event": "adopted",
+          "ms": 88.611,
+          "nativeMs": 81.940291,
+          "bytes": 0
+        },
+        {
+          "event": "shellAck",
+          "ms": 89.092
+        }
+      ]
+    },
+    {
+      "mode": "control",
+      "delay": 0,
+      "engineStartMs": 0.02,
+      "marks": {
+        "toolbar": 51.554,
+        "ready": 51.561,
+        "echo": 51.561,
+        "packet": 93.332,
+        "home": 95.172,
+        "adopted": 95.179,
+        "shellAck": 95.793
+      },
+      "packetBytes": 2618900,
+      "events": [
+        {
+          "event": "toolbar",
+          "ms": 51.554,
+          "nativeMs": 4.029541,
+          "bytes": 0
+        },
+        {
+          "event": "ready",
+          "ms": 51.561,
+          "nativeMs": 4.048375,
+          "bytes": 0
+        },
+        {
+          "event": "echo",
+          "ms": 51.561,
+          "nativeMs": 4.39675,
+          "bytes": 0
+        },
+        {
+          "event": "packet",
+          "ms": 93.332,
+          "nativeMs": 46.146791,
+          "bytes": 2618900
+        },
+        {
+          "event": "home",
+          "ms": 95.172,
+          "nativeMs": 47.956166,
+          "bytes": 0
+        },
+        {
+          "event": "adopted",
+          "ms": 95.179,
+          "nativeMs": 47.965416,
+          "bytes": 0
+        },
+        {
+          "event": "shellAck",
+          "ms": 95.793
+        }
+      ]
+    },
+    {
+      "mode": "local",
+      "delay": 2000,
+      "engineStartMs": 2002.69,
+      "marks": {
+        "decoded": 11.33,
+        "toolbar": 12.744,
+        "home": 12.751,
+        "ready": 12.807,
+        "echo": 14,
+        "packet": 2084.195,
+        "adopted": 2089.36,
+        "shellAck": 2089.844
+      },
+      "packetBytes": 52,
+      "events": [
+        {
+          "event": "decoded",
+          "ms": 11.33,
+          "nativeMs": 3.352583,
+          "bytes": 107360
+        },
+        {
+          "event": "toolbar",
+          "ms": 12.744,
+          "nativeMs": 5.056041,
+          "bytes": 0
+        },
+        {
+          "event": "home",
+          "ms": 12.751,
+          "nativeMs": 5.060791,
+          "bytes": 0
+        },
+        {
+          "event": "ready",
+          "ms": 12.807,
+          "nativeMs": 5.087,
+          "bytes": 0
+        },
+        {
+          "event": "echo",
+          "ms": 14,
+          "nativeMs": 5.953875,
+          "bytes": 0
+        },
+        {
+          "event": "packet",
+          "ms": 2084.195,
+          "nativeMs": 2076.403916,
+          "bytes": 52
+        },
+        {
+          "event": "adopted",
+          "ms": 2089.36,
+          "nativeMs": 2081.599375,
+          "bytes": 0
+        },
+        {
+          "event": "shellAck",
+          "ms": 2089.844
+        }
+      ]
+    }
+  ]
+}

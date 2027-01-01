@@ -1,0 +1,335 @@
+{
+  "summary": {
+    "code": 0,
+    "signal": null,
+    "durationMs": 704,
+    "samples": 11,
+    "cpuMs": 770,
+    "peakRss": 240418816,
+    "peakProcesses": 3
+  },
+  "phases": {
+    "startup": {
+      "samples": 11,
+      "peakRss": 240418816,
+      "meanRss": 186326295.27272728,
+      "startMs": 78,
+      "endMs": 674,
+      "firstCpuMs": 40,
+      "cpuMs": 730
+    }
+  },
+  "host": {
+    "parallelism": 14,
+    "loadAtStart": [
+      30.716796875,
+      26.49169921875,
+      24.2197265625
+    ],
+    "loadAtEnd": [
+      30.716796875,
+      26.49169921875,
+      24.2197265625
+    ],
+    "node": "v24.12.0"
+  },
+  "platform": "darwin",
+  "interval": 60,
+  "pid": 56918,
+  "peaks": [
+    {
+      "pid": 56918,
+      "parent": 56914,
+      "name": "node",
+      "cpuMs": 100,
+      "rss": 78479360
+    },
+    {
+      "pid": 56977,
+      "parent": 56918,
+      "name": "node",
+      "cpuMs": 600,
+      "rss": 157220864
+    },
+    {
+      "pid": 56980,
+      "parent": 56918,
+      "name": "node",
+      "cpuMs": 70,
+      "rss": 58015744
+    }
+  ],
+  "samples": [
+    {
+      "ms": 78,
+      "phase": "startup",
+      "rss": 57032704,
+      "cpuMs": 40,
+      "tree": [
+        {
+          "pid": 56918,
+          "parent": 56914,
+          "name": "node",
+          "cpuMs": 40,
+          "rss": 57032704
+        }
+      ]
+    },
+    {
+      "ms": 105,
+      "phase": "startup",
+      "rss": 69353472,
+      "cpuMs": 80,
+      "tree": [
+        {
+          "pid": 56918,
+          "parent": 56914,
+          "name": "node",
+          "cpuMs": 80,
+          "rss": 69353472
+        }
+      ]
+    },
+    {
+      "ms": 216,
+      "phase": "startup",
+      "rss": 117899264,
+      "cpuMs": 150,
+      "tree": [
+        {
+          "pid": 56918,
+          "parent": 56914,
+          "name": "node",
+          "cpuMs": 100,
+          "rss": 77987840
+        },
+        {
+          "pid": 56977,
+          "parent": 56918,
+          "name": "node",
+          "cpuMs": 30,
+          "rss": 34619392
+        },
+        {
+          "pid": 56980,
+          "parent": 56918,
+          "name": "node",
+          "cpuMs": 20,
+          "rss": 5292032
+        }
+      ]
+    },
+    {
+      "ms": 272,
+      "phase": "startup",
+      "rss": 227033088,
+      "cpuMs": 280,
+      "tree": [
+        {
+          "pid": 56918,
+          "parent": 56914,
+          "name": "node",
+          "cpuMs": 100,
+          "rss": 78004224
+        },
+        {
+          "pid": 56977,
+          "parent": 56918,
+          "name": "node",
+          "cpuMs": 120,
+          "rss": 92766208
+        },
+        {
+          "pid": 56980,
+          "parent": 56918,
+          "name": "node",
+          "cpuMs": 60,
+          "rss": 56262656
+        }
+      ]
+    },
+    {
+      "ms": 333,
+      "phase": "startup",
+      "rss": 234749952,
+      "cpuMs": 330,
+      "tree": [
+        {
+          "pid": 56918,
+          "parent": 56914,
+          "name": "node",
+          "cpuMs": 100,
+          "rss": 78315520
+        },
+        {
+          "pid": 56977,
+          "parent": 56918,
+          "name": "node",
+          "cpuMs": 160,
+          "rss": 98500608
+        },
+        {
+          "pid": 56980,
+          "parent": 56918,
+          "name": "node",
+          "cpuMs": 70,
+          "rss": 57933824
+        }
+      ]
+    },
+    {
+      "ms": 380,
+      "phase": "startup",
+      "rss": 240418816,
+      "cpuMs": 380,
+      "tree": [
+        {
+          "pid": 56918,
+          "parent": 56914,
+          "name": "node",
+          "cpuMs": 100,
+          "rss": 78315520
+        },
+        {
+          "pid": 56977,
+          "parent": 56918,
+          "name": "node",
+          "cpuMs": 210,
+          "rss": 104087552
+        },
+        {
+          "pid": 56980,
+          "parent": 56918,
+          "name": "node",
+          "cpuMs": 70,
+          "rss": 58015744
+        }
+      ]
+    },
+    {
+      "ms": 466,
+      "phase": "startup",
+      "rss": 206192640,
+      "cpuMs": 470,
+      "tree": [
+        {
+          "pid": 56918,
+          "parent": 56914,
+          "name": "node",
+          "cpuMs": 100,
+          "rss": 78479360
+        },
+        {
+          "pid": 56977,
+          "parent": 56918,
+          "name": "node",
+          "cpuMs": 300,
+          "rss": 127713280
+        }
+      ]
+    },
+    {
+      "ms": 502,
+      "phase": "startup",
+      "rss": 216055808,
+      "cpuMs": 530,
+      "tree": [
+        {
+          "pid": 56918,
+          "parent": 56914,
+          "name": "node",
+          "cpuMs": 100,
+          "rss": 78479360
+        },
+        {
+          "pid": 56977,
+          "parent": 56918,
+          "name": "node",
+          "cpuMs": 360,
+          "rss": 137576448
+        }
+      ]
+    },
+    {
+      "ms": 569,
+      "phase": "startup",
+      "rss": 219971584,
+      "cpuMs": 630,
+      "tree": [
+        {
+          "pid": 56918,
+          "parent": 56914,
+          "name": "node",
+          "cpuMs": 100,
+          "rss": 78479360
+        },
+        {
+          "pid": 56977,
+          "parent": 56918,
+          "name": "node",
+          "cpuMs": 460,
+          "rss": 141492224
+        }
+      ]
+    },
+    {
+      "ms": 634,
+      "phase": "startup",
+      "rss": 225181696,
+      "cpuMs": 730,
+      "tree": [
+        {
+          "pid": 56918,
+          "parent": 56914,
+          "name": "node",
+          "cpuMs": 100,
+          "rss": 78479360
+        },
+        {
+          "pid": 56977,
+          "parent": 56918,
+          "name": "node",
+          "cpuMs": 560,
+          "rss": 146702336
+        }
+      ]
+    },
+    {
+      "ms": 674,
+      "phase": "startup",
+      "rss": 235700224,
+      "cpuMs": 770,
+      "tree": [
+        {
+          "pid": 56918,
+          "parent": 56914,
+          "name": "node",
+          "cpuMs": 100,
+          "rss": 78479360
+        },
+        {
+          "pid": 56977,
+          "parent": 56918,
+          "name": "node",
+          "cpuMs": 600,
+          "rss": 157220864
+        }
+      ]
+    }
+  ],
+  "viewport": {
+    "width": 1280,
+    "height": 800,
+    "devicePixelRatio": 1
+  },
+  "html": "7df892d8e3bb2ebb66f318396bd027d9e192d9b8c04d324c03b7a52d9dc40447",
+  "visits": 1,
+  "surface": {
+    "title": "package.json",
+    "bootMs": 40.985292,
+    "navigationMs": 599.098125,
+    "transferMs": 10.913290999999958,
+    "firstSurfaceMs": 650.9967079999999,
+    "pixels": "e3105825da189ad51bb9ecc1a79c829f65c28070c7ac4d29baaacaf163ea5a19"
+  }
+}

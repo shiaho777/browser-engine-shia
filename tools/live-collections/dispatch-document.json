@@ -1,0 +1,122 @@
+{
+  "node": "v24.12.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "cpu": "Apple M4 Pro",
+  "bytes": 2157246,
+  "input": "0f3a6e51f875979c694bd0e7a332c00ac649506b5bff5bfa8757dc48bbf1c5bb",
+  "loadBefore": [
+    19.2412109375,
+    23.47998046875,
+    21.88818359375
+  ],
+  "modules": {
+    "before": {
+      "html-parser-dist-index.js": "cce796ccc0d22bf1e0592064f0258e099ae5e89c19767b8a10bb624db333e7c5",
+      "html-parser-dist-document-encoding.js": "4651b777fa79a8e4938ec3c81f9afcb8e2951e77a882c2aa807637f034882f13",
+      "cli-dist-loader.js": "2a68af51357026dfee08763c0da1fd64805321203f304d598ff7978c7b7bd4b5",
+      "cli-dist-script.js": "994c5ca38bb90a0f9d6b43528bfc2d55c81e6829290bf3b4d0e2e49d4a8a7c1e",
+      "cli-dist-fine.js": "54e4ee1e80cbf7358e7eb52d8cbcd925f550a782a7e96236b133b00f5047aeac",
+      "cli-dist-stylesheets.js": "35a916ed866e19fce3dedc29340e59a9710a419b540c2120ce2d9229d19a7c6f",
+      "cascade-dist-index.js": "7fb292ac9f8f2c849259cba60b5f139e6cdc7b376c47701d29788c2d3d49075b",
+      "cascade-dist-rule-index.js": "692500ffe97a6c901ccaf2d438d682ed0fad4a758ab0d666846b878993c00892",
+      "layout-dist-index.js": "e8c5381da6e15c2887424a5fa6c7781684f34d77c9bfa0941453c05e5183c4a9",
+      "layout-dist-retained-flow.js": "b672010d078bf502b57613581546a883e6b8dbd33bc1dfd00cab4093f6152c28"
+    },
+    "production": {
+      "html-parser-dist-index.js": "cce796ccc0d22bf1e0592064f0258e099ae5e89c19767b8a10bb624db333e7c5",
+      "html-parser-dist-document-encoding.js": "4651b777fa79a8e4938ec3c81f9afcb8e2951e77a882c2aa807637f034882f13",
+      "cli-dist-loader.js": "214114505356a29d6e20f0941eb97472fc11a70676c8b7f9dc3818ffe1e70ea0",
+      "cli-dist-script.js": "14d8896591bd7ab8877432122a13e833a975dbb9668d56809c2c0d06d09c764d",
+      "cli-dist-fine.js": "a535c65747eb990f4ab7dc92741f3bd78663b0246b28088b9e1fbbefe9e73005",
+      "cli-dist-stylesheets.js": "35a916ed866e19fce3dedc29340e59a9710a419b540c2120ce2d9229d19a7c6f",
+      "cascade-dist-index.js": "7fb292ac9f8f2c849259cba60b5f139e6cdc7b376c47701d29788c2d3d49075b",
+      "cascade-dist-rule-index.js": "692500ffe97a6c901ccaf2d438d682ed0fad4a758ab0d666846b878993c00892",
+      "layout-dist-index.js": "cbe79c34554e44dc15ff6c457bc584b5ca3362ba666ff4a57e0f209a574f8fe5",
+      "layout-dist-retained-flow.js": "b672010d078bf502b57613581546a883e6b8dbd33bc1dfd00cab4093f6152c28"
+    }
+  },
+  "results": {
+    "document": {
+      "before": {
+        "stats": {
+          "dom": {
+            "elapsedMs": 44.944,
+            "cpuMs": 43.74
+          },
+          "bindings": {
+            "elapsedMs": 6.588,
+            "cpuMs": 6.556
+          },
+          "styles": {
+            "elapsedMs": 70.842,
+            "cpuMs": 68.79
+          },
+          "layout": {
+            "elapsedMs": 2504.147,
+            "cpuMs": 1614.377
+          },
+          "total": {
+            "elapsedMs": 2626.625,
+            "cpuMs": 1733.885
+          },
+          "peakRssKiB": 399696,
+          "distinctStyles": 137,
+          "deferredTextRuns": 26935
+        },
+        "output": {
+          "nodes": 111152,
+          "dom": "9925398694c15c943ee25ec723f012615f9e4459d93b7d41a50cd03674c47f38",
+          "styles": "07d38293fbfed6545f46df3b656a6ad173829f82a378ef42b559ae0a5d7e482c",
+          "fragments": 110969,
+          "geometry": "e1c976516e9adb842b9434ee01853954aa35894d686a9a0fdcd286171da90895",
+          "inline": "0401fdd515da209f059ba772350f0290b4c30cf8f12097fc07063ee90cd2b791",
+          "glyphs": 493236,
+          "text": "86e148ce6b87e6468a99a51f94ac3849e475cf6619c214fd61fcfba1562d78e1"
+        }
+      },
+      "production": {
+        "stats": {
+          "dom": {
+            "elapsedMs": 56.666,
+            "cpuMs": 42.671
+          },
+          "bindings": {
+            "elapsedMs": 29.171,
+            "cpuMs": 12.858
+          },
+          "styles": {
+            "elapsedMs": 430,
+            "cpuMs": 104.11
+          },
+          "layout": {
+            "elapsedMs": 2252.981,
+            "cpuMs": 1239.959
+          },
+          "total": {
+            "elapsedMs": 2768.939,
+            "cpuMs": 1399.79
+          },
+          "peakRssKiB": 472736,
+          "distinctStyles": 137,
+          "deferredTextRuns": 26935
+        },
+        "output": {
+          "nodes": 111152,
+          "dom": "9925398694c15c943ee25ec723f012615f9e4459d93b7d41a50cd03674c47f38",
+          "styles": "07d38293fbfed6545f46df3b656a6ad173829f82a378ef42b559ae0a5d7e482c",
+          "fragments": 110969,
+          "geometry": "e1c976516e9adb842b9434ee01853954aa35894d686a9a0fdcd286171da90895",
+          "inline": "0401fdd515da209f059ba772350f0290b4c30cf8f12097fc07063ee90cd2b791",
+          "glyphs": 493236,
+          "text": "86e148ce6b87e6468a99a51f94ac3849e475cf6619c214fd61fcfba1562d78e1"
+        }
+      }
+    }
+  },
+  "loadAfter": [
+    19.2216796875,
+    23.4052734375,
+    21.87109375
+  ]
+}

@@ -1,0 +1,76 @@
+{
+  "viewport": {
+    "width": 960,
+    "height": 682,
+    "devicePixelRatio": 1
+  },
+  "platform": "darwin",
+  "arch": "arm64",
+  "node": "v24.12.0",
+  "load": [
+    10.37890625,
+    14.291015625,
+    15.1376953125
+  ],
+  "base": "d193826c9b16f14158d8cdeca9e61a852b3f669207f0165f1c30f23500179732",
+  "firstBackgroundActionMs": 634.0988,
+  "secondBackgroundActionMs": 0.9125,
+  "programBytes": [
+    35488,
+    36672,
+    32112,
+    32064
+  ],
+  "replay": [
+    {
+      "x": 405,
+      "y": 435,
+      "href": "engine://live",
+      "cursor": "pointer",
+      "actionMs": 7.1825,
+      "throughCopyMs": 8.5428,
+      "hash": "c198cee66bba1d89545a2102b3ac9d890979072cab37b6cf7d39f4ff001df56c",
+      "localPaintMs": 0.197
+    },
+    {
+      "x": 405,
+      "y": 345,
+      "href": "engine://form",
+      "cursor": "pointer",
+      "actionMs": 7.2717,
+      "throughCopyMs": 8.2127,
+      "hash": "c60c93b25668c1213912aa32fe3673e4204e283ba14a6b4fb6bed4c0a419fdda",
+      "localPaintMs": 0.142
+    },
+    {
+      "x": 725,
+      "y": 435,
+      "href": "engine://demo",
+      "cursor": "pointer",
+      "actionMs": 7.2096,
+      "throughCopyMs": 8.691,
+      "hash": "c58fba452de0808891d7b62c6e03c6c78bcf471e66668e6c38419c623d4453f0",
+      "localPaintMs": 0.1173
+    },
+    {
+      "x": 725,
+      "y": 345,
+      "href": "engine://fonts",
+      "cursor": "pointer",
+      "actionMs": 7.2227,
+      "throughCopyMs": 9.5289,
+      "hash": "67bee013142a527ef31a0e466eedcc38a5762a5b4d39b4b090770694a48ced5e",
+      "localPaintMs": 0.0849
+    },
+    {
+      "x": 20,
+      "y": 30,
+      "href": null,
+      "cursor": "default",
+      "actionMs": 7.859,
+      "throughCopyMs": 10.4996,
+      "hash": "d193826c9b16f14158d8cdeca9e61a852b3f669207f0165f1c30f23500179732",
+      "localPaintMs": 0.0505
+    }
+  ]
+}

@@ -1,0 +1,292 @@
+{
+  "shared": [
+    {
+      "name": "scroll-direct",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18455,
+      "tid": 0,
+      "ts": 1798791169197703,
+      "dur": 1022,
+      "args": {
+        "tab": 1,
+        "operation": "getSurface",
+        "sequence": 4
+      }
+    },
+    {
+      "name": "viewport-resume",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18455,
+      "tid": 0,
+      "ts": 1798791169201289,
+      "dur": 1430,
+      "args": {
+        "tab": 1,
+        "operation": "scroll",
+        "sequence": 6
+      }
+    },
+    {
+      "name": "scroll-direct",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18455,
+      "tid": 0,
+      "ts": 1798791169204056,
+      "dur": 309,
+      "args": {
+        "tab": 1,
+        "operation": "getSurface",
+        "sequence": 7
+      }
+    },
+    {
+      "name": "scroll-direct",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18455,
+      "tid": 0,
+      "ts": 1798791169206232,
+      "dur": 220,
+      "args": {
+        "tab": 1,
+        "operation": "getSurface",
+        "sequence": 10
+      }
+    },
+    {
+      "name": "scroll-direct",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18455,
+      "tid": 0,
+      "ts": 1798791169208628,
+      "dur": 636,
+      "args": {
+        "tab": 1,
+        "operation": "getSurface",
+        "sequence": 13
+      }
+    },
+    {
+      "name": "layout-shared",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18455,
+      "tid": 0,
+      "ts": 1798791169258631,
+      "dur": 492,
+      "args": {
+        "tab": 2,
+        "operation": "load",
+        "sequence": 15,
+        "threadUserUs": 466,
+        "threadSystemUs": 12,
+        "memory": {
+          "rss": 135462912,
+          "heapTotal": 35061760,
+          "heapUsed": 30796048,
+          "external": 10497468,
+          "arrayBuffers": 276142
+        },
+        "peakRssKiB": 133440
+      }
+    },
+    {
+      "name": "scroll-direct",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18455,
+      "tid": 0,
+      "ts": 1798791169274268,
+      "dur": 319,
+      "args": {
+        "tab": 2,
+        "operation": "getSurface",
+        "sequence": 18
+      }
+    },
+    {
+      "name": "viewport-shared",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18455,
+      "tid": 0,
+      "ts": 1798791169276208,
+      "dur": 79,
+      "args": {
+        "tab": 2,
+        "operation": "scroll",
+        "sequence": 20
+      }
+    },
+    {
+      "name": "viewport-resume",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18455,
+      "tid": 0,
+      "ts": 1798791169276208,
+      "dur": 94,
+      "args": {
+        "tab": 2,
+        "operation": "scroll",
+        "sequence": 20
+      }
+    },
+    {
+      "name": "scroll-direct",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18455,
+      "tid": 0,
+      "ts": 1798791169277254,
+      "dur": 269,
+      "args": {
+        "tab": 2,
+        "operation": "getSurface",
+        "sequence": 21
+      }
+    },
+    {
+      "name": "scroll-direct",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18455,
+      "tid": 0,
+      "ts": 1798791169279202,
+      "dur": 204,
+      "args": {
+        "tab": 2,
+        "operation": "getSurface",
+        "sequence": 24
+      }
+    },
+    {
+      "name": "scroll-direct",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18455,
+      "tid": 0,
+      "ts": 1798791169281197,
+      "dur": 264,
+      "args": {
+        "tab": 2,
+        "operation": "getSurface",
+        "sequence": 27
+      }
+    },
+    {
+      "name": "scroll-direct",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18455,
+      "tid": 0,
+      "ts": 1798791169309995,
+      "dur": 168,
+      "args": {
+        "tab": 3,
+        "operation": "getSurface",
+        "sequence": 32
+      }
+    },
+    {
+      "name": "scroll-direct",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18455,
+      "tid": 0,
+      "ts": 1798791169312582,
+      "dur": 124,
+      "args": {
+        "tab": 3,
+        "operation": "getSurface",
+        "sequence": 35
+      }
+    },
+    {
+      "name": "scroll-direct",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18455,
+      "tid": 0,
+      "ts": 1798791169314470,
+      "dur": 123,
+      "args": {
+        "tab": 3,
+        "operation": "getSurface",
+        "sequence": 38
+      }
+    }
+  ],
+  "layout": [
+    {
+      "name": "viewport-resume",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18458,
+      "tid": 0,
+      "ts": 1798791170423352,
+      "dur": 1049
+    },
+    {
+      "name": "viewport-resume",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18458,
+      "tid": 0,
+      "ts": 1798791170430908,
+      "dur": 724
+    },
+    {
+      "name": "viewport-resume",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18458,
+      "tid": 0,
+      "ts": 1798791170437416,
+      "dur": 456
+    },
+    {
+      "name": "viewport-resume",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18458,
+      "tid": 0,
+      "ts": 1798791170443037,
+      "dur": 797
+    },
+    {
+      "name": "viewport-resume",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 18458,
+      "tid": 0,
+      "ts": 1798791170452557,
+      "dur": 66
+    }
+  ],
+  "restore": [
+    "renderer-restored 2 0 software 2 texture",
+    "renderer-restored 3 4 software 4 texture",
+    "renderer-restored 6 5 software 5 texture",
+    "renderer-restored 8 5 software 6 texture",
+    "renderer-restored 9 5 software 7 texture",
+    "renderer-restored 9 5 software 8 texture",
+    "renderer-restored 9 5 software 9 texture",
+    "renderer-restored 9 5 software 10 texture",
+    "renderer-restored 9 5 software 11 texture",
+    "renderer-restored 10 0 software 13 texture",
+    "renderer-restored 13 12 software 14 texture",
+    "renderer-restored 16 0 software 16 texture",
+    "renderer-restored 17 0 software 17 texture",
+    "renderer-restored 18 0 software 18 texture",
+    "renderer-restored 19 20 software 19 texture",
+    "renderer-restored 22 21 software 20 texture",
+    "renderer-restored 23 0 software 21 texture",
+    "renderer-restored 24 0 software 22 texture",
+    "24 exact captures including interrupted uploads, oversized scenes, timeout recovery, resize, repeated resets, overlay reuse, eviction and stale frame rejection"
+  ]
+}

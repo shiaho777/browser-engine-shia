@@ -1,0 +1,470 @@
+{
+  "workload": "tools/continuity/shared-layout.mjs",
+  "viewport": [
+    800,
+    600
+  ],
+  "rows": 360,
+  "stages": [
+    {
+      "name": "layout-share-eligible",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292539401,
+      "dur": 282,
+      "args": {
+        "tab": 1,
+        "operation": "load",
+        "sequence": 1,
+        "threadUserUs": 222,
+        "threadSystemUs": 5
+      }
+    },
+    {
+      "name": "layout+cascade",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292539683,
+      "dur": 27174,
+      "args": {
+        "tab": 1,
+        "operation": "load",
+        "sequence": 1,
+        "threadUserUs": 25457,
+        "threadSystemUs": 908,
+        "memory": {
+          "rss": 102219776,
+          "heapTotal": 28672000,
+          "heapUsed": 23835232,
+          "external": 4607014,
+          "arrayBuffers": 177134
+        },
+        "peakRssKiB": 99824
+      }
+    },
+    {
+      "name": "viewport-queue",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292566858,
+      "dur": 1318,
+      "args": {
+        "tab": 1,
+        "operation": "load",
+        "sequence": 1,
+        "threadUserUs": 1051,
+        "threadSystemUs": 38
+      }
+    },
+    {
+      "name": "paint",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292568470,
+      "dur": 7769,
+      "args": {
+        "tab": 1,
+        "operation": "load",
+        "sequence": 1,
+        "threadUserUs": 6517,
+        "threadSystemUs": 267,
+        "memory": {
+          "rss": 104841216,
+          "heapTotal": 28934144,
+          "heapUsed": 23874568,
+          "external": 4611110,
+          "arrayBuffers": 181230
+        },
+        "peakRssKiB": 102384
+      }
+    },
+    {
+      "name": "gpu-bands",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292576781,
+      "dur": 8583,
+      "args": {
+        "tab": 1,
+        "operation": "load",
+        "sequence": 1,
+        "threadUserUs": 4571,
+        "threadSystemUs": 1190,
+        "memory": {
+          "rss": 109379584,
+          "heapTotal": 28934144,
+          "heapUsed": 25390312,
+          "external": 4893957,
+          "arrayBuffers": 462029
+        },
+        "peakRssKiB": 106816
+      }
+    },
+    {
+      "name": "renderDom",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292535110,
+      "dur": 50497,
+      "args": {
+        "tab": 1,
+        "operation": "load",
+        "sequence": 1
+      }
+    },
+    {
+      "name": "ipc-dispatch",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292486650,
+      "dur": 104139,
+      "args": {
+        "tab": 1,
+        "operation": "load",
+        "sequence": 1,
+        "threadUserUs": 80034,
+        "threadSystemUs": 4457,
+        "memory": {
+          "rss": 109772800,
+          "heapTotal": 29720576,
+          "heapUsed": 24391040,
+          "external": 4634757,
+          "arrayBuffers": 202829
+        },
+        "peakRssKiB": 107200
+      }
+    },
+    {
+      "name": "layout-share-eligible",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292664895,
+      "dur": 112,
+      "args": {
+        "tab": 2,
+        "operation": "load",
+        "sequence": 3,
+        "threadUserUs": 86,
+        "threadSystemUs": 6
+      }
+    },
+    {
+      "name": "layout-shared",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292665007,
+      "dur": 916,
+      "args": {
+        "tab": 2,
+        "operation": "load",
+        "sequence": 3,
+        "threadUserUs": 672,
+        "threadSystemUs": 88,
+        "memory": {
+          "rss": 112345088,
+          "heapTotal": 31621120,
+          "heapUsed": 27350384,
+          "external": 4682175,
+          "arrayBuffers": 220849
+        },
+        "peakRssKiB": 109712
+      }
+    },
+    {
+      "name": "viewport-queue",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292665923,
+      "dur": 116,
+      "args": {
+        "tab": 2,
+        "operation": "load",
+        "sequence": 3,
+        "threadUserUs": 18,
+        "threadSystemUs": 2
+      }
+    },
+    {
+      "name": "paint-shared",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292666119,
+      "dur": 272,
+      "args": {
+        "tab": 2,
+        "operation": "load",
+        "sequence": 3,
+        "threadUserUs": 252,
+        "threadSystemUs": 12,
+        "memory": {
+          "rss": 112377856,
+          "heapTotal": 31621120,
+          "heapUsed": 27412080,
+          "external": 4682175,
+          "arrayBuffers": 220849
+        },
+        "peakRssKiB": 109744
+      }
+    },
+    {
+      "name": "gpu-bands-reuse",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292666458,
+      "dur": 21,
+      "args": {
+        "tab": 2,
+        "operation": "load",
+        "sequence": 3,
+        "threadUserUs": 20,
+        "threadSystemUs": 1,
+        "memory": {
+          "rss": 112377856,
+          "heapTotal": 31621120,
+          "heapUsed": 27424592,
+          "external": 4682175,
+          "arrayBuffers": 220849
+        },
+        "peakRssKiB": 109744
+      }
+    },
+    {
+      "name": "renderDom",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292664203,
+      "dur": 2312,
+      "args": {
+        "tab": 2,
+        "operation": "load",
+        "sequence": 3
+      }
+    },
+    {
+      "name": "ipc-dispatch",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292598891,
+      "dur": 71226,
+      "args": {
+        "tab": 2,
+        "operation": "load",
+        "sequence": 3,
+        "threadUserUs": 16070,
+        "threadSystemUs": 1169,
+        "memory": {
+          "rss": 113016832,
+          "heapTotal": 32407552,
+          "heapUsed": 28386616,
+          "external": 4682175,
+          "arrayBuffers": 220517
+        },
+        "peakRssKiB": 110368
+      }
+    },
+    {
+      "name": "layout-share-eligible",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292702754,
+      "dur": 100,
+      "args": {
+        "tab": 3,
+        "operation": "load",
+        "sequence": 11,
+        "threadUserUs": 76,
+        "threadSystemUs": 4
+      }
+    },
+    {
+      "name": "layout+cascade",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292702854,
+      "dur": 7273,
+      "args": {
+        "tab": 3,
+        "operation": "load",
+        "sequence": 11,
+        "threadUserUs": 6655,
+        "threadSystemUs": 298,
+        "memory": {
+          "rss": 116703232,
+          "heapTotal": 35028992,
+          "heapUsed": 31277160,
+          "external": 4716176,
+          "arrayBuffers": 254877
+        },
+        "peakRssKiB": 113968
+      }
+    },
+    {
+      "name": "viewport-queue",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292710127,
+      "dur": 423,
+      "args": {
+        "tab": 3,
+        "operation": "load",
+        "sequence": 11,
+        "threadUserUs": 316,
+        "threadSystemUs": 5
+      }
+    },
+    {
+      "name": "paint",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292710641,
+      "dur": 1708,
+      "args": {
+        "tab": 3,
+        "operation": "load",
+        "sequence": 11,
+        "threadUserUs": 1507,
+        "threadSystemUs": 76,
+        "memory": {
+          "rss": 116899840,
+          "heapTotal": 35028992,
+          "heapUsed": 30914496,
+          "external": 4720272,
+          "arrayBuffers": 258973
+        },
+        "peakRssKiB": 114160
+      }
+    },
+    {
+      "name": "gpu-bands",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292712555,
+      "dur": 922,
+      "args": {
+        "tab": 3,
+        "operation": "load",
+        "sequence": 11,
+        "threadUserUs": 838,
+        "threadSystemUs": 86,
+        "memory": {
+          "rss": 116965376,
+          "heapTotal": 35028992,
+          "heapUsed": 31260968,
+          "external": 4998627,
+          "arrayBuffers": 537328
+        },
+        "peakRssKiB": 114224
+      }
+    },
+    {
+      "name": "renderDom",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292702441,
+      "dur": 11117,
+      "args": {
+        "tab": 3,
+        "operation": "load",
+        "sequence": 11
+      }
+    },
+    {
+      "name": "ipc-dispatch",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 28253,
+      "tid": 0,
+      "ts": 1798737292691341,
+      "dur": 24084,
+      "args": {
+        "tab": 3,
+        "operation": "load",
+        "sequence": 11,
+        "threadUserUs": 18393,
+        "threadSystemUs": 1215,
+        "memory": {
+          "rss": 117211136,
+          "heapTotal": 35553280,
+          "heapUsed": 31659592,
+          "external": 4998627,
+          "arrayBuffers": 278128
+        },
+        "peakRssKiB": 114464
+      }
+    }
+  ],
+  "mappedPatches": [
+    {
+      "tab": 2,
+      "dy": 55,
+      "bytes": 176040
+    },
+    {
+      "tab": 2,
+      "dy": -55,
+      "bytes": 176040
+    },
+    {
+      "tab": 3,
+      "dy": 40,
+      "bytes": 128040
+    },
+    {
+      "tab": 3,
+      "dy": 74,
+      "bytes": 236840
+    },
+    {
+      "tab": 3,
+      "dy": -45,
+      "bytes": 144040
+    }
+  ],
+  "patchBytes": 861000,
+  "fullBytes": 9600000,
+  "pixelHashes": [
+    "be9af60fb41d8dda26be7a25af573e2fe6ac23c225adb07a7a8191b300d671d3",
+    "be9af60fb41d8dda26be7a25af573e2fe6ac23c225adb07a7a8191b300d671d3",
+    "644fd103dabc5e754563e4f93e111848c96acb1fe484cd90ab7a563e2146c8e8"
+  ]
+}

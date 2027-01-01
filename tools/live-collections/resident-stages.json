@@ -1,0 +1,392 @@
+{
+  "982": {
+    "load": {
+      "ipc-queue": {
+        "wallMs": 0.08,
+        "rss": 91717632,
+        "heapTotal": 26230784,
+        "heapUsed": 18358520,
+        "external": 3226497,
+        "arrayBuffers": 571318,
+        "peakRssKiB": 89568
+      },
+      "navigation-response-headers": {
+        "wallMs": 11.885,
+        "threadCpuMs": 2.872
+      },
+      "navigation-response-body": {
+        "wallMs": 4.44,
+        "threadCpuMs": 3.464
+      },
+      "navigation-stylesheets": {
+        "wallMs": 0.049,
+        "threadCpuMs": 0.049
+      },
+      "boot": {
+        "wallMs": 19.392,
+        "rss": 98828288,
+        "heapTotal": 30425088,
+        "heapUsed": 22909216,
+        "external": 3285364,
+        "arrayBuffers": 629942,
+        "peakRssKiB": 96512
+      },
+      "postCss": {
+        "wallMs": 0.18
+      },
+      "prefetchWait": {
+        "wallMs": 0.198
+      },
+      "sheets": {
+        "wallMs": 3.75,
+        "threadCpuMs": 3.73
+      },
+      "webfonts": {
+        "wallMs": 0.319,
+        "threadCpuMs": 0.195
+      },
+      "styleResolver": {
+        "wallMs": 1.712,
+        "threadCpuMs": 1.643
+      },
+      "layout+cascade": {
+        "wallMs": 133.222,
+        "threadCpuMs": 127.668,
+        "rss": 132120576,
+        "heapTotal": 42008576,
+        "heapUsed": 35847448,
+        "external": 26614147,
+        "arrayBuffers": 2363131,
+        "peakRssKiB": 129024
+      },
+      "viewport-queue": {
+        "wallMs": 1.812,
+        "threadCpuMs": 1.624
+      },
+      "image-requests": {
+        "wallMs": 0.176,
+        "threadCpuMs": 0.103
+      },
+      "images": {
+        "wallMs": 0.075,
+        "threadCpuMs": 0.033
+      },
+      "post-images": {
+        "wallMs": 0.022,
+        "threadCpuMs": 0.005
+      },
+      "paint": {
+        "wallMs": 18.874,
+        "threadCpuMs": 18.695,
+        "rss": 139083776,
+        "heapTotal": 43319296,
+        "heapUsed": 36844584,
+        "external": 30772170,
+        "arrayBuffers": 5025648,
+        "peakRssKiB": 135824
+      },
+      "clip": {
+        "wallMs": 0.173,
+        "threadCpuMs": 0.075
+      },
+      "gpu": {
+        "wallMs": 17.111,
+        "threadCpuMs": 14.648,
+        "rss": 150978560,
+        "heapTotal": 44367872,
+        "heapUsed": 37276064,
+        "external": 32275884,
+        "arrayBuffers": 2433362,
+        "peakRssKiB": 147440
+      },
+      "renderDom": {
+        "wallMs": 178.248
+      },
+      "ipc-dispatch": {
+        "wallMs": 226.268,
+        "threadCpuMs": 207.388,
+        "rss": 151404544,
+        "heapTotal": 44367872,
+        "heapUsed": 39098296,
+        "external": 32277804,
+        "arrayBuffers": 2433234,
+        "peakRssKiB": 147856
+      }
+    },
+    "getSurface": {
+      "ipc-queue": {
+        "wallMs": 0.024
+      },
+      "surface-raster": {
+        "wallMs": 0.774
+      },
+      "surface-inspection": {
+        "wallMs": 0.055
+      },
+      "ipc-dispatch": {
+        "wallMs": 0.909,
+        "threadCpuMs": 0.908
+      }
+    }
+  },
+  "989": {
+    "load": {
+      "ipc-queue": {
+        "wallMs": 0.069,
+        "rss": 90521600,
+        "heapTotal": 25968640,
+        "heapUsed": 18344728,
+        "external": 3226497,
+        "arrayBuffers": 571318,
+        "peakRssKiB": 88400
+      },
+      "navigation-response-headers": {
+        "wallMs": 4.623,
+        "threadCpuMs": 2.815
+      },
+      "navigation-response-body": {
+        "wallMs": 3.62,
+        "threadCpuMs": 3.274
+      },
+      "navigation-stylesheets": {
+        "wallMs": 0.052,
+        "threadCpuMs": 0.049
+      },
+      "boot": {
+        "wallMs": 18.563,
+        "rss": 97812480,
+        "heapTotal": 31211520,
+        "heapUsed": 22775264,
+        "external": 3285364,
+        "arrayBuffers": 629942,
+        "peakRssKiB": 95520
+      },
+      "postCss": {
+        "wallMs": 0.199
+      },
+      "prefetchWait": {
+        "wallMs": 0.244
+      },
+      "sheets": {
+        "wallMs": 3.346,
+        "threadCpuMs": 3.345
+      },
+      "webfonts": {
+        "wallMs": 0.29,
+        "threadCpuMs": 0.179
+      },
+      "styleResolver": {
+        "wallMs": 1.482,
+        "threadCpuMs": 1.428
+      },
+      "layout+cascade": {
+        "wallMs": 131.734,
+        "threadCpuMs": 126.891,
+        "rss": 131727360,
+        "heapTotal": 42270720,
+        "heapUsed": 35666048,
+        "external": 26616195,
+        "arrayBuffers": 2365179,
+        "peakRssKiB": 128656
+      },
+      "viewport-queue": {
+        "wallMs": 1.491,
+        "threadCpuMs": 1.37
+      },
+      "image-requests": {
+        "wallMs": 0.112,
+        "threadCpuMs": 0.079
+      },
+      "images": {
+        "wallMs": 0.042,
+        "threadCpuMs": 0.026
+      },
+      "post-images": {
+        "wallMs": 0.018,
+        "threadCpuMs": 0.005
+      },
+      "paint": {
+        "wallMs": 19.656,
+        "threadCpuMs": 19.4,
+        "rss": 138739712,
+        "heapTotal": 43057152,
+        "heapUsed": 36713560,
+        "external": 30774218,
+        "arrayBuffers": 5027696,
+        "peakRssKiB": 135488
+      },
+      "clip": {
+        "wallMs": 0.213,
+        "threadCpuMs": 0.117
+      },
+      "gpu": {
+        "wallMs": 16.298,
+        "threadCpuMs": 14.319,
+        "rss": 150503424,
+        "heapTotal": 44105728,
+        "heapUsed": 36961408,
+        "external": 32277932,
+        "arrayBuffers": 2435410,
+        "peakRssKiB": 146976
+      },
+      "renderDom": {
+        "wallMs": 175.761
+      },
+      "ipc-dispatch": {
+        "wallMs": 214.654,
+        "threadCpuMs": 205.146,
+        "rss": 151027712,
+        "heapTotal": 44892160,
+        "heapUsed": 38848152,
+        "external": 32279852,
+        "arrayBuffers": 2435282,
+        "peakRssKiB": 147488
+      }
+    },
+    "getSurface": {
+      "ipc-queue": {
+        "wallMs": 0.014
+      },
+      "surface-raster": {
+        "wallMs": 1.079
+      },
+      "surface-inspection": {
+        "wallMs": 0.081
+      },
+      "ipc-dispatch": {
+        "wallMs": 1.273,
+        "threadCpuMs": 1.271
+      }
+    }
+  },
+  "988": {
+    "load": {
+      "ipc-queue": {
+        "wallMs": 0.071,
+        "rss": 90259456,
+        "heapTotal": 26230784,
+        "heapUsed": 18346264,
+        "external": 3226497,
+        "arrayBuffers": 571318,
+        "peakRssKiB": 88144
+      },
+      "navigation-response-headers": {
+        "wallMs": 4.473,
+        "threadCpuMs": 2.646
+      },
+      "navigation-response-body": {
+        "wallMs": 4.153,
+        "threadCpuMs": 3.667
+      },
+      "navigation-stylesheets": {
+        "wallMs": 0.061,
+        "threadCpuMs": 0.06
+      },
+      "boot": {
+        "wallMs": 18.946,
+        "rss": 97599488,
+        "heapTotal": 31211520,
+        "heapUsed": 22813496,
+        "external": 3285364,
+        "arrayBuffers": 629942,
+        "peakRssKiB": 95312
+      },
+      "postCss": {
+        "wallMs": 0.178
+      },
+      "prefetchWait": {
+        "wallMs": 0.185
+      },
+      "sheets": {
+        "wallMs": 3.409,
+        "threadCpuMs": 3.403
+      },
+      "webfonts": {
+        "wallMs": 0.296,
+        "threadCpuMs": 0.193
+      },
+      "styleResolver": {
+        "wallMs": 1.634,
+        "threadCpuMs": 1.569
+      },
+      "layout+cascade": {
+        "wallMs": 132.05,
+        "threadCpuMs": 127.64,
+        "rss": 133251072,
+        "heapTotal": 42270720,
+        "heapUsed": 35718848,
+        "external": 26614147,
+        "arrayBuffers": 2363131,
+        "peakRssKiB": 130128
+      },
+      "viewport-queue": {
+        "wallMs": 1.852,
+        "threadCpuMs": 1.723
+      },
+      "image-requests": {
+        "wallMs": 0.17,
+        "threadCpuMs": 0.096
+      },
+      "images": {
+        "wallMs": 0.053,
+        "threadCpuMs": 0.033
+      },
+      "post-images": {
+        "wallMs": 0.019,
+        "threadCpuMs": 0.005
+      },
+      "paint": {
+        "wallMs": 19.284,
+        "threadCpuMs": 19.148,
+        "rss": 143998976,
+        "heapTotal": 42532864,
+        "heapUsed": 36824064,
+        "external": 30772170,
+        "arrayBuffers": 5025648,
+        "peakRssKiB": 140624
+      },
+      "clip": {
+        "wallMs": 0.17,
+        "threadCpuMs": 0.077
+      },
+      "gpu": {
+        "wallMs": 16.262,
+        "threadCpuMs": 14.157,
+        "rss": 155942912,
+        "heapTotal": 44105728,
+        "heapUsed": 37650832,
+        "external": 32275884,
+        "arrayBuffers": 2433362,
+        "peakRssKiB": 152288
+      },
+      "renderDom": {
+        "wallMs": 176.157
+      },
+      "ipc-dispatch": {
+        "wallMs": 216.207,
+        "threadCpuMs": 206.984,
+        "rss": 156565504,
+        "heapTotal": 45154304,
+        "heapUsed": 36223848,
+        "external": 32277804,
+        "arrayBuffers": 2433234,
+        "peakRssKiB": 152896
+      }
+    },
+    "getSurface": {
+      "ipc-queue": {
+        "wallMs": 0.017
+      },
+      "surface-raster": {
+        "wallMs": 0.779
+      },
+      "surface-inspection": {
+        "wallMs": 0.064
+      },
+      "ipc-dispatch": {
+        "wallMs": 0.919,
+        "threadCpuMs": 0.912
+      }
+    }
+  }
+}

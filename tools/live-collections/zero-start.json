@@ -1,0 +1,135 @@
+{
+  "platform": "darwin",
+  "arch": "arm64",
+  "node": "v24.12.0",
+  "load": [
+    18.462890625,
+    20.45068359375,
+    16.82177734375
+  ],
+  "cases": [
+    {
+      "mode": "default",
+      "viewport": {
+        "width": 960,
+        "height": 682,
+        "devicePixelRatio": 1
+      },
+      "compiledHome": true,
+      "importsMs": 31.838,
+      "connectedMs": 33.177,
+      "resizedMs": 37.487,
+      "surfaceMs": 37.551,
+      "hash": "d193826c9b16f14158d8cdeca9e61a852b3f669207f0165f1c30f23500179732",
+      "events": []
+    },
+    {
+      "mode": "explicit",
+      "viewport": {
+        "width": 960,
+        "height": 682,
+        "devicePixelRatio": 1
+      },
+      "compiledHome": true,
+      "importsMs": 36.207,
+      "connectedMs": 37.489,
+      "resizedMs": 43.718,
+      "surfaceMs": 43.796,
+      "hash": "d193826c9b16f14158d8cdeca9e61a852b3f669207f0165f1c30f23500179732",
+      "events": []
+    },
+    {
+      "mode": "restore",
+      "viewport": {
+        "width": 1024,
+        "height": 720,
+        "devicePixelRatio": 1
+      },
+      "compiledHome": false,
+      "importsMs": 30.41,
+      "connectedMs": 31.654,
+      "resizedMs": 252.622,
+      "surfaceMs": 253.521,
+      "hash": "123d616f9c5be2349c9443a4cc6aa19cdaef07b7dbb6f764aeb43a225e231872",
+      "events": [
+        {
+          "event": "request",
+          "path": "/active",
+          "at": 174.945
+        },
+        {
+          "event": "response",
+          "path": "/active",
+          "at": 174.959
+        },
+        {
+          "event": "importSessionHistory",
+          "id": 2,
+          "from": 34.493,
+          "at": 248.092,
+          "width": 1024,
+          "height": 720
+        }
+      ],
+      "delayMs": 850,
+      "early": {
+        "at": 250.645,
+        "digest": "123d616f9c5be2349c9443a4cc6aa19cdaef07b7dbb6f764aeb43a225e231872"
+      },
+      "gapMs": 2.876
+    }
+  ],
+  "matchingHome": true,
+  "native": {
+    "driver": "dummy",
+    "renderer": "software",
+    "events": [
+      {
+        "event": "window-renderer",
+        "renderer": "software",
+        "receivedMs": 136.237
+      },
+      {
+        "event": "window-drawn",
+        "sdlTicksNS": "13366291",
+        "nativeMs": 13.366291,
+        "receivedSinceSpawnMs": 107.45450000000001,
+        "receivedMs": 136.536
+      },
+      {
+        "event": "window-input-ready",
+        "sdlTicksNS": "13400250",
+        "nativeMs": 13.40025,
+        "receivedSinceSpawnMs": 107.479791,
+        "receivedMs": 136.62
+      },
+      {
+        "event": "surface-composition",
+        "token": 1,
+        "compiledHome": true,
+        "rendererBytes": 2618880,
+        "windowBytes": 2618880,
+        "fullBytes": 2618880,
+        "patch": false,
+        "receivedMs": 144.579
+      },
+      {
+        "event": "presented",
+        "sinceSpawnMs": 118.681333,
+        "tab": 1,
+        "seq": 1,
+        "token": 1,
+        "sdlTicksNS": "24992500",
+        "surfaceToAcknowledgementMs": 3.3852079999999773,
+        "receivedMs": 147.705
+      },
+      {
+        "event": "window-exit",
+        "code": 0,
+        "signal": null,
+        "forced": false,
+        "receivedMs": 208.469
+      }
+    ]
+  }
+}

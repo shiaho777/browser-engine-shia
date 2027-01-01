@@ -1,0 +1,243 @@
+{
+  "platform": "darwin",
+  "arch": "arm64",
+  "cpu": "Apple M4 Pro",
+  "node": "v24.12.0",
+  "inputs": {
+    "cli-dist-script.js": {
+      "production": "f2e537b38956e70a7e2495ce5c7a7d05185bb93663e4095564b801188fa217e1",
+      "before": "a161b0a14028f46304c94b25f7610a8e8db34e5193c49772250b4be3cae404f8"
+    },
+    "cli-dist-fine.js": {
+      "production": "667ba8e2117370844118ed5f686c4cf1ed5898af4cd88aa1da08eb7c2aa57315",
+      "before": "f3fb19990f03c105707b22185ae2553168fd6648d3b82c5001967989e45b847a"
+    },
+    "cascade-dist-index.js": {
+      "production": "6a098f26213dd1451b4f8119eaa6129149e83e1d7dc383a022ea256a05da635f",
+      "before": "322bb69e408fec6628fc9248b9010ebbc07d440f9731a2a0367b9aac55b4ebfa"
+    },
+    "cascade-dist-rule-index.js": {
+      "production": "730f9f5b2e9b6fdb79a1997c7e0ac6647f9128163f8852fda7e2c68855dc9e32",
+      "before": "14dcc11a57c5124c2a3e415d05551425bb22b6370ca2fbe22f8e1ba1721e038f"
+    },
+    "layout-dist-index.js": {
+      "production": "e9243efa9285bcd87c513ff4056e3a0f550f3440899cf0e0792a83ea813c0207",
+      "before": "e04c653cbeedac162143d970ba96d43db00c8974df8cb6fb5bfa4bf4e3f914ab"
+    }
+  },
+  "indexHash": "8f0c001b082fe1b823caad6b9d6e74e319066f0187414daec9badf266938d017",
+  "documentHash": "0f3a6e51f875979c694bd0e7a332c00ac649506b5bff5bfa8757dc48bbf1c5bb",
+  "browser": "Google Chrome 159.0.8154.113",
+  "results": [
+    {
+      "name": "live",
+      "size": 800,
+      "rounds": 256,
+      "initial": 267,
+      "checkedValues": 512,
+      "valuesHash": "55e006adc83a546131495f57ff865ac3ffd9db1fc265b37db652a2cacba1b859",
+      "before": {
+        "firstReadMs": 1.56008,
+        "firstTwoMs": 3.93921,
+        "first256Ms": 161.07279,
+        "updatesMs": 161.07617,
+        "queryAndUpdatesMs": 162.63625,
+        "domMs": 46.16308,
+        "domAndWorkloadMs": 213.91867
+      },
+      "production": {
+        "firstReadMs": 0.52858,
+        "firstTwoMs": 0.44246,
+        "first256Ms": 1.50229,
+        "updatesMs": 1.50417,
+        "queryAndUpdatesMs": 2.03275,
+        "domMs": 10.98067,
+        "domAndWorkloadMs": 14.23354
+      },
+      "chrome": {
+        "firstReadMs": 0,
+        "firstTwoMs": 0.6,
+        "first256Ms": 1.6,
+        "updatesMs": 1.6,
+        "queryAndUpdatesMs": 1.6
+      },
+      "updatesSpeedup": 107.09,
+      "queryAndUpdatesSpeedup": 80.01,
+      "domAndWorkloadSpeedup": 15.03
+    },
+    {
+      "name": "live",
+      "size": 8192,
+      "rounds": 256,
+      "initial": 2731,
+      "checkedValues": 512,
+      "valuesHash": "80ed46e890941f17b82525e490b23acbc3257db9ac959ddf2beca4461f7dc9b9",
+      "before": {
+        "firstReadMs": 8.56296,
+        "firstTwoMs": 10.31429,
+        "first256Ms": 344.20675,
+        "updatesMs": 344.48608,
+        "queryAndUpdatesMs": 353.04904,
+        "domMs": 35.61204,
+        "domAndWorkloadMs": 393.25233
+      },
+      "production": {
+        "firstReadMs": 0.81904,
+        "firstTwoMs": 0.07483,
+        "first256Ms": 0.88446,
+        "updatesMs": 0.89233,
+        "queryAndUpdatesMs": 1.71137,
+        "domMs": 13.716,
+        "domAndWorkloadMs": 16.88063
+      },
+      "chrome": {
+        "firstReadMs": 0.3,
+        "firstTwoMs": 0.1,
+        "first256Ms": 7.8,
+        "updatesMs": 7.9,
+        "queryAndUpdatesMs": 8.2
+      },
+      "updatesSpeedup": 386.05,
+      "queryAndUpdatesSpeedup": 206.3,
+      "domAndWorkloadSpeedup": 23.3
+    },
+    {
+      "name": "live",
+      "size": 65536,
+      "rounds": 256,
+      "initial": 21846,
+      "checkedValues": 512,
+      "valuesHash": "e308715befb667c58103db39b7fd882528bb18c6cbed2397ca396ad96600d687",
+      "before": {
+        "firstReadMs": 163.67521,
+        "firstTwoMs": 44.54108,
+        "first256Ms": 3978.77313,
+        "updatesMs": 3978.78154,
+        "queryAndUpdatesMs": 4142.45675,
+        "domMs": 434.74929,
+        "domAndWorkloadMs": 4615.99383
+      },
+      "production": {
+        "firstReadMs": 7.23712,
+        "firstTwoMs": 0.1055,
+        "first256Ms": 1.21675,
+        "updatesMs": 1.21683,
+        "queryAndUpdatesMs": 8.45396,
+        "domMs": 84.048,
+        "domAndWorkloadMs": 98.99196
+      },
+      "chrome": {
+        "firstReadMs": 2.5,
+        "firstTwoMs": 1.3,
+        "first256Ms": 281,
+        "updatesMs": 281,
+        "queryAndUpdatesMs": 283.5
+      },
+      "updatesSpeedup": 3269.78,
+      "queryAndUpdatesSpeedup": 490,
+      "domAndWorkloadSpeedup": 46.63
+    },
+    {
+      "name": "live",
+      "size": 131072,
+      "rounds": 256,
+      "initial": 43691,
+      "checkedValues": 512,
+      "valuesHash": "96df7564b8f35d3967cc6396f01d4cd1a75f6c3ad4c47a98bf6c73fae26274d0",
+      "before": {
+        "firstReadMs": 100.78346,
+        "firstTwoMs": 125.87062,
+        "first256Ms": 5688.36933,
+        "updatesMs": 5688.36954,
+        "queryAndUpdatesMs": 5789.153,
+        "domMs": 218.95487,
+        "domAndWorkloadMs": 6050.10575
+      },
+      "production": {
+        "firstReadMs": 11.20329,
+        "firstTwoMs": 0.10283,
+        "first256Ms": 1.07542,
+        "updatesMs": 1.07558,
+        "queryAndUpdatesMs": 12.27887,
+        "domMs": 188.32675,
+        "domAndWorkloadMs": 211.85558
+      },
+      "chrome": {
+        "firstReadMs": 2.6,
+        "firstTwoMs": 4.3,
+        "first256Ms": 650,
+        "updatesMs": 650,
+        "queryAndUpdatesMs": 652.6
+      },
+      "updatesSpeedup": 5288.63,
+      "queryAndUpdatesSpeedup": 471.47,
+      "domAndWorkloadSpeedup": 28.56
+    },
+    {
+      "name": "filter",
+      "size": 800,
+      "rounds": 32,
+      "initial": 16000,
+      "checkedValues": 96,
+      "valuesHash": "a80e39377322745d0e6d8f73815c074b0f3ee010e839500b04ce6b41acbb9ab1",
+      "before": {
+        "firstReadMs": 15.52042,
+        "firstTwoMs": 14.54046,
+        "updatesMs": 36.49037,
+        "queryAndUpdatesMs": 52.01079,
+        "domMs": 4.00587,
+        "domAndWorkloadMs": 56.55987
+      },
+      "production": {
+        "firstReadMs": 10.13942,
+        "firstTwoMs": 1.00963,
+        "updatesMs": 2.29521,
+        "queryAndUpdatesMs": 12.43462,
+        "domMs": 2.54075,
+        "domAndWorkloadMs": 15.55625
+      },
+      "chrome": {
+        "firstReadMs": 7.9,
+        "firstTwoMs": 0.4,
+        "updatesMs": 2.7,
+        "queryAndUpdatesMs": 10.6
+      },
+      "updatesSpeedup": 15.9,
+      "queryAndUpdatesSpeedup": 4.18,
+      "domAndWorkloadSpeedup": 3.64
+    },
+    {
+      "name": "highlight",
+      "size": 21970,
+      "rounds": 256,
+      "initial": 0,
+      "checkedValues": 1024,
+      "valuesHash": "d2ba225d5628c79fded90ea4d1119fac79fa3e01a524ad75153712b03ef49b57",
+      "before": {
+        "firstReadMs": 16.61687,
+        "firstTwoMs": 27.88708,
+        "updatesMs": 5061.93696,
+        "queryAndUpdatesMs": 5078.55383,
+        "domMs": 88.02075,
+        "domAndWorkloadMs": 5176.20733
+      },
+      "production": {
+        "firstReadMs": 22.02712,
+        "firstTwoMs": 12.39433,
+        "updatesMs": 15.26196,
+        "queryAndUpdatesMs": 37.28908,
+        "domMs": 111.56954,
+        "domAndWorkloadMs": 159.46742
+      },
+      "chrome": {
+        "firstReadMs": 0.4,
+        "firstTwoMs": 0.9,
+        "updatesMs": 129.5,
+        "queryAndUpdatesMs": 129.9
+      },
+      "updatesSpeedup": 331.67,
+      "queryAndUpdatesSpeedup": 136.19,
+      "domAndWorkloadSpeedup": 32.46
+    }
+  ]
+}

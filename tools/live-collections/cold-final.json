@@ -1,0 +1,80 @@
+{
+  "node": "v24.12.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "cpu": "Apple M4 Pro",
+  "bytes": 2157246,
+  "input": "0f3a6e51f875979c694bd0e7a332c00ac649506b5bff5bfa8757dc48bbf1c5bb",
+  "loadBefore": [
+    21.84814453125,
+    23.42919921875,
+    21.42041015625
+  ],
+  "modules": {
+    "production": {
+      "html-parser-dist-index.js": "cca6a85f5a5ea4764a4f29492cc846432f414a991acb58dcdd8d5295f24eaf45",
+      "cli-dist-script.js": "171443b5cff865d860c44e3ed7e1b8776cf6736cce6fc8cfbdedfc3c366572f3",
+      "cli-dist-fine.js": "08b84aa5e5b22b50485019fff9266bc39c37331790d26e556b2b3025f9d69be4",
+      "cli-dist-stylesheets.js": "35a916ed866e19fce3dedc29340e59a9710a419b540c2120ce2d9229d19a7c6f",
+      "cascade-dist-index.js": "e4da609cbc9db1f52e592d518f1af397d2f6e017640a20fa16650ebdeebb2be0",
+      "cascade-dist-rule-index.js": "4237e8617d8e62c0bb8f10af9ac9da479ec8c0426354792b0e025a8591466b43",
+      "layout-dist-index.js": "fb53bda65d06f40527d70aad888c95887235185b5d15fa4048c6933de21f907b"
+    }
+  },
+  "results": {
+    "stream": {
+      "production": {
+        "stats": {
+          "parse": {
+            "elapsedMs": 78.662,
+            "cpuMs": 66.009
+          },
+          "snapshots": 1
+        },
+        "output": {
+          "nodes": 111152,
+          "dom": "9925398694c15c943ee25ec723f012615f9e4459d93b7d41a50cd03674c47f38"
+        }
+      }
+    },
+    "document": {
+      "production": {
+        "stats": {
+          "dom": {
+            "elapsedMs": 115.606,
+            "cpuMs": 67.278
+          },
+          "bindings": {
+            "elapsedMs": 8.212,
+            "cpuMs": 8.04
+          },
+          "styles": {
+            "elapsedMs": 442.398,
+            "cpuMs": 186.648
+          },
+          "layout": {
+            "elapsedMs": 3646.581,
+            "cpuMs": 2292.792
+          },
+          "total": {
+            "elapsedMs": 4212.946,
+            "cpuMs": 2555.037
+          },
+          "peakRssKiB": 492416
+        },
+        "output": {
+          "nodes": 111152,
+          "dom": "9925398694c15c943ee25ec723f012615f9e4459d93b7d41a50cd03674c47f38",
+          "styles": "07d38293fbfed6545f46df3b656a6ad173829f82a378ef42b559ae0a5d7e482c",
+          "fragments": 110969,
+          "geometry": "e1c976516e9adb842b9434ee01853954aa35894d686a9a0fdcd286171da90895"
+        }
+      }
+    }
+  },
+  "loadAfter": [
+    22.50048828125,
+    23.5380859375,
+    21.47021484375
+  ]
+}

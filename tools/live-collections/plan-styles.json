@@ -1,0 +1,40 @@
+{
+  "html": "7df892d8e3bb2ebb66f318396bd027d9e192d9b8c04d324c03b7a52d9dc40447",
+  "node": "v24.12.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "load": [
+    4.36572265625,
+    4.947265625,
+    6.66650390625
+  ],
+  "visits": [
+    {
+      "url": "https://pages.test/one/",
+      "elapsedMs": 18.431540999999996,
+      "threadMs": 18.432,
+      "elements": 800,
+      "distinct": 54,
+      "sameObject": 0,
+      "sharedDistinct": 0
+    },
+    {
+      "url": "https://pages.test/two/",
+      "elapsedMs": 4.263958000000002,
+      "threadMs": 4.164,
+      "elements": 800,
+      "distinct": 54,
+      "sameObject": 790,
+      "sharedDistinct": 44
+    },
+    {
+      "url": "https://separate.test/one/",
+      "elapsedMs": 6.823333000000019,
+      "threadMs": 6.565,
+      "elements": 800,
+      "distinct": 54,
+      "sameObject": 0,
+      "sharedDistinct": 0
+    }
+  ]
+}

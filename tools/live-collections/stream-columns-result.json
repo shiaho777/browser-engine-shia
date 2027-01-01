@@ -1,0 +1,156 @@
+{
+  "node": "v24.12.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "cpu": "Apple M4 Pro",
+  "bytes": 2157246,
+  "input": "0f3a6e51f875979c694bd0e7a332c00ac649506b5bff5bfa8757dc48bbf1c5bb",
+  "loadBefore": [
+    8.5439453125,
+    14.25439453125,
+    18.67041015625
+  ],
+  "modules": {
+    "before": {
+      "html-parser-dist-index.js": "cca6a85f5a5ea4764a4f29492cc846432f414a991acb58dcdd8d5295f24eaf45",
+      "html-parser-dist-document-encoding.js": "92f019c5231a74c4bc5085386237563d57f582b7726ab05f07caedaec06dea3c",
+      "cli-dist-script.js": "2c904553977e22d69dbbc921085f81645e94060716f3af8d2769c30351eb35b7",
+      "cli-dist-fine.js": "33ca83b74a9994a988039efb1381b3b95a9499b88af05b74f79a42fda1a68cf5",
+      "cli-dist-stylesheets.js": "35a916ed866e19fce3dedc29340e59a9710a419b540c2120ce2d9229d19a7c6f",
+      "cascade-dist-index.js": "c2e83348b7926e7978709fecfe9fd7de48aee8599820fd09358fbf350b3aecbe",
+      "cascade-dist-rule-index.js": "692500ffe97a6c901ccaf2d438d682ed0fad4a758ab0d666846b878993c00892",
+      "layout-dist-index.js": "523d8a2dda1f6d074adea0dff5f9397b3d2d5cf3d6ce71fc0db5d33bb9b150eb",
+      "layout-dist-retained-flow.js": "f8a7085795884b38eda5b942bad58a10cf91a12627440ae62ba875cb22584e53"
+    },
+    "production": {
+      "html-parser-dist-index.js": "cce796ccc0d22bf1e0592064f0258e099ae5e89c19767b8a10bb624db333e7c5",
+      "html-parser-dist-document-encoding.js": "4651b777fa79a8e4938ec3c81f9afcb8e2951e77a882c2aa807637f034882f13",
+      "cli-dist-script.js": "994c5ca38bb90a0f9d6b43528bfc2d55c81e6829290bf3b4d0e2e49d4a8a7c1e",
+      "cli-dist-fine.js": "54e4ee1e80cbf7358e7eb52d8cbcd925f550a782a7e96236b133b00f5047aeac",
+      "cli-dist-stylesheets.js": "35a916ed866e19fce3dedc29340e59a9710a419b540c2120ce2d9229d19a7c6f",
+      "cascade-dist-index.js": "7fb292ac9f8f2c849259cba60b5f139e6cdc7b376c47701d29788c2d3d49075b",
+      "cascade-dist-rule-index.js": "692500ffe97a6c901ccaf2d438d682ed0fad4a758ab0d666846b878993c00892",
+      "layout-dist-index.js": "e8c5381da6e15c2887424a5fa6c7781684f34d77c9bfa0941453c05e5183c4a9",
+      "layout-dist-retained-flow.js": "b672010d078bf502b57613581546a883e6b8dbd33bc1dfd00cab4093f6152c28"
+    }
+  },
+  "results": {
+    "stream": {
+      "before": {
+        "stats": {
+          "finish": {
+            "elapsedMs": 56.517,
+            "cpuMs": 45.913
+          },
+          "parse": {
+            "elapsedMs": 60.786,
+            "cpuMs": 50.058
+          },
+          "peakRssKiB": 123248,
+          "snapshots": 1
+        },
+        "output": {
+          "nodes": 111152,
+          "dom": "9925398694c15c943ee25ec723f012615f9e4459d93b7d41a50cd03674c47f38"
+        }
+      },
+      "production": {
+        "stats": {
+          "finish": {
+            "elapsedMs": 13.462,
+            "cpuMs": 13.423
+          },
+          "parse": {
+            "elapsedMs": 49.497,
+            "cpuMs": 47.454
+          },
+          "peakRssKiB": 117488,
+          "snapshots": 1
+        },
+        "output": {
+          "nodes": 111152,
+          "dom": "9925398694c15c943ee25ec723f012615f9e4459d93b7d41a50cd03674c47f38"
+        }
+      }
+    },
+    "document": {
+      "before": {
+        "stats": {
+          "dom": {
+            "elapsedMs": 57.817,
+            "cpuMs": 52.347
+          },
+          "bindings": {
+            "elapsedMs": 6.415,
+            "cpuMs": 6.394
+          },
+          "styles": {
+            "elapsedMs": 80.171,
+            "cpuMs": 68.315
+          },
+          "layout": {
+            "elapsedMs": 1660.919,
+            "cpuMs": 1536.764
+          },
+          "total": {
+            "elapsedMs": 1805.419,
+            "cpuMs": 1663.966
+          },
+          "peakRssKiB": 575104,
+          "distinctStyles": 137,
+          "deferredTextRuns": 26935
+        },
+        "output": {
+          "nodes": 111152,
+          "dom": "9925398694c15c943ee25ec723f012615f9e4459d93b7d41a50cd03674c47f38",
+          "styles": "07d38293fbfed6545f46df3b656a6ad173829f82a378ef42b559ae0a5d7e482c",
+          "fragments": 110969,
+          "geometry": "e1c976516e9adb842b9434ee01853954aa35894d686a9a0fdcd286171da90895",
+          "glyphs": 493236,
+          "text": "86e148ce6b87e6468a99a51f94ac3849e475cf6619c214fd61fcfba1562d78e1"
+        }
+      },
+      "production": {
+        "stats": {
+          "dom": {
+            "elapsedMs": 43.585,
+            "cpuMs": 40.465
+          },
+          "bindings": {
+            "elapsedMs": 6.589,
+            "cpuMs": 6.53
+          },
+          "styles": {
+            "elapsedMs": 67.515,
+            "cpuMs": 66.223
+          },
+          "layout": {
+            "elapsedMs": 1345.249,
+            "cpuMs": 1298.393
+          },
+          "total": {
+            "elapsedMs": 1463.035,
+            "cpuMs": 1411.767
+          },
+          "peakRssKiB": 453696,
+          "distinctStyles": 137,
+          "deferredTextRuns": 26935
+        },
+        "output": {
+          "nodes": 111152,
+          "dom": "9925398694c15c943ee25ec723f012615f9e4459d93b7d41a50cd03674c47f38",
+          "styles": "07d38293fbfed6545f46df3b656a6ad173829f82a378ef42b559ae0a5d7e482c",
+          "fragments": 110969,
+          "geometry": "e1c976516e9adb842b9434ee01853954aa35894d686a9a0fdcd286171da90895",
+          "glyphs": 493236,
+          "text": "86e148ce6b87e6468a99a51f94ac3849e475cf6619c214fd61fcfba1562d78e1"
+        }
+      }
+    }
+  },
+  "loadAfter": [
+    9.701171875,
+    14.3994140625,
+    18.6953125
+  ]
+}

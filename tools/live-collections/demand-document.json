@@ -1,0 +1,158 @@
+{
+  "node": "v24.12.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "cpu": "Apple M4 Pro",
+  "bytes": 2157246,
+  "input": "0f3a6e51f875979c694bd0e7a332c00ac649506b5bff5bfa8757dc48bbf1c5bb",
+  "loadBefore": [
+    26.3759765625,
+    23.23291015625,
+    22.8203125
+  ],
+  "modules": {
+    "before": {
+      "cli-dist-fonts.js": "2b3888ec8751e96723b07a1672e3c811ca4ed2a492db5fa682511cce6692769e",
+      "cli-dist-webgl.js": "6d3030c7fcf3fe057b11c787eb61d2eccdd2be1e8a6a425d76f2cbf431bda9a8",
+      "backend-dist-gpu-render.js": "a9db7aadef140f636f6ff07fa02dde3f0b54f2619bf551971f346a150f42139e",
+      "backend-dist-image-tile.js": "f7bc9ead06aa36934c8e1ffcf64bb56fdcec2d49d33ebfab473877efe5cbd069",
+      "backend-dist-screenshot.js": "65fde53b42a08c7e7d545937f796e8fbe5a69be7a63eebd3ea62277a5ef368a0",
+      "gpu-dist-index.js": "0dc908e45db43001f3b3af4662b5b7623c2464124be0fe25e8f8805e0e0c1806",
+      "html-parser-dist-index.js": "cce796ccc0d22bf1e0592064f0258e099ae5e89c19767b8a10bb624db333e7c5",
+      "html-parser-dist-document-encoding.js": "4651b777fa79a8e4938ec3c81f9afcb8e2951e77a882c2aa807637f034882f13",
+      "cli-dist-loader.js": "214114505356a29d6e20f0941eb97472fc11a70676c8b7f9dc3818ffe1e70ea0",
+      "cli-dist-script.js": "14d8896591bd7ab8877432122a13e833a975dbb9668d56809c2c0d06d09c764d",
+      "cli-dist-fine.js": "a535c65747eb990f4ab7dc92741f3bd78663b0246b28088b9e1fbbefe9e73005",
+      "cli-dist-stylesheets.js": "35a916ed866e19fce3dedc29340e59a9710a419b540c2120ce2d9229d19a7c6f",
+      "cascade-dist-index.js": "7fb292ac9f8f2c849259cba60b5f139e6cdc7b376c47701d29788c2d3d49075b",
+      "cascade-dist-rule-index.js": "692500ffe97a6c901ccaf2d438d682ed0fad4a758ab0d666846b878993c00892",
+      "layout-dist-index.js": "032c319270b52ec046126b02c30c6dbbd12b5e42c756237b2300aaec313098a7",
+      "layout-dist-retained-flow.js": "f6e97453ff73c7f3f986e9d18ba997fda251286625c1f0dd4d88ddc6358c97c4"
+    },
+    "production": {
+      "cli-dist-fonts.js": "8fb3ce7803e313378180212679224860c788328d83ab6181e2edd56ced15eb48",
+      "cli-dist-webgl.js": "35b1ee49cd9692a2df7af9e836cddac109a2533f475c9ad1d25896fef32481c3",
+      "backend-dist-gpu-render.js": "50ef7d48eeb73b70d4860a07e7a3850c2c01652cb3aeaddad8b11df5bcd8ddfd",
+      "backend-dist-image-tile.js": "071a3f0b3608305941cd6e417da50580211e0022bd081997a2935b35cb4c9e78",
+      "backend-dist-screenshot.js": "81590fab1760029576c8917755bb60704e7dfc6b733fb3569c0c42244cbbccff",
+      "gpu-dist-index.js": "8afa5b6e1859f34e18b5943f2fd0a6dc4ac11da58ae8269f43f8f6a575461ad7",
+      "html-parser-dist-index.js": "cce796ccc0d22bf1e0592064f0258e099ae5e89c19767b8a10bb624db333e7c5",
+      "html-parser-dist-document-encoding.js": "4651b777fa79a8e4938ec3c81f9afcb8e2951e77a882c2aa807637f034882f13",
+      "cli-dist-loader.js": "d02c7ecb1f36513f65afd626078e03e63aa750175ea3f74846667e0ae3927247",
+      "cli-dist-script.js": "14d8896591bd7ab8877432122a13e833a975dbb9668d56809c2c0d06d09c764d",
+      "cli-dist-fine.js": "8d47a9892f17df1a813bf096c6fd2c19b9c3e47b63727b81181a9797f08905d7",
+      "cli-dist-stylesheets.js": "35a916ed866e19fce3dedc29340e59a9710a419b540c2120ce2d9229d19a7c6f",
+      "cascade-dist-index.js": "5d716a68644f77df16690154b1faad487414d0dd1a1e7611369f78e93d889276",
+      "cascade-dist-rule-index.js": "692500ffe97a6c901ccaf2d438d682ed0fad4a758ab0d666846b878993c00892",
+      "layout-dist-index.js": "a22d9e923532888a1a12593ab9b1d0973289132aab52c90aec2e332046a58a98",
+      "layout-dist-retained-flow.js": "f6e97453ff73c7f3f986e9d18ba997fda251286625c1f0dd4d88ddc6358c97c4"
+    }
+  },
+  "results": {
+    "document": {
+      "before": {
+        "stats": {
+          "dom": {
+            "elapsedMs": 64.691,
+            "cpuMs": 49.692,
+            "processCpuMs": 112.679
+          },
+          "bindings": {
+            "elapsedMs": 8.36,
+            "cpuMs": 7.208,
+            "processCpuMs": 7.452
+          },
+          "styles": {
+            "elapsedMs": 108.112,
+            "cpuMs": 82.173,
+            "processCpuMs": 146.505
+          },
+          "layout": {
+            "elapsedMs": 1762.127,
+            "cpuMs": 1295.752,
+            "processCpuMs": 2579.747
+          },
+          "total": {
+            "elapsedMs": 1943.436,
+            "cpuMs": 1435.009,
+            "processCpuMs": 2846.505
+          },
+          "peakRssKiB": 458272,
+          "memoryBytes": {
+            "rss": 465567744,
+            "heapTotal": 321716224,
+            "heapUsed": 174852824,
+            "external": 18109011,
+            "arrayBuffers": 12075714
+          },
+          "distinctStyles": 137,
+          "deferredTextRuns": 26935
+        },
+        "output": {
+          "nodes": 111152,
+          "dom": "9925398694c15c943ee25ec723f012615f9e4459d93b7d41a50cd03674c47f38",
+          "styles": "07d38293fbfed6545f46df3b656a6ad173829f82a378ef42b559ae0a5d7e482c",
+          "fragments": 110969,
+          "geometry": "e1c976516e9adb842b9434ee01853954aa35894d686a9a0fdcd286171da90895",
+          "inline": "0401fdd515da209f059ba772350f0290b4c30cf8f12097fc07063ee90cd2b791",
+          "glyphs": 493236,
+          "text": "86e148ce6b87e6468a99a51f94ac3849e475cf6619c214fd61fcfba1562d78e1"
+        }
+      },
+      "production": {
+        "stats": {
+          "dom": {
+            "elapsedMs": 42.359,
+            "cpuMs": 40.817,
+            "processCpuMs": 95.578
+          },
+          "bindings": {
+            "elapsedMs": 6.532,
+            "cpuMs": 6.519,
+            "processCpuMs": 6.587
+          },
+          "styles": {
+            "elapsedMs": 82.968,
+            "cpuMs": 79.354,
+            "processCpuMs": 144.995
+          },
+          "layout": {
+            "elapsedMs": 1683.481,
+            "cpuMs": 1255.718,
+            "processCpuMs": 2438.58
+          },
+          "total": {
+            "elapsedMs": 1815.493,
+            "cpuMs": 1382.604,
+            "processCpuMs": 2685.867
+          },
+          "peakRssKiB": 435968,
+          "memoryBytes": {
+            "rss": 446414848,
+            "heapTotal": 300564480,
+            "heapUsed": 175039040,
+            "external": 19426219,
+            "arrayBuffers": 13392922
+          },
+          "distinctStyles": 137,
+          "deferredTextRuns": 26935
+        },
+        "output": {
+          "nodes": 111152,
+          "dom": "9925398694c15c943ee25ec723f012615f9e4459d93b7d41a50cd03674c47f38",
+          "styles": "07d38293fbfed6545f46df3b656a6ad173829f82a378ef42b559ae0a5d7e482c",
+          "fragments": 110969,
+          "geometry": "e1c976516e9adb842b9434ee01853954aa35894d686a9a0fdcd286171da90895",
+          "inline": "0401fdd515da209f059ba772350f0290b4c30cf8f12097fc07063ee90cd2b791",
+          "glyphs": 493236,
+          "text": "86e148ce6b87e6468a99a51f94ac3849e475cf6619c214fd61fcfba1562d78e1"
+        }
+      }
+    }
+  },
+  "loadAfter": [
+    26.10546875,
+    23.22900390625,
+    22.8212890625
+  ]
+}
