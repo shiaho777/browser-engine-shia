@@ -7,11 +7,13 @@
  *
  * Local rules (`local/no-cross-stage-import`): imports IR types only.
  */
-import type { DomNode, DomTree, NodeId } from "@browser-engine/ir";
+import { domTreeRootOf, elementsInDomTree, firstElementWithId, inputTypeOf as inputType, isHtmlElement, selectOptionDisabled, selectOptions, textControlValueOf, type DomNode, type DomTree, type NodeId } from "@browser-engine/ir";
+
+export { inputType, selectOptions };
 
 /** The HTML form controls `:enabled`/`:disabled`/`:read-write` apply to. */
 export function isFormControl(node: DomNode): boolean {
-  return (
+  return isHtmlElement(node) && (
     node.tag === "input" ||
     node.tag === "button" ||
     node.tag === "select" ||
@@ -37,6 +39,7 @@ function hasAttr(node: DomNode, name: string): boolean {
  * the element. Fieldset disabling is inherited through nested fieldsets.
  */
 export function controlDisabled(node: DomNode, dom: DomTree): boolean {
+  if (node.tag === "option") return selectOptionDisabled(dom, node);
   if (hasAttr(node, "disabled")) return true;
   let cur = node.parent;
   const seen = new Set<NodeId>();
@@ -67,23 +70,6 @@ function isSelfOrDescendantOf(dom: DomTree, id: NodeId, ancestor: NodeId): boole
   }
   return false;
 }
-
-/**
- * The sanitized `input[type]` (HTML §4.10.5.1): an unrecognized value
- * computes as `text` — mirrors the `input.type` IDL reflection.
- */
-export function inputType(node: DomNode): string {
-  const raw = (attr(node, "type") ?? "text").toLowerCase().trim();
-  return KNOWN_INPUT_TYPES.has(raw) ? raw : "text";
-}
-
-const KNOWN_INPUT_TYPES: ReadonlySet<string> = new Set([
-  "hidden", "text", "search", "tel", "url", "email", "password",
-  "date", "month", "week", "time", "datetime-local",
-  "number", "range", "color", "file",
-  "checkbox", "radio",
-  "submit", "image", "reset", "button",
-]);
 
 /** Text-entry input types that carry an editable string value. */
 const TEXT_VALUE_TYPES: ReadonlySet<string> = new Set([
@@ -122,13 +108,10 @@ export function controlValueOf(dom: DomTree, node: DomNode): string {
   if (live !== undefined) return live;
   switch (node.tag) {
     case "textarea":
-      return textOf(dom, node);
+      return textControlValueOf(dom, node);
     case "option":
       return attr(node, "value") ?? textOf(dom, node).trim().replace(/\s+/g, " ");
     case "select": {
-      // HTMLSelectElement.value: the FIRST selected option's value; "" when
-      // nothing is selected (the submit-time "first option" fallback lives
-      // in the form-data construction, not in this getter).
       const options = selectOptions(dom, node);
       const selected = options.find((o) => controlSelected(dom, o));
       return selected === undefined ? "" : controlValueOf(dom, selected);
@@ -168,27 +151,6 @@ export function matchesChecked(dom: DomTree, node: DomNode): boolean {
     return (t === "checkbox" || t === "radio") && controlChecked(dom, node);
   }
   return false;
-}
-
-/** The option descendants of a `select`/`datalist` (DOM order). */
-export function selectOptions(dom: DomTree, select: DomNode): DomNode[] {
-  const out: DomNode[] = [];
-  const walk = (id: NodeId): void => {
-    const n = dom.nodes.get(id);
-    if (n === undefined) return;
-    if (n.tag === "option") out.push(n);
-    else if (n.tag === "optgroup" || n.tag === "hr") {
-      for (const c of n.children ?? []) walk(c);
-    } else {
-      for (const c of n.children ?? []) walk(c);
-    }
-  };
-  for (const c of select.children ?? []) {
-    const n = dom.nodes.get(c);
-    if (n?.tag === "datalist") continue; // datalist children aren't options of the select
-    walk(c);
-  }
-  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -282,14 +244,13 @@ export function computeValidity(dom: DomTree, node: DomNode): ValidityFlags {
 
   // typeMismatch — email/url against their type grammars.
   if (value !== "") {
-    if (type === "email") flags.typeMismatch = !EMAIL_RE.test(value);
+    if (type === "email") flags.typeMismatch = !emailValues(node, value).every((address) => EMAIL_RE.test(address));
     else if (type === "url") flags.typeMismatch = !isAbsoluteUrl(value);
   }
 
-  // patternMismatch — full-match pattern (anchored both ends, JS 'v' feel).
   const pattern = attr(node, "pattern");
   if (pattern !== undefined && value !== "" && TEXT_VALUE_TYPES.has(type)) {
-    flags.patternMismatch = !fullMatch(pattern, value);
+    flags.patternMismatch = hasPatternMismatch(pattern, type === "email" ? emailValues(node, value) : [value]);
   }
 
   // tooLong / tooShort — minlength/maxlength in code points. A value
@@ -338,8 +299,8 @@ function radioGroupSatisfied(dom: DomTree, node: DomNode): boolean {
   const name = attr(node, "name");
   if (name === undefined || name === "") return false;
   const owner = ownerFormOf(dom, node);
-  for (const [id, n] of dom.nodes) {
-    if (n?.tag !== "input" || inputType(n) !== "radio" || id === node.id) continue;
+  for (const n of elementsInDomTree(dom, domTreeRootOf(dom, node.id))) {
+    if (n.tag !== "input" || inputType(n) !== "radio" || n.id === node.id) continue;
     if (attr(n, "name") !== name) continue;
     if (ownerFormOf(dom, n) !== owner) continue;
     if (controlChecked(dom, n)) return true;
@@ -348,18 +309,31 @@ function radioGroupSatisfied(dom: DomTree, node: DomNode): boolean {
 }
 
 /** The control's owning form (`form=` attr wins, then ancestor). */
+const listedFormTags = new Set(["button", "fieldset", "input", "object", "output", "select", "textarea"]);
+
+export function isListedFormControl(node: DomNode): boolean { return listedFormTags.has(node.tag ?? ""); }
+
 export function ownerFormOf(dom: DomTree, node: DomNode): NodeId | null {
+  if (!isListedFormControl(node)) return null;
   const explicit = attr(node, "form");
   if (explicit !== undefined) {
-    for (const [id, n] of dom.nodes) {
-      if (n?.kind === "element" && n.tag === "form" && attr(n, "id") === explicit) return id;
+    const root = domTreeRootOf(dom, node.id);
+    let ancestor = root;
+    while (dom.nodes.get(ancestor)?.tag === "#shadow-root") {
+      const host = dom.nodes.get(ancestor)?.parent;
+      if (host == null) break;
+      ancestor = domTreeRootOf(dom, host);
+    }
+    if (dom.nodes.get(ancestor)?.kind === "document") {
+      const match = firstElementWithId(dom, root, explicit);
+      return match?.tag === "form" ? match.id : null;
     }
   }
   let cur = node.parent;
   const seen = new Set<NodeId>();
   while (cur !== null && cur !== undefined && seen.add(cur)) {
     const anc = dom.nodes.get(cur);
-    if (anc === undefined) return null;
+    if (anc === undefined || anc.tag === "#shadow-root") return null;
     if (anc.tag === "form") return cur;
     cur = anc.parent;
   }
@@ -372,11 +346,11 @@ export function radioGroupPeers(dom: DomTree, node: DomNode): NodeId[] {
   if (name === undefined || name === "") return [];
   const owner = ownerFormOf(dom, node);
   const out: NodeId[] = [];
-  for (const [id, n] of dom.nodes) {
-    if (n?.tag !== "input" || inputType(n) !== "radio" || id === node.id) continue;
+  for (const n of elementsInDomTree(dom, domTreeRootOf(dom, node.id))) {
+    if (n.tag !== "input" || inputType(n) !== "radio" || n.id === node.id) continue;
     if (attr(n, "name") !== name) continue;
     if (ownerFormOf(dom, n) !== owner) continue;
-    out.push(id);
+    out.push(n.id);
   }
   return out;
 }
@@ -487,9 +461,13 @@ function stepScale(type: string): number {
   }
 }
 
-/** Spec-lite email: one @, non-empty labels, dot in the domain (HTML's
- * willful violation regex trimmed to a readable subset). */
-const EMAIL_RE = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+$/;
+const EMAIL_RE = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+
+function emailValues(node: DomNode, value: string): string[] {
+  return hasAttr(node, "multiple")
+    ? value.split(",").map((address) => address.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, ""))
+    : [value];
+}
 
 function isAbsoluteUrl(value: string): boolean {
   try {
@@ -501,16 +479,13 @@ function isAbsoluteUrl(value: string): boolean {
   }
 }
 
-/** JS-regex full match (pattern attr wraps as `^(?:…)$` per HTML). */
-function fullMatch(pattern: string, value: string): boolean {
+function hasPatternMismatch(pattern: string, values: readonly string[]): boolean {
   try {
-    return new RegExp(`^(?:${pattern})$`, "v").test(value);
+    const source = new RegExp(pattern, "v").source;
+    const matcher = new RegExp(`^(?:${source})$`, "v");
+    return values.some((value) => !matcher.test(value));
   } catch {
-    try {
-      return new RegExp(`^(?:${pattern})$`, "u").test(value);
-    } catch {
-      return false; // an uncompilable pattern never matches (spec: skipped).
-    }
+    return false;
   }
 }
 
@@ -538,8 +513,7 @@ function isValid(f: ValidityFlags): boolean {
 }
 
 function formHasInvalidControl(dom: DomTree, form: DomNode): boolean {
-  for (const [, n] of dom.nodes) {
-    if (n === undefined || n.kind !== "element") continue;
+  for (const n of elementsInDomTree(dom, domTreeRootOf(dom, form.id))) {
     if (ownerFormOf(dom, n) !== form.id) continue;
     if (!willValidate(dom, n)) continue;
     if (!isValid(computeValidity(dom, n))) return true;
@@ -581,13 +555,11 @@ export function matchesDefault(dom: DomTree, node: DomNode): boolean {
 function isDefaultButton(dom: DomTree, node: DomNode): boolean {
   const form = ownerFormOf(dom, node);
   if (form === null) return false;
-  for (const [id, n] of dom.nodes) {
-    if (n?.kind !== "element") continue;
+  for (const n of elementsInDomTree(dom, domTreeRootOf(dom, node.id))) {
     const isSubmitter =
       (n.tag === "input" && ["submit", "image"].includes(inputType(n))) ||
       (n.tag === "button" && ["", "submit"].includes((attr(n, "type") ?? "submit").toLowerCase()));
-    if (!isSubmitter) continue;
-    return ownerFormOf(dom, n) === form && id === node.id;
+    if (isSubmitter && ownerFormOf(dom, n) === form) return n.id === node.id;
   }
   return false;
 }

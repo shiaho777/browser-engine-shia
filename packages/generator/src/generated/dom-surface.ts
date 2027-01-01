@@ -95,6 +95,13 @@ export interface DocumentFragment extends Node {
   querySelector(selectors: string): Element | null;
 }
 
+/** Guest-visible `DocumentType` interface (generated from the IDL table). */
+export interface DocumentType extends Node {
+  readonly name: string;
+  readonly publicId: string;
+  readonly systemId: string;
+}
+
 /** Guest-visible `Element` interface (generated from the IDL table). */
 export interface Element extends Node {
   readonly tagName: string;
@@ -143,6 +150,7 @@ export interface Element extends Node {
 /** Guest-visible `Document` interface (generated from the IDL table). */
 export interface Document extends Node {
   readonly documentElement: Element | null;
+  readonly doctype: DocumentType | null;
   body: HTMLElement | null;
   readonly head: HTMLElement | null;
   title: string;
@@ -253,6 +261,7 @@ export interface DOMTokenList {
   value: string;
   item(index: number): string | null;
   contains(token: string): boolean;
+  supports(token: string): boolean;
   add(token: string): void;
   remove(token: string): void;
   toggle(token: string): boolean;
@@ -313,6 +322,50 @@ export interface HTMLImageElement extends HTMLElement {
   readonly naturalHeight: number;
   readonly complete: boolean;
   loading: string;
+  decode(): Promise<void>;
+}
+
+/** Guest-visible `SVGElement` interface (generated from the IDL table). */
+export interface SVGElement extends Element {
+  readonly ownerSVGElement: SVGElement | null;
+  readonly viewportElement: SVGElement | null;
+}
+
+/** Guest-visible `SVGGraphicsElement` interface (generated from the IDL table). */
+export interface SVGGraphicsElement extends SVGElement {
+  getBBox(): DOMRect;
+}
+
+/** Guest-visible `SVGAnimatedString` interface (generated from the IDL table). */
+export interface SVGAnimatedString {
+  baseVal: string;
+  readonly animVal: string;
+}
+
+/** Guest-visible `SVGLength` interface (generated from the IDL table). */
+export interface SVGLength {
+  readonly unitType: number;
+  value: number;
+  valueInSpecifiedUnits: number;
+  valueAsString: string;
+  newValueSpecifiedUnits(unitType: number, valueInSpecifiedUnits: number): void;
+  convertToSpecifiedUnits(unitType: number): void;
+}
+
+/** Guest-visible `SVGAnimatedLength` interface (generated from the IDL table). */
+export interface SVGAnimatedLength {
+  readonly baseVal: SVGLength;
+  readonly animVal: SVGLength;
+}
+
+/** Guest-visible `SVGImageElement` interface (generated from the IDL table). */
+export interface SVGImageElement extends SVGGraphicsElement {
+  readonly href: SVGAnimatedString;
+  readonly x: SVGAnimatedLength;
+  readonly y: SVGAnimatedLength;
+  readonly width: SVGAnimatedLength;
+  readonly height: SVGAnimatedLength;
+  decode(): Promise<void>;
 }
 
 /** Guest-visible `HTMLButtonElement` interface (generated from the IDL table). */
@@ -421,9 +474,14 @@ export interface HTMLScriptElement extends HTMLElement {
 export interface HTMLLinkElement extends HTMLElement {
   href: string;
   rel: string;
+  readonly relList: DOMTokenList;
   type: string;
   media: string;
   disabled: boolean;
+  as: string;
+  imageSrcset: string;
+  imageSizes: string;
+  fetchPriority: string;
 }
 
 /** Guest-visible `Window` interface (generated from the IDL table). */
@@ -1096,6 +1154,15 @@ export const DOM_SURFACE: readonly InterfaceDescriptor[] = [
     ],
   },
   {
+    name: "DocumentType",
+    inherits: "Node",
+    members: [
+      { kind: "attribute", name: "name", readonly: true },
+      { kind: "attribute", name: "publicId", readonly: true },
+      { kind: "attribute", name: "systemId", readonly: true },
+    ],
+  },
+  {
     name: "Element",
     inherits: "Node",
     members: [
@@ -1147,6 +1214,7 @@ export const DOM_SURFACE: readonly InterfaceDescriptor[] = [
     inherits: "Node",
     members: [
       { kind: "attribute", name: "documentElement", readonly: true },
+      { kind: "attribute", name: "doctype", readonly: true },
       { kind: "attribute", name: "body", readonly: false },
       { kind: "attribute", name: "head", readonly: true },
       { kind: "attribute", name: "title", readonly: false },
@@ -1273,6 +1341,7 @@ export const DOM_SURFACE: readonly InterfaceDescriptor[] = [
       { kind: "attribute", name: "value", readonly: false },
       { kind: "operation", name: "item", args: ["index"] },
       { kind: "operation", name: "contains", args: ["token"] },
+      { kind: "operation", name: "supports", args: ["token"] },
       { kind: "operation", name: "add", args: ["token"] },
       { kind: "operation", name: "remove", args: ["token"] },
       { kind: "operation", name: "toggle", args: ["token"] },
@@ -1347,6 +1416,62 @@ export const DOM_SURFACE: readonly InterfaceDescriptor[] = [
       { kind: "attribute", name: "naturalHeight", readonly: true },
       { kind: "attribute", name: "complete", readonly: true },
       { kind: "attribute", name: "loading", readonly: false },
+      { kind: "operation", name: "decode", args: [] },
+    ],
+  },
+  {
+    name: "SVGElement",
+    inherits: "Element",
+    members: [
+      { kind: "attribute", name: "ownerSVGElement", readonly: true },
+      { kind: "attribute", name: "viewportElement", readonly: true },
+    ],
+  },
+  {
+    name: "SVGGraphicsElement",
+    inherits: "SVGElement",
+    members: [
+      { kind: "operation", name: "getBBox", args: [] },
+    ],
+  },
+  {
+    name: "SVGAnimatedString",
+    inherits: null,
+    members: [
+      { kind: "attribute", name: "baseVal", readonly: false },
+      { kind: "attribute", name: "animVal", readonly: true },
+    ],
+  },
+  {
+    name: "SVGLength",
+    inherits: null,
+    members: [
+      { kind: "attribute", name: "unitType", readonly: true },
+      { kind: "attribute", name: "value", readonly: false },
+      { kind: "attribute", name: "valueInSpecifiedUnits", readonly: false },
+      { kind: "attribute", name: "valueAsString", readonly: false },
+      { kind: "operation", name: "newValueSpecifiedUnits", args: ["unitType", "valueInSpecifiedUnits"] },
+      { kind: "operation", name: "convertToSpecifiedUnits", args: ["unitType"] },
+    ],
+  },
+  {
+    name: "SVGAnimatedLength",
+    inherits: null,
+    members: [
+      { kind: "attribute", name: "baseVal", readonly: true },
+      { kind: "attribute", name: "animVal", readonly: true },
+    ],
+  },
+  {
+    name: "SVGImageElement",
+    inherits: "SVGGraphicsElement",
+    members: [
+      { kind: "attribute", name: "href", readonly: true },
+      { kind: "attribute", name: "x", readonly: true },
+      { kind: "attribute", name: "y", readonly: true },
+      { kind: "attribute", name: "width", readonly: true },
+      { kind: "attribute", name: "height", readonly: true },
+      { kind: "operation", name: "decode", args: [] },
     ],
   },
   {
@@ -1481,9 +1606,14 @@ export const DOM_SURFACE: readonly InterfaceDescriptor[] = [
     members: [
       { kind: "attribute", name: "href", readonly: false },
       { kind: "attribute", name: "rel", readonly: false },
+      { kind: "attribute", name: "relList", readonly: true },
       { kind: "attribute", name: "type", readonly: false },
       { kind: "attribute", name: "media", readonly: false },
       { kind: "attribute", name: "disabled", readonly: false },
+      { kind: "attribute", name: "as", readonly: false },
+      { kind: "attribute", name: "imageSrcset", readonly: false },
+      { kind: "attribute", name: "imageSizes", readonly: false },
+      { kind: "attribute", name: "fetchPriority", readonly: false },
     ],
   },
   {
@@ -2220,6 +2350,7 @@ export const DOM_INTERFACE_NAMES: readonly string[] = [
   "Text",
   "Comment",
   "DocumentFragment",
+  "DocumentType",
   "Element",
   "Document",
   "HTMLElement",
@@ -2237,6 +2368,12 @@ export const DOM_INTERFACE_NAMES: readonly string[] = [
   "HTMLParagraphElement",
   "HTMLHeadingElement",
   "HTMLImageElement",
+  "SVGElement",
+  "SVGGraphicsElement",
+  "SVGAnimatedString",
+  "SVGLength",
+  "SVGAnimatedLength",
+  "SVGImageElement",
   "HTMLButtonElement",
   "HTMLLabelElement",
   "HTMLSelectElement",

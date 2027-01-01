@@ -13,7 +13,7 @@
  * keywords, `<color>`, `<length>`, `<length>`-or-keyword, and a 1-to-4 edge
  * quad of `<length>` (the `margin` shorthand).
  */
-import type { Px } from "@browser-engine/ir";
+import type { Px, SpecifiedCalc, SpecifiedLength } from "@browser-engine/ir";
 
 /**
  * A computed length that may instead be the keyword `auto` (e.g. `width`,
@@ -27,7 +27,12 @@ export type LengthOrAuto = Px | "auto";
  * `none` for max-*). Shared so the sizing rows and the generated field types
  * name one type.
  */
-export type LengthSizing = Px | "auto" | "none";
+export type LengthSizing = Px | "auto" | "none" | "min-content" | "max-content" | "fit-content" | "stretch" | "-webkit-fill-available";
+export type LengthPercentagePairOrAuto = "auto" | {
+  readonly horizontal: Px | SpecifiedLength | SpecifiedCalc;
+  readonly vertical: Px | SpecifiedLength | SpecifiedCalc;
+};
+export type DecorationThickness = Px | SpecifiedLength | SpecifiedCalc | "auto" | "from-font";
 
 /**
  * A resolved CSS `transform`: a 2D affine matrix `[a, b, c, d, e, f]`, or the
@@ -37,6 +42,7 @@ export type LengthSizing = Px | "auto" | "none";
  */
 export type TransformValue =
   | readonly [number, number, number, number, number, number]
+  | readonly [number, number, number, number, number, number, number, number, number, number]
   | "none";
 
 /** Parse `value` as one of a fixed set of `keywords` (e.g. `display`). */
@@ -53,12 +59,15 @@ export interface ColorGrammar {
 /** Parse `value` as a single `<length>` (Phase 1: `<number>px` or bare `0`). */
 export interface LengthGrammar {
   readonly kind: "length";
+  readonly allowPercentage?: false;
+  readonly nonnegative?: true;
 }
 
 /** Parse `value` as a `<length>` OR one of `keywords` (e.g. `width: auto`). */
 export interface LengthOrKeywordGrammar {
   readonly kind: "length-or-keyword";
   readonly keywords: readonly string[];
+  readonly nonnegative?: true;
 }
 
 /** Parse `value` as a 1-to-4 `<length>` quad expanded to four edges (`margin`). */
@@ -114,7 +123,31 @@ export type ValueGrammar =
   | IntegerGrammar
   | NumberGrammar
   | TransformGrammar
-  | StringGrammar;
+  | StringGrammar
+  | { readonly kind: "line-width" }
+  | { readonly kind: "time-list"; readonly allowNegative: boolean; readonly allowAuto?: boolean }
+  | { readonly kind: "keyword-list"; readonly keywords: readonly string[] }
+  | { readonly kind: "keyword-set"; readonly keywords: readonly string[]; readonly exclusive?: readonly string[];
+      readonly groups?: readonly (readonly string[])[] }
+  | { readonly kind: "animation-name-list" }
+  | { readonly kind: "animation-iteration-list" }
+  | { readonly kind: "animation-timeline-list" }
+  | { readonly kind: "animation-range-list"; readonly end?: boolean }
+  | { readonly kind: "timeline-name-list"; readonly scope?: boolean }
+  | { readonly kind: "view-timeline-inset-list" }
+  | { readonly kind: "nonnegative-length-pair" }
+  | { readonly kind: "length-percentage-pair-auto" }
+  | { readonly kind: "overflow-clip-margin" }
+  | { readonly kind: "white-space" }
+  | { readonly kind: "white-space-trim" }
+  | { readonly kind: "text-wrap" }
+  | { readonly kind: "font-style" }
+  | { readonly kind: "line-height" }
+  | { readonly kind: "zoom" }
+  | { readonly kind: "background-repeat" }
+  | { readonly kind: "touch-action" }
+  | { readonly kind: "list-style-type" }
+  | { readonly kind: "list-style-image" };
 
 // ---- ergonomic constructors for the data table ----------------------------
 
@@ -129,8 +162,8 @@ export function color(): ColorGrammar {
 }
 
 /** `length()` — a single `<length>` grammar. */
-export function length(): LengthGrammar {
-  return { kind: "length" };
+export function length(nonnegative = false): LengthGrammar {
+  return nonnegative ? { kind: "length", nonnegative: true } : { kind: "length" };
 }
 
 /** `lengthOr("auto")` — a `<length>` or one of the given keywords. */

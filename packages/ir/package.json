@@ -6,7 +6,9 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/index.js",
+    "./dom": "./dist/dom.js",
+    "./video-ring": "./dist/video-ring.js"
   },
   "scripts": {
     "build": "tsc --build",

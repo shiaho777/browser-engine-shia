@@ -88,16 +88,21 @@
  * exports {@link stylesheetsEquivalent} as the shared structural-equality oracle
  * so the parser and the property test agree on one definition of "equivalent".
  */
-import { deepFreeze } from "@browser-engine/ir";
+import { deepFreeze, readCssIdentifier, readCssString, readCssUrl, serializeCssString, splitCssAtTopLevel } from "@browser-engine/ir";
 import type {
   Declaration,
   FontFaceRule,
+  KeyframeBlock,
+  KeyframeOffset,
+  KeyframesRule,
   Selector,
   Specificity,
+  StyleImport,
+  PropertyRegistration,
   StyleRule,
   StyleSheet,
 } from "@browser-engine/ir";
-import { PROPERTY_PARSERS, parsePropertyValue } from "@browser-engine/generator";
+import { PROPERTY_PARSERS, defineCustomProperty, parsePropertySyntax, shorthandLonghands, supportsCssDeclaration } from "@browser-engine/generator";
 import { DEFAULT_MEDIA_ENVIRONMENT, mediaQueryListMatches, serializeMediaQueryList } from "./media-query.js";
 import type { MediaEnvironment } from "./media-query.js";
 export type { MediaEnvironment };
@@ -119,12 +124,24 @@ export const PACKAGE_NAME = "@browser-engine/css-parser" as const;
  * @returns a frozen, branded {@link StyleSheet}.
  */
 export function parseCss(source: Uint8Array, env: MediaEnvironment = DEFAULT_MEDIA_ENVIRONMENT): StyleSheet {
-  const css = new TextDecoder("utf-8").decode(source);
-  const { rules, layerOrder, fontFaces } = parseRulesWithLayers(stripComments(css), env);
+  return parseDecodedCss(new TextDecoder("utf-8").decode(source), env);
+}
+
+export function parseCssText(source: string, env: MediaEnvironment = DEFAULT_MEDIA_ENVIRONMENT): StyleSheet {
+  const text = source.charCodeAt(0) === 0xfeff ? source.slice(1) : source;
+  return parseDecodedCss(text.replace(/[\ud800-\udfff]/gu, "\ufffd"), env);
+}
+
+function parseDecodedCss(css: string, env: MediaEnvironment): StyleSheet {
+  const { rules, layerOrder, fontFaces, imports, namespaces, propertyRegistrations, keyframes } = parseRulesWithLayers(stripComments(css), env);
   const sheet = {
     rules,
     ...(layerOrder.length > 0 ? { layerOrder } : {}),
     ...(fontFaces.length > 0 ? { fontFaces } : {}),
+    ...(imports.length > 0 ? { imports } : {}),
+    ...(namespaces.size > 0 ? { namespaces } : {}),
+    ...(propertyRegistrations.length > 0 ? { propertyRegistrations } : {}),
+    ...(keyframes.length > 0 ? { keyframes } : {}),
   } as unknown as StyleSheet;
   return deepFreeze(sheet);
 }
@@ -183,7 +200,31 @@ export function serializeRule(rule: StyleRule): string {
  * @returns valid CSS text; the empty string for a stylesheet with no rules.
  */
 export function serializeStylesheet(sheet: StyleSheet): string {
-  return sheet.rules.map(serializeRule).join("\n\n");
+  const namespaces = [...(sheet.namespaces ?? [])].map(([prefix, uri]) =>
+    `@namespace ${prefix === "" ? "" : prefix + " "}${serializeCssString(uri ?? "")};`);
+  return [...(sheet.imports?.map(serializeStyleImport) ?? []), ...namespaces,
+    ...(sheet.propertyRegistrations?.map(serializePropertyRegistration) ?? []),
+    ...(sheet.keyframes?.map(serializeKeyframes) ?? []), ...sheet.rules.map(serializeRule)].join("\n\n");
+}
+
+function serializeKeyframes(rule: KeyframesRule): string {
+  const frames = rule.frames.map(frame => `${serializeKeyframeSelectors(frame.offsets)} { ${
+    frame.declarations.map(declaration => `${serializeDeclaration(declaration)};`).join(" ")} }`);
+  const keyframes = `@keyframes ${serializeCssString(rule.name)} { ${frames.join(" ")} }`;
+  return rule.layer === undefined ? keyframes : `@layer ${rule.layer.join(".")} { ${keyframes} }`;
+}
+
+export function serializePropertyRegistration(registration: PropertyRegistration): string {
+  const name = [...registration.name].map((character) => /[a-z0-9_-]/i.test(character)
+    ? character : `\\${character.codePointAt(0)!.toString(16)} `).join("");
+  const initial = registration.initialValue === undefined ? "" : ` initial-value: ${registration.initialValue};`;
+  return `@property ${name} { syntax: ${serializeCssString(registration.syntax)}; inherits: ${registration.inherits};${initial} }`;
+}
+
+export function serializeStyleImport(rule: StyleImport): string {
+  const layer = rule.layer === null ? "" : rule.layer === "" ? " layer" : " layer(" + rule.layer + ")";
+  const supports = rule.supports === null ? "" : " supports(" + rule.supports + ")";
+  return "@import url(" + serializeCssString(rule.href) + ")" + layer + supports + (rule.media ? " " + rule.media : "") + ";";
 }
 
 // ---------------------------------------------------------------------------
@@ -229,6 +270,10 @@ function rulesEqual(a: StyleRule, b: StyleRule): boolean {
  * so the property test in task 5.6 asserts the exact same definition.
  */
 export function stylesheetsEquivalent(a: StyleSheet, b: StyleSheet): boolean {
+  if (JSON.stringify(a.imports ?? []) !== JSON.stringify(b.imports ?? [])) return false;
+  if (JSON.stringify([...(a.namespaces ?? [])]) !== JSON.stringify([...(b.namespaces ?? [])])) return false;
+  if (JSON.stringify(a.propertyRegistrations ?? []) !== JSON.stringify(b.propertyRegistrations ?? [])) return false;
+  if (JSON.stringify(a.keyframes ?? []) !== JSON.stringify(b.keyframes ?? [])) return false;
   if (a.rules.length !== b.rules.length) return false;
   for (let i = 0; i < a.rules.length; i += 1) {
     const ra = a.rules[i];
@@ -250,6 +295,10 @@ interface ParseResult {
   readonly rules: StyleRule[];
   readonly layerOrder: (readonly string[])[];
   readonly fontFaces: FontFaceRule[];
+  readonly imports: StyleImport[];
+  readonly namespaces: Map<string, string | null>;
+  readonly propertyRegistrations: PropertyRegistration[];
+  readonly keyframes: KeyframesRule[];
 }
 
 /** Inner per-block parse result: rules plus any nested @font-face rules. */
@@ -265,13 +314,36 @@ interface InnerParseResult {
  */
 function parseRulesWithLayers(input: string, env: MediaEnvironment): ParseResult {
   const layerOrder: (readonly string[])[] = [];
+  const imports: StyleImport[] = [];
+  const namespaces = new Map<string, string | null>();
+  const propertyRegistrations: PropertyRegistration[] = [];
+  const keyframes: KeyframesRule[] = [];
+  let anonymousLayer = 0;
   let order = 0;
 
-  const parse = (text: string, env2: MediaEnvironment, layerPath: readonly string[], depth: number): InnerParseResult => {
+  const parse = (
+    text: string, env2: MediaEnvironment, layerPath: readonly string[], depth: number, scope?: readonly ParsedSelector[],
+    registrationsAllowed = true,
+  ): InnerParseResult => {
     const rules: StyleRule[] = [];
     const fontFaces: FontFaceRule[] = [];
+    if (depth >= 128) return { rules, fontFaces };
     const len = text.length;
     let i = 0;
+    let acceptsImport = depth === 0;
+    let acceptsNamespace = depth === 0;
+
+    const emit = (selectors: readonly ParsedSelector[], declarations: readonly Declaration[]): void => {
+      for (const { selector, specificity } of selectors) {
+        rules.push({ selector: [selector], declarations, specificity, order: order++,
+          layer: layerPath.length > 0 ? layerPath : undefined });
+      }
+    };
+    let pendingDeclarations: Declaration[] = [];
+    const flushDeclarations = (): void => {
+      if (scope !== undefined && pendingDeclarations.length > 0) emit(scope, pendingDeclarations);
+      pendingDeclarations = [];
+    };
 
     while (i < len) {
       const ch = text[i];
@@ -281,10 +353,24 @@ function parseRulesWithLayers(input: string, env: MediaEnvironment): ParseResult
         continue;
       }
 
+      if (scope !== undefined && ch !== "@") {
+        const end = findNestedStyleItemEnd(text, i);
+        if (end === -1 || text[end] !== "{") {
+          const limit = end === -1 ? len : end;
+          pendingDeclarations.push(...parseDeclarations(text.slice(i, limit)));
+          i = limit + 1;
+          continue;
+        }
+      }
+      if (pendingDeclarations.length > 0) flushDeclarations();
+
       if (ch === "@") {
         let j = i + 1;
         while (j < len && isIdentChar(text[j])) j += 1;
-        const name = text.slice(i + 1, j).toLowerCase();
+        const atRule = text.slice(i + 1, j).toLowerCase();
+        const name = scope !== undefined && atRule !== "media" && atRule !== "supports" && atRule !== "layer" ? "" : atRule;
+        if (name !== "import" && name !== "layer" && !(name === "charset" && i === 0)) acceptsImport = false;
+        if (name !== "namespace" && name !== "import" && name !== "layer" && !(name === "charset" && i === 0)) acceptsNamespace = false;
 
         if (name === "media") {
           const braceOpen = findBlockStart(text, j);
@@ -294,9 +380,9 @@ function parseRulesWithLayers(input: string, env: MediaEnvironment): ParseResult
           const blockEnd = braceClose === -1 ? len : braceClose;
           const block = text.slice(braceOpen + 1, blockEnd);
           i = braceClose === -1 ? len : braceClose + 1;
-          if (depth >= 2) continue;
+          if (scope === undefined && depth >= 2) continue;
           if (mediaQueryListMatches(condition, env2)) {
-            const innerResult = parse(block, env2, layerPath, depth + 1);
+            const innerResult = parse(block, env2, layerPath, depth + 1, scope, registrationsAllowed);
             fontFaces.push(...innerResult.fontFaces);
             for (const inner of innerResult.rules) {
               rules.push({
@@ -318,6 +404,7 @@ function parseRulesWithLayers(input: string, env: MediaEnvironment): ParseResult
           const semiIdx = findTopLevelSemicolon(text, j);
 
           if (braceOpen !== -1 && (semiIdx === -1 || braceOpen < semiIdx)) {
+            acceptsImport = false;
             // @layer <name> { <rules> }
             const layerName = text.slice(j, braceOpen).trim();
             const braceClose = findBlockEnd(text, braceOpen + 1);
@@ -328,14 +415,14 @@ function parseRulesWithLayers(input: string, env: MediaEnvironment): ParseResult
             // Parse the layer name (may be dotted: "outer.inner").
             const innerLayerPath = layerName.length > 0
               ? [...layerPath, ...layerName.split(".").map((s) => s.trim()).filter((s) => s.length > 0)]
-              : layerPath;
+              : [...layerPath, "\u0000layer:" + anonymousLayer++];
 
             // Register the layer in the order list.
             if (innerLayerPath.length > 0 && !layerOrder.some((lp) => lp.join(".") === innerLayerPath.join("."))) {
               layerOrder.push(innerLayerPath);
             }
 
-            const innerResult = parse(block, env2, innerLayerPath, depth + 1);
+            const innerResult = parse(block, env2, innerLayerPath, depth + 1, scope, registrationsAllowed);
             fontFaces.push(...innerResult.fontFaces);
             for (const inner of innerResult.rules) {
               rules.push({
@@ -353,6 +440,7 @@ function parseRulesWithLayers(input: string, env: MediaEnvironment): ParseResult
           if (semiIdx !== -1) {
             const names = text.slice(j, semiIdx).trim();
             i = semiIdx + 1;
+            if (scope !== undefined) continue;
             if (names.length > 0) {
               for (const part of names.split(",")) {
                 const trimmed = part.trim();
@@ -383,9 +471,9 @@ function parseRulesWithLayers(input: string, env: MediaEnvironment): ParseResult
           const blockEnd = braceClose === -1 ? len : braceClose;
           const block = text.slice(braceOpen + 1, blockEnd);
           i = braceClose === -1 ? len : braceClose + 1;
-          if (depth >= 2) continue;
+          if (scope === undefined && depth >= 2) continue;
           if (supportsConditionMatches(condition)) {
-            const innerResult = parse(block, env2, layerPath, depth + 1);
+            const innerResult = parse(block, env2, layerPath, depth + 1, scope, registrationsAllowed);
             fontFaces.push(...innerResult.fontFaces);
             for (const inner of innerResult.rules) {
               rules.push({
@@ -401,44 +489,30 @@ function parseRulesWithLayers(input: string, env: MediaEnvironment): ParseResult
         }
 
         if (name === "import") {
-          // @import "url" | @import url("url") [media-query-list];
-          // Resolve the import eagerly — the caller (stylesheets.ts) handles
-          // external fetch. Here we just store the import directive by
-          // emitting it as a special rule that the pipeline can consume.
-          // For now, @import without a media condition is a no-op pass-through;
-          // with a media condition, we evaluate it like @media.
           const semiIdx = findTopLevelSemicolon(text, j);
-          if (semiIdx === -1) { i = len; continue; }
-          const importArgs = text.slice(j, semiIdx).trim();
-          i = semiIdx + 1;
-
-          // Extract the URL and optional media query.
-          const urlMatch = importArgs.match(/^url\(\s*["']?([^"')]+)["']?\s*\)/) ?? importArgs.match(/^["']([^"']+)["']/);
-          if (urlMatch && urlMatch[1]) {
-            // The URL is consumed by the pipeline's stylesheet loader, not
-            // by the parser. Any trailing media condition is evaluated to
-            // decide whether the import is active, but since the loader
-            // handles actual fetching, we just skip the directive here.
-            // The media condition (if any) after the URL:
-            const mediaPart = importArgs.slice(urlMatch[0].length).trim();
-            if (mediaPart.length > 0 && !mediaQueryListMatches(mediaPart, env2)) {
-              continue; // Import not active for this media.
-            }
-            // Active import — the loader in stylesheets.ts picks it up.
+          const braceOpen = findBlockStart(text, j);
+          if (braceOpen !== -1 && (semiIdx === -1 || braceOpen < semiIdx)) {
+            i = (findBlockEnd(text, braceOpen + 1) + 1) || len;
+            continue;
           }
+          if (acceptsImport) {
+            const directive = parseStyleImport(text.slice(i, semiIdx === -1 ? len : semiIdx + 1));
+            if (directive !== null) {
+              layerOrder.push(["\u0000import-slot:" + imports.length]);
+              imports.push(directive);
+            }
+          }
+          i = semiIdx === -1 ? len : semiIdx + 1;
           continue;
         }
 
         if (name === "keyframes" || name === "-webkit-keyframes") {
-          // @keyframes <name> { <keyframe-rules> }
-          // Store the keyframes block for the animation system. The parser
-          // passes it through as-is; the cascade/paint stages consume it
-          // when animation-name references it. For now, skip the block
-          // (animations are not wired end-to-end yet).
           const braceOpen = findBlockStart(text, j);
           if (braceOpen === -1) break;
           const braceClose = findBlockEnd(text, braceOpen + 1);
           i = braceClose === -1 ? len : braceClose + 1;
+          const rule = parseKeyframes(text.slice(j, braceOpen).trim(), text.slice(braceOpen + 1, braceClose === -1 ? len : braceClose));
+          if (rule !== null) keyframes.push(layerPath.length === 0 ? rule : { ...rule, layer: layerPath });
           continue;
         }
 
@@ -475,8 +549,22 @@ function parseRulesWithLayers(input: string, env: MediaEnvironment): ParseResult
         }
 
         if (name === "namespace") {
-          // @namespace prefix "url"; — XML namespace, skip.
           const semiIdx = findTopLevelSemicolon(text, j);
+          const braceIdx = findBlockStart(text, j);
+          if (braceIdx !== -1 && (semiIdx === -1 || braceIdx < semiIdx)) {
+            const close = findBlockEnd(text, braceIdx + 1);
+            i = close === -1 ? len : close + 1;
+            continue;
+          }
+          if (acceptsNamespace) {
+            const prelude = text.slice(j, semiIdx === -1 ? len : semiIdx).trim();
+            const prefix = /^([_a-zA-Z-][\w-]*)\s+/.exec(prelude);
+            const value = prefix === null || /^url\s*\(/i.test(prelude) ? prelude : prelude.slice(prefix[0].length);
+            const url = readCssUrl(value, 0) ?? readCssString(value, 0);
+            if (url !== null && value.slice(url.end).trim() === "") {
+              namespaces.set(value === prelude ? "" : prefix?.[1] ?? "", url.text || null);
+            }
+          }
           i = semiIdx === -1 ? len : semiIdx + 1;
           continue;
         }
@@ -500,10 +588,18 @@ function parseRulesWithLayers(input: string, env: MediaEnvironment): ParseResult
         }
 
         if (name === "property") {
-          // @property <name> { <declarations> } — CSS Houdini, skip.
           const braceOpen = findBlockStart(text, j);
-          if (braceOpen === -1) { i = len; continue; }
+          const semiIdx = findTopLevelSemicolon(text, j);
+          if (braceOpen === -1 || (semiIdx !== -1 && semiIdx < braceOpen)) {
+            i = semiIdx === -1 ? len : semiIdx + 1;
+            continue;
+          }
           const braceClose = findBlockEnd(text, braceOpen + 1);
+          if (registrationsAllowed) {
+            const registration = parsePropertyRegistration(text.slice(j, braceOpen).trim(),
+              text.slice(braceOpen + 1, braceClose === -1 ? len : braceClose));
+            if (registration !== null) propertyRegistrations.push(registration);
+          }
           i = braceClose === -1 ? len : braceClose + 1;
           continue;
         }
@@ -521,7 +617,7 @@ function parseRulesWithLayers(input: string, env: MediaEnvironment): ParseResult
           i = braceClose === -1 ? len : braceClose + 1;
           if (depth >= 2) continue;
           // Container queries: include rules (no container dimension tracking).
-          const innerResult = parse(block, env2, layerPath, depth + 1);
+          const innerResult = parse(block, env2, layerPath, depth + 1, undefined, false);
           fontFaces.push(...innerResult.fontFaces);
           for (const inner of innerResult.rules) {
             rules.push({
@@ -554,6 +650,8 @@ function parseRulesWithLayers(input: string, env: MediaEnvironment): ParseResult
       }
 
       // A qualified rule.
+      acceptsImport = false;
+      acceptsNamespace = false;
       const braceOpen = findBlockStart(text, i);
       if (braceOpen === -1) {
         break;
@@ -564,25 +662,197 @@ function parseRulesWithLayers(input: string, env: MediaEnvironment): ParseResult
       const block = text.slice(braceOpen + 1, blockEnd);
       i = braceClose === -1 ? len : braceClose + 1;
 
-      const selectors = parseSelectorList(prelude);
+      const selectors = scope === undefined ? parseSelectorList(prelude, namespaces) : parseNestedSelectors(prelude, scope, namespaces);
       if (selectors.length === 0) continue;
-      const declarations = parseDeclarations(block);
-      for (const { selector, specificity } of selectors) {
-        rules.push({
-          selector: [selector],
-          declarations,
-          specificity,
-          order: order++,
-          layer: layerPath.length > 0 ? layerPath : undefined,
-        });
+      if (block.includes("{")) {
+        const nested = parse(block, env2, layerPath, depth + 1, selectors, registrationsAllowed);
+        rules.push(...nested.rules);
+        fontFaces.push(...nested.fontFaces);
+      } else {
+        emit(selectors, parseDeclarations(block));
       }
     }
 
+    if (pendingDeclarations.length > 0) flushDeclarations();
     return { rules, fontFaces };
   };
 
   const { rules, fontFaces } = parse(input, env, [], 0);
-  return { rules, layerOrder, fontFaces };
+  return { rules, layerOrder, fontFaces, imports, namespaces, propertyRegistrations, keyframes };
+}
+
+function parseKeyframes(prelude: string, block: string): KeyframesRule | null {
+  const quoted = readCssString(prelude, 0);
+  const name = quoted ?? readCssIdentifier(prelude, 0);
+  if (name === null || name.text === "" || name.end !== prelude.length ||
+      quoted === null && /^(?:none|initial|inherit|unset|revert|revert-layer|default)$/i.test(name.text)) return null;
+  const frames: KeyframeBlock[] = [];
+  for (let index = 0; index < block.length;) {
+    const open = findBlockStart(block, index);
+    if (open === -1) break;
+    const close = findBlockEnd(block, open + 1);
+    const end = close === -1 ? block.length : close;
+    const offsets = parseKeyframeSelectors(block.slice(index, open));
+    if (offsets !== null) {
+      const declarations = parseDeclarations(block.slice(open + 1, end)).filter(declaration => !declaration.important);
+      frames.push({ offsets, declarations });
+    }
+    index = Math.min(end + 1, block.length);
+  }
+  return { name: name.text, frames };
+}
+
+export function parseKeyframeSelectors(source: string): KeyframeOffset[] | null {
+  const selectors = splitCssAtTopLevel(source, ",");
+  const offsets: KeyframeOffset[] = [];
+  for (const selector of selectors) {
+    const token = selector.trim().toLowerCase();
+    if (token === "from" || token === "to") {
+      offsets.push(token === "from" ? 0 : 1);
+      continue;
+    }
+    const position = /^(?:(cover|contain|entry(?:-crossing)?|exit(?:-crossing)?|scroll)\s+)?([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)%$/.exec(token);
+    if (position === null) return null;
+    const offset = Number(position[2]) / 100;
+    if (offset < 0 || offset > 1) return null;
+    offsets.push(position[1] === undefined ? offset : { range: position[1], offset });
+  }
+  return offsets.length === 0 ? null : offsets;
+}
+
+export function serializeKeyframeSelectors(offsets: readonly KeyframeOffset[]): string {
+  const percentage = (offset: number): string => `${Number((offset * 100).toPrecision(15))}%`;
+  return offsets.map(offset => typeof offset === "number" ? percentage(offset) : `${offset.range} ${percentage(offset.offset)}`).join(", ");
+}
+
+export function parseKeyframeBlock(source: string): KeyframeBlock | null {
+  source = stripComments(source);
+  const open = findBlockStart(source, 0);
+  if (open === -1) return null;
+  const close = findBlockEnd(source, open + 1);
+  if (close === -1 || source.slice(close + 1).trim() !== "") return null;
+  const offsets = parseKeyframeSelectors(source.slice(0, open));
+  if (offsets === null) return null;
+  return { offsets, declarations: parseDeclarations(source.slice(open + 1, close)).filter(declaration => !declaration.important) };
+}
+
+function parsePropertyRegistration(prelude: string, block: string): PropertyRegistration | null {
+  const name = readCssIdentifier(prelude, 0);
+  if (name === null || name.end !== prelude.length) return null;
+  let syntax = "*";
+  let inherits = true;
+  let initialValue: string | undefined;
+  for (const part of splitCssAtTopLevel(block, ";")) {
+    const colon = part.indexOf(":");
+    if (colon < 0) continue;
+    const value = part.slice(colon + 1).trim();
+    if (/!\s*important$/i.test(value)) continue;
+    switch (part.slice(0, colon).trim().toLowerCase()) {
+      case "syntax": {
+        const token = readCssString(value, 0);
+        if (token !== null && token.end === value.length && value.length > 1 && value.at(-1) === value[0] &&
+            parsePropertySyntax(token.text) !== undefined) syntax = token.text;
+        break;
+      }
+      case "inherits": {
+        const keyword = value.toLowerCase();
+        if (keyword === "true" || keyword === "false") inherits = keyword === "true";
+        break;
+      }
+      case "initial-value":
+        initialValue = value;
+        break;
+    }
+  }
+  return defineCustomProperty(name.text, syntax, inherits, initialValue);
+}
+
+export function styleImportLayer(rule: StyleImport, index: number): readonly string[] | undefined {
+  return rule.layer === null ? undefined : rule.layer === "" ? ["\u0000import-layer:" + index] : rule.layer.split(".");
+}
+
+export function styleImportSlot(layer: readonly string[]): number | undefined {
+  const slot = layer[0];
+  if (layer.length === 1 && slot?.startsWith("\u0000import-slot:")) return Number(slot.slice("\u0000import-slot:".length));
+  return undefined;
+}
+
+export function importSupports(rule: StyleImport): boolean {
+  if (rule.supports === null) return true;
+  return supportsConditionMatches(rule.supports) || supportsConditionMatches("(" + rule.supports + ")");
+}
+
+export function parseStyleImport(rule: string): StyleImport | null {
+  const header = /^@import(?=\s|["'])\s*/i.exec(rule);
+  if (header === null) return null;
+  const start = header[0].length;
+  const source = readCssString(rule, start) ?? readCssUrl(rule, start);
+  if (source === null) return null;
+  let tail = rule.slice(source.end).trim().replace(/;$/, "").trim();
+  let layer: string | null = null;
+  const named = /^layer\(\s*([-_a-z][-\w]*(?:\s*\.\s*[-_a-z][-\w]*)*)\s*\)/i.exec(tail);
+  if (named !== null) {
+    layer = named[1]!.replace(/\s/g, "");
+    tail = tail.slice(named[0].length).trimStart();
+  } else if (/^layer(?:\s|$)/i.test(tail)) {
+    layer = "";
+    tail = tail.slice(5).trimStart();
+  } else if (/^layer\(/i.test(tail)) {
+    const [, ...rest] = splitCssAtTopLevel(tail, ",");
+    return { href: source.text, layer: null, supports: null, media: ["not all", ...rest.map(query => query.trim())].join(", ") };
+  }
+  let supports: string | null = null;
+  if (/^supports\(/i.test(tail)) {
+    const parenthesized = readImportCondition(tail);
+    if (parenthesized === null) return null;
+    supports = parenthesized.text;
+    tail = tail.slice(parenthesized.end).trimStart();
+  }
+  if (/[;{}]/.test(tail)) return null;
+  return { href: source.text, media: tail, supports, layer };
+}
+
+function readImportCondition(input: string): { text: string; end: number } | null {
+  const start = input.indexOf("(") + 1;
+  let depth = 1;
+  for (let i = start; i < input.length; i += 1) {
+    const character = input[i];
+    if (character === '"' || character === "'") {
+      const quoted = readCssString(input, i);
+      if (quoted === null) return null;
+      i = quoted.end - 1;
+    } else if (character === "\\") i += 1;
+    else if (character === "(") depth += 1;
+    else if (character === ")" && --depth === 0) return { text: input.slice(start, i).trim(), end: i + 1 };
+  }
+  return null;
+}
+
+export function splitCssRules(source: string): string[] {
+  const text = stripComments(source);
+  const rules: string[] = [];
+  const stack: string[] = [];
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const character = text[i];
+    if (character === '"' || character === "'") {
+      const quoted = readCssString(text, i);
+      if (quoted !== null) i = quoted.end - 1;
+      continue;
+    }
+    if (character === "\\") { i += 1; continue; }
+    if (character === "(" || character === "[" || character === "{") stack.push(character);
+    const opening = character === ")" ? "(" : character === "]" ? "[" : character === "}" ? "{" : null;
+    if (opening !== null && stack.at(-1) === opening) stack.pop();
+    if (stack.length === 0 && (character === ";" || character === "}")) {
+      const rule = text.slice(start, i + 1).trim();
+      if (rule !== "" && rule !== ";") rules.push(rule);
+      start = i + 1;
+    }
+  }
+  const tail = text.slice(start).trim();
+  if (tail !== "") rules.push(tail);
+  return rules;
 }
 
 /** Find the next top-level semicolon at or after `from`, or -1 if none. */
@@ -593,8 +863,8 @@ function findTopLevelSemicolon(text: string, from: number): number {
   for (let i = from; i < len; i += 1) {
     const ch = text[i];
     if (ch === undefined) break;
+    if (ch === "\\" && i + 1 < len) { i += 1; continue; }
     if (quote !== null) {
-      if (ch === "\\" && i + 1 < len) { i += 1; continue; }
       if (ch === quote) quote = null;
       continue;
     }
@@ -631,6 +901,7 @@ export function supportsConditionMatches(condition: string): boolean {
 function evalSupports(cond: string): boolean {
   // Strip outer parens (but not function-like parens).
   const stripped = stripOuterParens(cond);
+  if (stripped !== cond) return evalSupports(stripped);
 
   // Check for top-level `or` (lowest precedence).
   const orParts = splitTopLevelKeyword(stripped, "or");
@@ -661,6 +932,9 @@ function evalSupportsFeature(feature: string): boolean {
   if (/^selector\(/i.test(trimmed)) {
     return true;
   }
+  const atRule = /^at-rule\(\s*@([-\w]+)\s*\)$/i.exec(trimmed)?.[1]?.toLowerCase();
+  if (atRule !== undefined) return atRule === "import" || atRule === "media" ||
+    atRule === "layer" || atRule === "supports" || atRule === "font-face";
 
   // font-tech(...), font-format(...) — false (no font system).
   if (/^font-tech\(/i.test(trimmed) || /^font-format\(/i.test(trimmed)) {
@@ -678,9 +952,7 @@ function evalSupportsFeature(feature: string): boolean {
     return inner.startsWith("--");
   }
   const prop = inner.slice(0, colonIdx).trim().toLowerCase();
-  // Known property in the engine's property table = supported. A vendor-prefixed
-  // alias whose unprefixed core is known also counts as supported.
-  return Boolean(PROPERTY_PARSERS[prop] || (vendorPrefixToStandard(prop) !== null));
+  return supportsCssDeclaration(vendorPrefixToStandard(prop) ?? prop, inner.slice(colonIdx + 1).replace(/!\s*important\s*$/i, ""));
 }
 
 /** Remove one layer of surrounding parentheses if they wrap the entire string. */
@@ -739,16 +1011,63 @@ interface ParsedSelector {
  * {@link ParsedSelector}. Empty entries (e.g. a trailing comma) are dropped as
  * a recovery step.
  */
-function parseSelectorList(prelude: string): ParsedSelector[] {
+function parseSelectorList(prelude: string, namespaces: ReadonlyMap<string, string | null>): ParsedSelector[] {
   const out: ParsedSelector[] = [];
-  for (const piece of splitTopLevel(prelude, ",")) {
-    const text = collapseWhitespace(piece);
+  for (const piece of splitCssAtTopLevel(prelude, ",")) {
+    let text = collapseWhitespace(piece);
     if (text.length === 0) {
       continue;
     }
-    out.push({ selector: { text }, specificity: computeSpecificity(text) });
+    if (text.includes("&")) {
+      const rewritten = rewriteNestingSelector(text, ":where(:root)");
+      if (rewritten === undefined) continue;
+      text = rewritten.text;
+    }
+    out.push({ selector: { text, ...(namespaces.size > 0 ? { namespaces } : {}) }, specificity: computeSpecificity(text) });
   }
   return out;
+}
+
+const maxExpandedSelectorLength = 65_536;
+
+function rewriteNestingSelector(text: string, anchor: string): { text: string; replaced: boolean } | undefined {
+  let start = 0;
+  let resolved = "";
+  for (let cursor = 0; cursor < text.length; cursor += 1) {
+    const char = text[cursor];
+    if (char === "\\") {
+      cursor += 1;
+      continue;
+    }
+    const quoted = readCssString(text, cursor);
+    if (quoted !== null) {
+      cursor = quoted.end - 1;
+      continue;
+    }
+    if (char !== "&") continue;
+    if (resolved.length + cursor - start + anchor.length > maxExpandedSelectorLength ||
+        readCssIdentifier(text, cursor + 1) !== null) return undefined;
+    resolved += text.slice(start, cursor) + anchor;
+    start = cursor + 1;
+  }
+  return { text: resolved + text.slice(start), replaced: start > 0 };
+}
+
+function parseNestedSelectors(
+  prelude: string, scope: readonly ParsedSelector[], namespaces: ReadonlyMap<string, string | null>,
+): ParsedSelector[] {
+  if (scope.reduce((length, { selector }) => length + selector.text.length + 2, 5) > maxExpandedSelectorLength) return [];
+  const anchor = `:is(${scope.map(({ selector }) => selector.text).join(", ")})`;
+  const selectors: ParsedSelector[] = [];
+  for (const item of splitCssAtTopLevel(prelude, ",")) {
+    const text = item.trim();
+    if (text === "") continue;
+    const rewritten = rewriteNestingSelector(text, anchor);
+    if (rewritten === undefined) continue;
+    const selector = !rewritten.replaced || /^(?:[+>~]|\|\|)/.test(text) ? `${anchor} ${rewritten.text}` : rewritten.text;
+    if (selector.length <= maxExpandedSelectorLength) selectors.push(...parseSelectorList(selector, namespaces));
+  }
+  return selectors;
 }
 
 /**
@@ -765,8 +1084,11 @@ function computeSpecificity(selector: string): Specificity {
   let i = 0;
   const len = selector.length;
 
-  const consumeIdent = (): void => {
-    while (i < len && isIdentChar(selector[i])) i += 1;
+  const consumeIdent = (): string => {
+    const ident = readCssIdentifier(selector, i);
+    if (ident === null) return "";
+    i = ident.end;
+    return ident.text;
   };
 
   while (i < len) {
@@ -789,17 +1111,33 @@ function computeSpecificity(selector: string): Specificity {
       if (i < len) i += 1;
     } else if (ch === ":") {
       if (selector[i + 1] === ":") {
-        // Pseudo-element (`::before`): contributes to c.
+        // Pseudo-element (`::before`): contributes to c. `::slotted()` also
+        // adds its argument; `::part(name)` does not (the name is not a type).
         c += 1;
         i += 2;
-        consumeIdent();
+        const name = consumeIdent().toLowerCase();
+        if (selector[i] === "(") {
+          let depth = 1;
+          const argStart = i + 1;
+          i += 1;
+          while (i < len && depth > 0) {
+            const cc = selector[i];
+            if (cc === "(") depth += 1;
+            else if (cc === ")") depth -= 1;
+            i += 1;
+          }
+          if (name === "slotted") {
+            const innerSpec = computeSpecificity(selector.slice(argStart, i - 1));
+            a += innerSpec[0];
+            b += innerSpec[1];
+            c += innerSpec[2];
+          }
+        }
       } else {
         // Pseudo-class (`:hover`): contributes to b.
         b += 1;
         i += 1;
-        const nameStart = i;
-        consumeIdent();
-        const name = selector.slice(nameStart, i).toLowerCase();
+        const name = consumeIdent().toLowerCase();
         // Skip any functional argument list, e.g. `:nth-child(2n + 1)`. For
         // `:not()` and `:is()`, the CSS Selectors 4 spec says the specificity
         // is the maximum of the argument's specificities. We compute that here.
@@ -813,24 +1151,30 @@ function computeSpecificity(selector: string): Specificity {
             else if (cc === ")") depth -= 1;
             i += 1;
           }
-          // For :not() and :is(), add the inner specificity.
-          if (name === "not" || name === "is") {
-            const arg = selector.slice(argStart, i - 1);
-            const innerSpec = computeSpecificity(arg);
-            a += innerSpec[0];
-            b += innerSpec[1];
-            c += innerSpec[2];
+          if (name === "where" || name === "not" || name === "is" || name === "has") b -= 1;
+          if (name === "not" || name === "is" || name === "has" || name === "host" || name === "host-context") {
+            let strongest: Specificity = [0, 0, 0];
+            for (const argument of splitCssAtTopLevel(selector.slice(argStart, i - 1), ",")) {
+              const current = computeSpecificity(argument);
+              if (current[0] > strongest[0] ||
+                  current[0] === strongest[0] && current[1] > strongest[1] ||
+                  current[0] === strongest[0] && current[1] === strongest[1] && current[2] > strongest[2]) {
+                strongest = current;
+              }
+            }
+            a += strongest[0];
+            b += strongest[1];
+            c += strongest[2];
           }
         }
       }
     } else if (ch === "*") {
       // Universal selector: zero contribution.
       i += 1;
-    } else if (isIdentStart(ch)) {
+    } else if (consumeIdent() !== "") {
       // Type selector (element name) or pseudo-element written without colons
       // (legacy): contributes to c.
-      c += 1;
-      consumeIdent();
+      if (selector[i] !== "|") c += 1;
     } else {
       // Whitespace, combinators (`>`, `+`, `~`): no contribution.
       i += 1;
@@ -857,7 +1201,7 @@ function computeSpecificity(selector: string): Specificity {
 function parseDeclarations(block: string, validate = true): Declaration[] {
   const decls: Declaration[] = [];
 
-  for (const piece of splitTopLevel(block, ";")) {
+  for (const piece of splitCssAtTopLevel(block, ";")) {
     const text = piece.trim();
     if (text.length === 0) {
       continue;
@@ -912,15 +1256,15 @@ function parseDeclarations(block: string, validate = true): Declaration[] {
       lowerValue === "inherit" ||
       lowerValue === "initial" ||
       lowerValue === "unset" ||
-      lowerValue === "revert";
+      lowerValue === "revert" ||
+      lowerValue === "revert-layer";
     if (
       validate &&
-      Object.prototype.hasOwnProperty.call(PROPERTY_PARSERS, property) &&
+      (Object.hasOwn(PROPERTY_PARSERS, property) || shorthandLonghands(property) !== null) &&
       !lowerValue.includes("var(") &&
       !isCssWideKeyword
     ) {
-      const result = parsePropertyValue(property, value);
-      if (!result.ok) {
+      if (!supportsCssDeclaration(property, value)) {
         continue;
       }
     }
@@ -1000,13 +1344,13 @@ function stripComments(input: string): string {
     const ch = input[i];
     if (ch === undefined) break;
 
+    if (ch === "\\" && i + 1 < len) {
+      out += input.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
     if (quote !== null) {
       out += ch;
-      if (ch === "\\" && i + 1 < len) {
-        out += input[i + 1];
-        i += 2;
-        continue;
-      }
       if (ch === quote) quote = null;
       i += 1;
       continue;
@@ -1049,11 +1393,11 @@ function findBlockStart(input: string, from: number): number {
     const ch = input[i];
     if (ch === undefined) break;
 
+    if (ch === "\\" && i + 1 < len) {
+      i += 1;
+      continue;
+    }
     if (quote !== null) {
-      if (ch === "\\" && i + 1 < len) {
-        i += 1;
-        continue;
-      }
       if (ch === quote) quote = null;
       continue;
     }
@@ -1077,6 +1421,30 @@ function findBlockStart(input: string, from: number): number {
   return -1;
 }
 
+function findNestedStyleItemEnd(input: string, from: number): number {
+  const prefix = readCssIdentifier(input, from);
+  let nameEnd = prefix?.end ?? from;
+  while (nameEnd < input.length && isSpace(input[nameEnd]!)) nameEnd += 1;
+  const customDeclaration = prefix?.text.startsWith("--") === true && input[nameEnd] === ":";
+  let depth = 0;
+  for (let cursor = from; cursor < input.length; cursor += 1) {
+    const char = input[cursor];
+    if (char === "\\") {
+      cursor += 1;
+      continue;
+    }
+    const quoted = readCssString(input, cursor);
+    if (quoted !== null) {
+      cursor = quoted.end - 1;
+      continue;
+    }
+    if (depth === 0 && (char === ";" || (char === "{" && !customDeclaration))) return cursor;
+    if (char === "(" || char === "[" || char === "{") depth += 1;
+    if (char === ")" || char === "]" || char === "}") depth = Math.max(0, depth - 1);
+  }
+  return -1;
+}
+
 /**
  * Find the index of the top-level `}` that closes a declaration block whose
  * body begins at `from`. The scan is string- and nesting-aware so a `}` inside
@@ -1094,11 +1462,11 @@ function findBlockEnd(input: string, from: number): number {
     const ch = input[i];
     if (ch === undefined) break;
 
+    if (ch === "\\" && i + 1 < len) {
+      i += 1;
+      continue;
+    }
     if (quote !== null) {
-      if (ch === "\\" && i + 1 < len) {
-        i += 1;
-        continue;
-      }
       if (ch === quote) quote = null;
       continue;
     }
@@ -1121,58 +1489,4 @@ function findBlockEnd(input: string, from: number): number {
   }
 
   return -1;
-}
-
-/**
- * Split `input` on top-level occurrences of the single-character `separator`,
- * ignoring separators nested inside `(...)`, `[...]`, or string literals. Used
- * for both the selector list (`,`) and the declaration list (`;`).
- */
-function splitTopLevel(input: string, separator: string): string[] {
-  const parts: string[] = [];
-  const len = input.length;
-  let current = "";
-  let depth = 0;
-  let quote: string | null = null;
-
-  for (let i = 0; i < len; i += 1) {
-    const ch = input[i];
-    if (ch === undefined) break;
-
-    if (quote !== null) {
-      current += ch;
-      if (ch === "\\" && i + 1 < len) {
-        current += input[i + 1];
-        i += 1;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      current += ch;
-      continue;
-    }
-    if (ch === "(" || ch === "[") {
-      depth += 1;
-      current += ch;
-      continue;
-    }
-    if (ch === ")" || ch === "]") {
-      if (depth > 0) depth -= 1;
-      current += ch;
-      continue;
-    }
-    if (ch === separator && depth === 0) {
-      parts.push(current);
-      current = "";
-      continue;
-    }
-    current += ch;
-  }
-
-  parts.push(current);
-  return parts;
 }

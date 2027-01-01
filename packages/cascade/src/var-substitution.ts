@@ -1,169 +1,333 @@
-/**
- * CSS custom properties and `var()` substitution (CSS Variables Level 1;
- * ROADMAP Phase 2).
- *
- * Custom properties (`--foo: red`) are author-defined properties that inherit.
- * They are NOT in the generated `CSS_PROPERTIES` data table — they are dynamic,
- * user-authored names. The cascade collects them per-element (inheriting from
- * the parent), and `var(--foo, fallback)` references are substituted with the
- * resolved custom property value (or the fallback) BEFORE the standard
- * per-property parser runs.
- *
- * ## Substitution order (CSS Custom Properties §2)
- *
- * `var()` substitution happens at *computed-value time* — after the cascade
- * selects winners, but before the value is parsed by the property's grammar.
- * This means `var()` can appear inside any property value, including inside
- * `calc()` and shorthands. The substitution is a simple text replacement: the
- * `var(--foo)` token is replaced by the custom property's declared value string.
- *
- * ## Cycle detection
- *
- * If `--a: var(--b)` and `--b: var(--a)`, the substitution would loop forever.
- * The spec says the property becomes invalid (the initial value is used). We
- * detect cycles by tracking the set of custom property names currently being
- * resolved; a reference to one already in the set is a cycle → substitution
- * fails → the property uses its initial value.
- */
+import { readCssEscape, readCssIdentifier, readCssString, readCssUrl } from "@browser-engine/ir";
 
-/** A map of resolved custom property names to their raw value strings. */
 export type CustomPropertyMap = ReadonlyMap<string, string>;
 
-/** Determine if a property name is a custom property (starts with `--`). */
+export const emptyCustomProperties: CustomPropertyMap = new Map();
+
 export function isCustomProperty(name: string): boolean {
   return name.startsWith("--");
 }
 
-/**
- * Collect custom property declarations from the cascade winners map. Only
- * entries whose property name starts with `--` are included. The parent's
- * custom properties are inherited (the caller passes the parent's map, which
- * is merged with the node's own declarations — the node's override the
- * parent's).
- */
-export function collectCustomProperties(
-  winners: ReadonlyMap<string, { readonly value: string }>,
-  parentCustom: CustomPropertyMap,
-): CustomPropertyMap {
-  const map = new Map<string, string>(parentCustom);
-  for (const [name, candidate] of winners) {
-    if (isCustomProperty(name)) {
-      map.set(name, candidate.value);
-    }
-  }
-  return map;
+interface VariableFunction {
+  readonly start: number;
+  readonly body: number;
 }
 
-/**
- * Substitute all `var(--name, fallback)` references in a value string with
- * the resolved custom property value. If a custom property is not found or
- * a cycle is detected, the fallback is used; if there is no fallback, the
- * function returns `null` (meaning the value is invalid → initial).
- *
- * Custom property values themselves may contain `var()` references — these are
- * resolved recursively, with cycle detection.
- *
- * @param value the raw value string that may contain `var()` references.
- * @param custom the map of resolved custom properties for this element.
- * @param resolving the set of custom property names currently being resolved
- *   (for cycle detection). Callers should omit this; it is used internally.
- * @returns the value with all `var()` references substituted, or `null` if
- *   an unresolvable `var()` with no fallback is encountered.
- */
-export function substituteVars(
-  value: string,
-  custom: CustomPropertyMap,
-  resolving: ReadonlySet<string> = new Set(),
-): string | null {
-  // Find all var(...) references in the value, left to right.
-  let result = "";
-  let i = 0;
-  while (i < value.length) {
-    const lower = value.slice(i).toLowerCase();
-    if (lower.startsWith("var(")) {
-      // Find the matching closing paren.
-      const varStart = i;
-      let depth = 1;
-      let j = i + 4; // skip "var("
-      while (j < value.length && depth > 0) {
-        if (value[j] === "(") depth += 1;
-        else if (value[j] === ")") depth -= 1;
-        if (depth === 0) break;
-        j += 1;
-      }
-      if (depth !== 0) return null; // unbalanced parens
-      const inner = value.slice(i + 4, j).trim();
-      i = j + 1; // move past the closing ")"
+function afterComment(value: string, start: number): number {
+  const end = value.indexOf("*/", start + 2);
+  return end === -1 ? value.length : end + 2;
+}
 
-      // Parse the custom property name and optional fallback.
-      const commaIdx = findTopLevelComma(inner);
-      let propName: string;
-      let fallback: string | null = null;
-      if (commaIdx === -1) {
-        propName = inner.trim();
-      } else {
-        propName = inner.slice(0, commaIdx).trim();
-        fallback = inner.slice(commaIdx + 1).trim();
-      }
+function skipTrivia(value: string, start: number): number {
+  let cursor = start;
+  while (cursor < value.length) {
+    if (/[\t\n\f\r ]/.test(value[cursor]!)) cursor += 1;
+    else if (value.startsWith("/*", cursor)) cursor = afterComment(value, cursor);
+    else break;
+  }
+  return cursor;
+}
 
-      // Resolve the custom property value.
-      const resolved = resolveCustomProperty(propName, custom, resolving);
-      if (resolved === null) {
-        // Property not found or cycle — use fallback.
-        if (fallback !== null) {
-          // The fallback may itself contain var() references.
-          const fallbackResolved = substituteVars(fallback, custom, resolving);
-          if (fallbackResolved === null) return null;
-          result += fallbackResolved;
-        } else {
-          return null; // no fallback → invalid
+function nextVariable(value: string, offset: number): VariableFunction | undefined {
+  for (let cursor = offset; cursor < value.length;) {
+    if (value.startsWith("/*", cursor)) {
+      cursor = afterComment(value, cursor);
+      continue;
+    }
+    const quote = readCssString(value, cursor);
+    if (quote !== null) {
+      cursor = quote.end;
+      continue;
+    }
+    const identifier = readCssIdentifier(value, cursor);
+    if (identifier === null) {
+      cursor += 1;
+      continue;
+    }
+    if (value[identifier.end] === "(" && !/[0-9#@]/.test(value[cursor - 1] ?? "")) {
+      const name = identifier.text.toLowerCase();
+      if (name === "var") return { start: cursor, body: identifier.end + 1 };
+      if (name === "url") {
+        const url = readCssUrl(value, cursor);
+        if (url !== null) {
+          cursor = url.end;
+          continue;
         }
-      } else {
-        result += resolved;
       }
-      // Note: we don't use varStart here, but it's kept for debugging clarity.
-      void varStart;
-    } else {
-      result += value[i];
-      i += 1;
     }
+    cursor = identifier.end;
   }
-  return result;
+  return undefined;
 }
 
-/**
- * Resolve a custom property name to its value string, handling nested `var()`
- * references and cycle detection.
- */
-function resolveCustomProperty(
-  name: string,
-  custom: CustomPropertyMap,
-  resolving: ReadonlySet<string>,
-): string | null {
-  if (resolving.has(name)) {
-    return null; // cycle detected
-  }
-  const raw = custom.get(name);
-  if (raw === undefined) {
-    return null; // not defined
-  }
-  // The custom property's value may contain var() references — resolve them.
-  const newResolving = new Set(resolving);
-  newResolving.add(name);
-  return substituteVars(raw, custom, newResolving);
+function variableName(value: string, start: number): { readonly text: string; readonly end: number } | undefined {
+  const name = readCssIdentifier(value, skipTrivia(value, start));
+  if (name === null || !isCustomProperty(name.text) || name.text.length <= 2) return undefined;
+  const end = skipTrivia(value, name.end);
+  return value[end] === "," || value[end] === ")" ? { text: name.text, end } : undefined;
 }
 
-/**
- * Find the index of the first top-level comma in `s`, or -1 if there is none.
- * "Top-level" means not nested inside parentheses.
- */
-function findTopLevelComma(s: string): number {
-  let depth = 0;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    if (ch === "(") depth += 1;
-    else if (ch === ")") depth -= 1;
-    else if (ch === "," && depth === 0) return i;
+function variableEnd(value: string, start: number): number {
+  const stack = [")"];
+  for (let cursor = start; cursor < value.length;) {
+    const char = value[cursor];
+    if (value.startsWith("/*", cursor)) {
+      cursor = afterComment(value, cursor);
+      continue;
+    }
+    if (char === "\\") {
+      cursor = readCssEscape(value, cursor + 1).end;
+      continue;
+    }
+    const quoted = readCssString(value, cursor);
+    if (quoted !== null) {
+      cursor = quoted.end;
+      continue;
+    }
+    if (char === "(") stack.push(")");
+    if (char === "[") stack.push("]");
+    if (char === "{") stack.push("}");
+    if (char === stack.at(-1)) {
+      stack.pop();
+      if (stack.length === 0) return cursor;
+    }
+    cursor += 1;
   }
   return -1;
+}
+
+const variableSyntax = /var\(|\\/i;
+
+type Substitution = Generator<string, string | null, string | null>;
+
+export type RollbackKeyword = "revert" | "revert-layer";
+
+export interface CustomPropertyCandidate {
+  readonly value: string;
+  readonly sourceUrl?: string | undefined;
+  readonly rollback?: ((keyword: RollbackKeyword) => CustomPropertyCandidate | undefined) | undefined;
+}
+
+export function rollbackKeyword(value: string): RollbackKeyword | undefined {
+  const text = value.trim();
+  if (text.length > 12 && !text.includes("\\")) return undefined;
+  const token = text.includes("\\") ? readCssIdentifier(text, 0) : null;
+  if (token !== null && token.end !== text.length) return undefined;
+  const keyword = (token?.text ?? text).toLowerCase();
+  return keyword === "revert" || keyword === "revert-layer" ? keyword : undefined;
+}
+
+function* substitute(value: string): Substitution {
+  if (!variableSyntax.test(value)) return value;
+  const inputs = [{ value, offset: 0 }];
+  let result = "";
+  let invalid = false;
+  while (inputs.length > 0) {
+    const input = inputs.at(-1)!;
+    const fn = nextVariable(input.value, input.offset);
+    if (fn === undefined) {
+      result += input.value.slice(input.offset);
+      inputs.pop();
+      continue;
+    }
+    const name = variableName(input.value, fn.body);
+    if (name === undefined) return null;
+    const hasFallback = input.value[name.end] === ",";
+    const end = hasFallback ? variableEnd(input.value, name.end + 1) : name.end;
+    if (end < 0) return null;
+    result += input.value.slice(input.offset, fn.start);
+    input.offset = end + 1;
+    const replacement = yield name.text;
+    if (replacement !== null) result += replacement;
+    else if (hasFallback) inputs.push({ value: input.value.slice(name.end + 1, end).trim(), offset: 0 });
+    else invalid = true;
+  }
+  return invalid ? null : result;
+}
+
+function* evaluateCandidate(
+  first: CustomPropertyCandidate,
+): Generator<string, { value: string | null; sourceUrl: string | undefined }, string | null> {
+  let candidate: CustomPropertyCandidate | undefined = first;
+  while (candidate !== undefined) {
+    const value: string | null = yield* substitute(candidate.value);
+    const keyword: RollbackKeyword | undefined = value === null ? undefined : rollbackKeyword(value);
+    if (keyword === undefined) return { value, sourceUrl: candidate.sourceUrl };
+    candidate = candidate.rollback?.(keyword);
+  }
+  return { value: "unset", sourceUrl: undefined };
+}
+
+function* substituteWithRollback(candidate: CustomPropertyCandidate): Substitution {
+  return (yield* evaluateCandidate(candidate)).value;
+}
+
+interface PendingProperty {
+  readonly name: string;
+  readonly evaluation: Substitution;
+  cyclic: boolean;
+}
+
+interface RegisteredEvaluation {
+  readonly evaluate: (name: string, candidate: CustomPropertyCandidate) => Substitution;
+  readonly invalid: (name: string) => string | null;
+}
+
+function resolveDeclarations(
+  local: ReadonlyMap<string, CustomPropertyCandidate | null>, inherited: CustomPropertyMap, registered?: RegisteredEvaluation,
+): ReadonlyMap<string, string | null> {
+  const values = new Map<string, string | null>();
+  const active = new Map<string, number>();
+  const pending: PendingProperty[] = [];
+  const begin = (name: string, candidate: CustomPropertyCandidate): void => {
+    active.set(name, pending.length);
+    const evaluation = registered?.evaluate(name, candidate) ?? (candidate.rollback === undefined
+      ? substitute(candidate.value) : substituteWithRollback(candidate));
+    pending.push({ name, evaluation, cyclic: false });
+  };
+  for (const [root, value] of local) {
+    if (values.has(root)) continue;
+    if (value === null) {
+      values.set(root, null);
+      continue;
+    }
+    begin(root, value);
+    let replacement: string | null = null;
+    while (pending.length > 0) {
+      const property = pending.at(-1)!;
+      const step = property.evaluation.next(replacement);
+      if (step.done === true) {
+        if (registered !== undefined) replacement = property.cyclic ? registered.invalid(property.name) : step.value;
+        else {
+          const substituted = property.cyclic ? null : step.value;
+          const keyword = substituted?.trim().toLowerCase();
+          if (keyword === "initial") replacement = null;
+          else if (keyword === "inherit" || keyword === "unset") replacement = inherited.get(property.name) ?? null;
+          else replacement = substituted;
+        }
+        values.set(property.name, replacement);
+        active.delete(property.name);
+        pending.pop();
+        continue;
+      }
+      const ref = step.value;
+      const raw = local.get(ref);
+      const cycle = active.get(ref);
+      if (cycle !== undefined) {
+        for (let index = cycle; index < pending.length; index += 1) pending[index]!.cyclic = true;
+        replacement = null;
+      } else if (values.has(ref)) {
+        replacement = values.get(ref) ?? null;
+      } else if (raw === undefined) {
+        replacement = inherited.get(ref) ?? null;
+      } else {
+        replacement = null;
+        if (raw === null) values.set(ref, null);
+        else begin(ref, raw);
+      }
+    }
+  }
+  return values;
+}
+
+interface ComputedPropertyRegistration {
+  readonly inherits: boolean;
+  readonly universal: boolean;
+  readonly initialValue: string | null;
+}
+
+export interface RegisteredCustomProperties {
+  readonly definitions: ReadonlyMap<string, ComputedPropertyRegistration>;
+  readonly compute: (name: string, value: string, fontSize: number | undefined, sourceUrl: string | undefined) => {
+    value: string | null; needsFontSize: boolean;
+  };
+  readonly resolveFontSize: (value: string | null) => number;
+}
+
+export function collectRegisteredCustomProperties(
+  winners: ReadonlyMap<string, CustomPropertyCandidate>, parent: CustomPropertyMap, registration: RegisteredCustomProperties,
+): CustomPropertyMap {
+  const { definitions } = registration;
+  let defaults: Map<string, string> | undefined;
+  for (const [name, definition] of definitions) {
+    const inherited = parent.get(name);
+    const value = definition.inherits ? inherited ?? definition.initialValue : definition.initialValue;
+    if ((value ?? undefined) === inherited) continue;
+    defaults ??= new Map(parent);
+    if (value === null) defaults.delete(name);
+    else defaults.set(name, value);
+  }
+  const defaultValues = defaults ?? parent;
+  const local = new Map<string, CustomPropertyCandidate>();
+  for (const [name, candidate] of winners) {
+    if (isCustomProperty(name)) local.set(name, candidate);
+  }
+  if (local.size === 0) return defaultValues;
+  const font = winners.get("font-size");
+  if (font !== undefined) local.set("font-size", font);
+  const invalid = (name: string): string | null => name === "font-size"
+    ? String(registration.resolveFontSize(null))
+    : definitions.get(name)?.universal === false ? defaultValues.get(name) ?? null : null;
+  const evaluated = resolveDeclarations(local, defaultValues, {
+    invalid,
+    *evaluate(name, candidate): Substitution {
+      const { value: substituted, sourceUrl } = yield* evaluateCandidate(candidate);
+      if (name === "font-size") return String(registration.resolveFontSize(substituted));
+      const definition = definitions.get(name);
+      const keyword = substituted?.trim().toLowerCase();
+      if (keyword === "initial") return definition?.initialValue ?? null;
+      if (keyword === "inherit") return parent.get(name) ?? definition?.initialValue ?? null;
+      if (keyword === "unset" || keyword === "revert" || keyword === "revert-layer") return defaultValues.get(name) ?? null;
+      if (substituted === null) return definition === undefined ? null : invalid(name);
+      if (definition === undefined) return substituted;
+      const first = registration.compute(name, substituted, undefined, sourceUrl);
+      if (!first.needsFontSize) return first.value ?? invalid(name);
+      const resolvedFont = yield "font-size";
+      return registration.compute(name, substituted,
+        resolvedFont === null ? registration.resolveFontSize(null) : Number(resolvedFont), sourceUrl).value ?? invalid(name);
+    },
+  });
+  for (const [name, value] of evaluated) {
+    if (!isCustomProperty(name) || (value ?? undefined) === defaultValues.get(name)) continue;
+    defaults ??= new Map(parent);
+    if (value === null) defaults.delete(name);
+    else defaults.set(name, value);
+  }
+  return defaults ?? defaultValues;
+}
+
+export function collectCustomProperties(
+  winners: ReadonlyMap<string, CustomPropertyCandidate>,
+  parentCustom: CustomPropertyMap,
+): CustomPropertyMap {
+  let declarations: Map<string, CustomPropertyCandidate | null> | undefined;
+  let hasReferences = false;
+  for (const [name, candidate] of winners) {
+    if (!isCustomProperty(name)) continue;
+    const keyword = candidate.value.trim().toLowerCase();
+    if (keyword === "inherit" || keyword === "unset" || keyword === "revert" || keyword === "revert-layer") continue;
+    const declaration = keyword === "initial" ? null : candidate;
+    if (declaration?.value === parentCustom.get(name)) continue;
+    (declarations ??= new Map()).set(name, declaration);
+    if (declaration !== null && (declaration.rollback !== undefined || variableSyntax.test(declaration.value))) hasReferences = true;
+  }
+  if (declarations === undefined) return parentCustom;
+  const computed = hasReferences ? resolveDeclarations(declarations, parentCustom) : undefined;
+  let map: Map<string, string> | undefined;
+  for (const [name, declaration] of declarations) {
+    const value = computed === undefined ? declaration?.value ?? null : computed.get(name) ?? null;
+    if ((value ?? undefined) === parentCustom.get(name)) continue;
+    map ??= new Map(parentCustom);
+    if (value === null) map.delete(name);
+    else map.set(name, value);
+  }
+  return map ?? parentCustom;
+}
+
+export function substituteVars(value: string, custom: CustomPropertyMap): string | null {
+  if (!variableSyntax.test(value)) return value;
+  const evaluation = substitute(value);
+  let step = evaluation.next();
+  while (step.done !== true) step = evaluation.next(custom.get(step.value) ?? null);
+  return step.value;
 }

@@ -18,6 +18,9 @@
  * cascade, the parser, or the data table (Requirement 6.5 spirit).
  */
 import type { Declaration } from "@browser-engine/ir";
+import { fontObliqueAngle, readCssIdentifier, readCssString, splitCssAtTopLevel } from "@browser-engine/ir";
+import { parsePropertyValue } from "./generated/css-parsing.js";
+import { isAnimationRangeName, parseAnimationRangeList, parseCssAnimationTimeline, parseCssColor, parseCssTime, parseLineHeight, parseNonnegativeLength, parseViewTimelineInsetList, textWrapComponents, timelineName, whiteSpaceComponents } from "./value-runtime.js";
 
 import {
   expandGrid,
@@ -104,12 +107,7 @@ function classifyBorderToken(
   if (token === "0" || /^[+-]?(\d+\.?\d*|\.\d+)(px|em|rem|vw|vh|vmin|vmax|pt|pc|in|cm|mm|q)?$/.test(token)) {
     return { kind: "width", value: token };
   }
-  // A color: named, hex, or rgb()/rgba()?
-  if (
-    token.startsWith("#") ||
-    /^rgba?\(/i.test(token) ||
-    /^(black|white|red|green|blue|transparent|yellow|orange|purple|pink|gray|grey|cyan|magenta|silver|maroon|olive|navy|teal|aqua|fuchsia|lime)$/i.test(token)
-  ) {
+  if (parseCssColor(token).ok) {
     return { kind: "color", value: token };
   }
   // Could also be a `thin`/`medium`/`thick` width keyword.
@@ -119,83 +117,276 @@ function classifyBorderToken(
   return null;
 }
 
-/**
- * Expand `border: <width>? <style>? <color>?` into 12 longhand declarations.
- * Tokens may appear in any order; each component is optional (omitted → `initial`).
- */
-function expandBorder(value: string): readonly ExpandedDeclaration[] | null {
-  const toks = tokens(value);
-  if (toks.length === 0 || toks.length > 3) return null;
+const BORDER_EDGES = ["top", "right", "bottom", "left"] as const;
+const BORDER_COMPONENTS = ["width", "style", "color"] as const;
+const CSS_WIDE_VALUES = new Set(["inherit", "initial", "unset", "revert", "revert-layer"]);
+const OUTLINE_LONGHANDS = ["outline-color", "outline-style", "outline-width"] as const;
+const TEXT_DECORATION_LONGHANDS = ["text-decoration-line", "text-decoration-thickness", "text-decoration-style", "text-decoration-color"] as const;
+const TRANSITION_LONGHANDS = [
+  "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior",
+] as const;
+const ANIMATION_LONGHANDS = [
+  "animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count",
+  "animation-direction", "animation-fill-mode", "animation-play-state", "animation-name",
+] as const;
+const ANIMATION_RESET_ONLY = [
+  { property: "animation-timeline", value: "auto" },
+  { property: "animation-range-start", value: "normal" },
+  { property: "animation-range-end", value: "normal" },
+] as const;
+const ANIMATION_RANGE_LONGHANDS = ["animation-range-start", "animation-range-end"] as const;
+const SCROLL_TIMELINE_LONGHANDS = ["scroll-timeline-name", "scroll-timeline-axis"] as const;
+const VIEW_TIMELINE_LONGHANDS = ["view-timeline-name", "view-timeline-axis", "view-timeline-inset"] as const;
+const EASING_TOKEN = /^(?:linear|ease(?:-in|-out|-in-out)?|step-start|step-end|(?:cubic-bezier|steps|linear)\(.+\))$/;
 
-  let width: string | null = null;
-  let style: string | null = null;
-  let colorVal: string | null = null;
-
-  for (const tok of toks) {
-    const classified = classifyBorderToken(tok);
-    if (classified === null) return null;
-    switch (classified.kind) {
-      case "width":
-        if (width !== null) return null; // duplicate
-        width = classified.value;
-        break;
-      case "style":
-        if (style !== null) return null;
-        style = classified.value;
-        break;
-      case "color":
-        if (colorVal !== null) return null;
-        colorVal = classified.value;
-        break;
+function expandTransition(value: string): readonly ExpandedDeclaration[] | null {
+  const wide = value.trim().toLowerCase();
+  if (CSS_WIDE_VALUES.has(wide)) return TRANSITION_LONGHANDS.map(property => ({ property, value: wide }));
+  const tracks: string[][] = [];
+  for (const item of splitCssAtTopLevel(value, ",")) {
+    const tokens = splitCssAtTopLevel(item.trim(), /\s/).filter(Boolean);
+    if (tokens.length === 0) return null;
+    let name: string | undefined;
+    let easing: string | undefined;
+    let behavior: string | undefined;
+    const times: number[] = [];
+    for (const token of tokens) {
+      const lower = token.toLowerCase();
+      const time = parseCssTime(lower);
+      if (time !== null) {
+        if (times.length >= 2 || (times.length === 0 && time < 0)) return null;
+        times.push(time);
+      } else if (easing === undefined && EASING_TOKEN.test(lower)) {
+        easing = lower;
+      } else if (behavior === undefined && (lower === "normal" || lower === "allow-discrete")) {
+        behavior = lower;
+      } else if (name === undefined && /^-?[-_a-z][\w-]*$/i.test(token) && !CSS_WIDE_VALUES.has(lower)) {
+        name = token.startsWith("--") ? token : lower;
+      } else return null;
     }
+    tracks.push([name ?? "all", `${(times[0] ?? 0) / 1000}s`, easing ?? "ease", `${(times[1] ?? 0) / 1000}s`, behavior ?? "normal"]);
   }
-
-  const out: ExpandedDeclaration[] = [];
-  for (const edge of ["top", "right", "bottom", "left"] as const) {
-    if (width !== null) out.push({ property: `border-${edge}-width`, value: width });
-    if (style !== null) out.push({ property: `border-${edge}-style`, value: style });
-    if (colorVal !== null) out.push({ property: `border-${edge}-color`, value: colorVal });
-  }
-  return out;
+  if (tracks.length > 1 && tracks.some(track => track[0] === "none")) return null;
+  return TRANSITION_LONGHANDS.map((property, i) => ({ property, value: tracks.map(track => track[i]).join(", ") }));
 }
 
-/**
- * Expand `border-top/right/bottom/left: <width>? <style>? <color>?` into 3 longhands.
- */
-function expandBorderEdge(edge: string): ShorthandExpander {
-  return (value: string): readonly ExpandedDeclaration[] | null => {
-    const toks = tokens(value);
-    if (toks.length === 0 || toks.length > 3) return null;
-
-    let width: string | null = null;
-    let style: string | null = null;
-    let colorVal: string | null = null;
-
-    for (const tok of toks) {
-      const classified = classifyBorderToken(tok);
-      if (classified === null) return null;
-      switch (classified.kind) {
-        case "width":
-          if (width !== null) return null;
-          width = classified.value;
-          break;
-        case "style":
-          if (style !== null) return null;
-          style = classified.value;
-          break;
-        case "color":
-          if (colorVal !== null) return null;
-          colorVal = classified.value;
-          break;
+function expandAnimation(value: string): readonly ExpandedDeclaration[] | null {
+  const wide = value.trim().toLowerCase();
+  if (CSS_WIDE_VALUES.has(wide)) return [
+    ...ANIMATION_LONGHANDS.map(property => ({ property, value: wide })),
+    ...ANIMATION_RESET_ONLY.map(({ property }) => ({ property, value: wide })),
+  ];
+  const tracks: string[][] = [];
+  for (const item of splitCssAtTopLevel(value, ",")) {
+    const tokens = splitCssAtTopLevel(item.trim(), /\s/).filter(Boolean);
+    if (tokens.length === 0) return null;
+    let easing: string | undefined;
+    let iterations: string | undefined;
+    let direction: string | undefined;
+    let fill: string | undefined;
+    let state: string | undefined;
+    let name: string | undefined;
+    const times: string[] = [];
+    for (const token of tokens) {
+      const lower = token.toLowerCase();
+      const time = parseCssTime(lower);
+      if (lower === "auto" && times.length === 0) times.push("auto");
+      else if (time !== null) {
+        if (times.length >= 2 || times.length === 0 && time < 0) return null;
+        times.push(lower.endsWith("ms") ? `${time}ms` : `${time / 1000}s`);
+      } else if (easing === undefined && EASING_TOKEN.test(lower)) easing = lower;
+      else if (iterations === undefined && (lower === "infinite" || /^[+]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?$/.test(lower))) iterations = lower;
+      else if (direction === undefined && /^(?:normal|reverse|alternate|alternate-reverse)$/.test(lower)) direction = lower;
+      else if (fill === undefined && /^(?:none|forwards|backwards|both)$/.test(lower)) fill = lower;
+      else if (state === undefined && /^(?:running|paused)$/.test(lower)) state = lower;
+      else {
+        const quoted = readCssString(token, 0);
+        const identifier = quoted ?? readCssIdentifier(token, 0);
+        if (name !== undefined || identifier?.end !== token.length ||
+            quoted === null && (CSS_WIDE_VALUES.has(lower) || lower === "default")) return null;
+        name = token;
       }
     }
+    tracks.push([times[0] ?? "auto", easing ?? "ease", times[1] ?? "0s", iterations ?? "1",
+      direction ?? "normal", fill ?? "none", state ?? "running", name ?? "none"]);
+  }
+  return [
+    ...ANIMATION_LONGHANDS.map((property, index) => ({ property, value: tracks.map(track => track[index]).join(", ") })),
+    ...ANIMATION_RESET_ONLY,
+  ];
+}
 
-    const out: ExpandedDeclaration[] = [];
-    if (width !== null) out.push({ property: `border-${edge}-width`, value: width });
-    if (style !== null) out.push({ property: `border-${edge}-style`, value: style });
-    if (colorVal !== null) out.push({ property: `border-${edge}-color`, value: colorVal });
-    return out;
+function expandAnimationRange(value: string): readonly ExpandedDeclaration[] | null {
+  const wide = value.trim().toLowerCase();
+  if (CSS_WIDE_VALUES.has(wide)) return ANIMATION_RANGE_LONGHANDS.map(property => ({ property, value: wide }));
+  const starts: string[] = [];
+  const ends: string[] = [];
+  for (const part of splitCssAtTopLevel(value, ",")) {
+    const tokens = splitCssAtTopLevel(part.trim().toLowerCase(), /\s/).filter(Boolean);
+    if (tokens.length === 0) return null;
+    const named = isAnimationRangeName(tokens[0]!);
+    const length = named && tokens[1] !== undefined && parseAnimationRangeList(tokens[1]).ok && tokens[1] !== "normal" &&
+      !isAnimationRangeName(tokens[1]) ? 2 : 1;
+    const start = parseAnimationRangeList(tokens.slice(0, length).join(" "));
+    const end = parseAnimationRangeList(tokens.length > length ? tokens.slice(length).join(" ") : named ? tokens[0]! : "normal", true);
+    if (!start.ok || !end.ok) return null;
+    starts.push(start.value);
+    ends.push(end.value);
+  }
+  return [{ property: ANIMATION_RANGE_LONGHANDS[0], value: starts.join(", ") },
+    { property: ANIMATION_RANGE_LONGHANDS[1], value: ends.join(", ") }];
+}
+
+function expandNamedTimeline(value: string, view: boolean): readonly ExpandedDeclaration[] | null {
+  const properties = view ? VIEW_TIMELINE_LONGHANDS : SCROLL_TIMELINE_LONGHANDS;
+  const wide = value.trim().toLowerCase();
+  if (CSS_WIDE_VALUES.has(wide)) return properties.map(property => ({ property, value: wide }));
+  const names: string[] = [], axes: string[] = [], insets: string[] = [];
+  for (const part of splitCssAtTopLevel(value, ",")) {
+    const tokens = splitCssAtTopLevel(part.trim(), /\s/).filter(Boolean);
+    const name = tokens.length === 0 ? null : timelineName(tokens[0]!);
+    if (name === null) return null;
+    const rest = tokens.slice(1);
+    if (view) {
+      const timeline = parseCssAnimationTimeline(`view(${rest.join(" ")})`);
+      if (timeline?.kind !== "view") return null;
+      const inset = parseViewTimelineInsetList(timeline.insets.join(" ") || "auto");
+      if (!inset.ok) return null;
+      axes.push(timeline.axis);
+      insets.push(inset.value);
+    } else {
+      if (rest.length > 1 || rest.length === 1 && !/^(?:block|inline|x|y)$/i.test(rest[0]!)) return null;
+      axes.push(rest[0]?.toLowerCase() ?? "block");
+    }
+    names.push(name);
+  }
+  const values = [names, axes, insets];
+  return properties.map((property, index) => ({ property, value: values[index]!.join(", ") }));
+}
+const LIST_STYLE_LONGHANDS = ["list-style-position", "list-style-image", "list-style-type"] as const;
+const FONT_LONGHANDS = [
+  "font-style", "font-variant", "font-weight", "font-stretch", "font-size", "line-height", "font-family",
+  "font-feature-settings", "font-kerning", "font-optical-sizing", "font-size-adjust", "font-variation-settings",
+  "font-variant-caps", "font-variant-ligatures", "font-variant-numeric", "font-variant-east-asian",
+  "font-variant-alternates", "font-variant-position",
+];
+const BACKGROUND_LONGHANDS = ["background-image", "background-position", "background-size", "background-repeat",
+  "background-attachment", "background-origin", "background-clip", "background-color"];
+const MASK_LONGHANDS = ["mask-image", "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip"];
+
+function borderLonghands(edges: readonly string[], components: readonly string[] = BORDER_COMPONENTS): string[] {
+  return edges.flatMap((edge) => components.map((component) => `border-${edge}-${component}`));
+}
+
+function expandBorderSides(edges: readonly string[]): ShorthandExpander {
+  return (value) => {
+    const lower = value.trim().toLowerCase();
+    if (CSS_WIDE_VALUES.has(lower)) return borderLonghands(edges).map((property) => ({ property, value: lower }));
+    const toks = tokens(value);
+    if (toks.length === 0 || toks.length > 3) return null;
+    const values: Partial<Record<(typeof BORDER_COMPONENTS)[number], string>> = {};
+    for (const tok of toks) {
+      const classified = classifyBorderToken(tok);
+      if (classified === null || values[classified.kind] !== undefined) return null;
+      values[classified.kind] = classified.value;
+    }
+    return edges.flatMap((edge) => [
+      { property: `border-${edge}-width`, value: values.width ?? "medium" },
+      { property: `border-${edge}-style`, value: values.style ?? "none" },
+      { property: `border-${edge}-color`, value: values.color ?? "currentcolor" },
+    ]);
   };
+}
+
+const BORDER_SHORTHAND_EDGES: Readonly<Record<string, readonly string[]>> = {
+  border: BORDER_EDGES,
+  "border-top": ["top"],
+  "border-right": ["right"],
+  "border-bottom": ["bottom"],
+  "border-left": ["left"],
+  "border-block": ["block-start", "block-end"],
+  "border-inline": ["inline-start", "inline-end"],
+  "border-block-start": ["block-start"],
+  "border-block-end": ["block-end"],
+  "border-inline-start": ["inline-start"],
+  "border-inline-end": ["inline-end"],
+};
+const BORDER_EDGE_SHORTHANDS: Readonly<Record<string, { edges: readonly string[]; component: string }>> = {
+  "border-color": { edges: BORDER_EDGES, component: "color" },
+  "border-style": { edges: BORDER_EDGES, component: "style" },
+  "border-block-color": { edges: ["block-start", "block-end"], component: "color" },
+  "border-block-style": { edges: ["block-start", "block-end"], component: "style" },
+  "border-inline-color": { edges: ["inline-start", "inline-end"], component: "color" },
+  "border-inline-style": { edges: ["inline-start", "inline-end"], component: "style" },
+};
+export const BORDER_SHORTHAND_NAMES = [...Object.keys(BORDER_SHORTHAND_EDGES), ...Object.keys(BORDER_EDGE_SHORTHANDS)];
+
+export function serializeBorderShorthand(property: string, values: readonly string[]): string | null {
+  if (values.length === 0 || values.some((value) => value === "")) return null;
+  if (values.every((value) => value === values[0]) && CSS_WIDE_VALUES.has(values[0]!)) return values[0]!;
+  if (Object.hasOwn(BORDER_EDGE_SHORTHANDS, property)) {
+    if (values.some((value) => CSS_WIDE_VALUES.has(value))) return null;
+    const sides = [...values];
+    if (sides.length === 4 && sides[3] === sides[1]) sides.pop();
+    if (sides.length === 3 && sides[2] === sides[0]) sides.pop();
+    if (sides.length === 2 && sides[1] === sides[0]) sides.pop();
+    return sides.join(" ");
+  }
+  const [width, style, color] = values;
+  if (values.some((value, index) => value !== values[index % 3])) return null;
+  if (style === "none" && width === "medium" && color === "currentcolor") return "none";
+  return [width === "medium" ? "" : width, style, color === "currentcolor" ? "" : color].filter(Boolean).join(" ");
+}
+
+export const LINE_SHORTHAND_NAMES = [...BORDER_SHORTHAND_NAMES, "outline"];
+
+const BOX_SHORTHANDS: Readonly<Record<string, readonly string[]>> = {
+  margin: ["margin-top", "margin-right", "margin-bottom", "margin-left"],
+  padding: ["padding-top", "padding-right", "padding-bottom", "padding-left"],
+  inset: ["top", "right", "bottom", "left"],
+  size: ["width", "height"],
+  "min-size": ["min-width", "min-height"],
+  "max-size": ["max-width", "max-height"],
+  "overscroll-behavior": ["overscroll-behavior-x", "overscroll-behavior-y"],
+  ...Object.fromEntries(["margin", "padding", "inset"].flatMap((stem) => ["block", "inline"].map((axis) => {
+    const name = `${stem}-${axis}`;
+    return [name, [`${name}-start`, `${name}-end`]];
+  }))),
+};
+
+export function boxShorthandLonghands(property: string): readonly string[] | undefined {
+  return Object.hasOwn(BOX_SHORTHANDS, property) ? BOX_SHORTHANDS[property] : undefined;
+}
+
+export function serializeBoxShorthand(values: readonly string[]): string | null {
+  if ((values.length !== 2 && values.length !== 4) || values.some((value) => value === "")) return null;
+  if (values.every((value) => value === values[0])) return values[0]!;
+  if (values.some((value) => CSS_WIDE_VALUES.has(value))) return null;
+  if (values.length === 2 || values[1] !== values[3]) return values.join(" ");
+  return values[0] === values[2] ? values.slice(0, 2).join(" ") : values.slice(0, 3).join(" ");
+}
+
+export function serializeLineShorthand(property: string, values: readonly string[], computed = false): string | null {
+  if (property !== "outline") return serializeBorderShorthand(property, values);
+  if (values.length !== OUTLINE_LONGHANDS.length || values.some((value) => value === "")) return null;
+  if (values.every((value) => value === values[0]) && CSS_WIDE_VALUES.has(values[0]!)) return values[0]!;
+  const [color, style, width] = values;
+  const specified = (computed ? values : [width!, style!, color!]).filter((value) => value !== "initial");
+  return specified.some((value) => CSS_WIDE_VALUES.has(value)) ? null : specified.join(" ");
+}
+
+function expandOutline(value: string): readonly ExpandedDeclaration[] | null {
+  const lower = value.trim().toLowerCase();
+  if (CSS_WIDE_VALUES.has(lower)) return OUTLINE_LONGHANDS.map((property) => ({ property, value: lower }));
+  const parts = tokens(value);
+  if (parts.length === 0 || parts.length > OUTLINE_LONGHANDS.length) return null;
+  const found = new Map<string, string>();
+  for (const part of parts) {
+    const property = OUTLINE_LONGHANDS.find((name) => parsePropertyValue(name, part).ok);
+    if (property === undefined || found.has(property)) return null;
+    found.set(property, part);
+  }
+  return OUTLINE_LONGHANDS.map((property) => ({ property, value: found.get(property) ?? "initial" }));
 }
 
 // ---------------------------------------------------------------------------
@@ -215,12 +406,16 @@ function expandBoxEdges(
   rightName: string,
   bottomName: string,
   leftName: string,
+  accepts?: (value: string) => boolean,
 ): ShorthandExpander {
   return (value: string): readonly ExpandedDeclaration[] | null => {
     const parts = tokens(value);
     if (parts.length < 1 || parts.length > 4) return null;
-    const lengthOrAuto = /^(?:auto|0|[+-]?(?:\d+\.?\d*|\.\d+)(?:px|em|rem|ex|ch|ic|vw|vh|vmin|vmax|pt|pc|in|cm|mm|q|%)?)$/i;
-    if (!parts.every((part) => lengthOrAuto.test(part))) return null;
+    const keyword = value.trim().toLowerCase();
+    if (CSS_WIDE_VALUES.has(keyword)) {
+      return [topName, rightName, bottomName, leftName].map((property) => ({ property, value: keyword }));
+    }
+    if (!parts.every(accepts ?? ((part) => parsePropertyValue(topName, part).ok))) return null;
     const top = parts[0]!;
     const right = parts[1] ?? top;
     const bottom = parts.length >= 3 ? parts[2]! : top;
@@ -236,62 +431,38 @@ function expandBoxEdges(
 
 /** `X-block|X-inline: <a> <b>?` → `X-{block|inline}-start` + `-end`. */
 function expandLogicalPair(stem: string): ShorthandExpander {
+  return expandPropertyPair(`${stem}-start`, `${stem}-end`);
+}
+
+function expandPropertyPair(startProperty: string, endProperty: string): ShorthandExpander {
   return (value: string): readonly ExpandedDeclaration[] | null => {
-    const parts = value.trim().split(/\s+/).filter((p) => p.length > 0);
+    const keyword = value.trim().toLowerCase();
+    if (CSS_WIDE_VALUES.has(keyword)) {
+      return [{ property: startProperty, value: keyword }, { property: endProperty, value: keyword }];
+    }
+    const parts = functionAwareTokens(value);
     if (parts.length === 0 || parts.length > 2) return null;
     const start = parts[0]!;
     const end = parts[1] ?? start;
-    return [
-      { property: `${stem}-start`, value: start },
-      { property: `${stem}-end`, value: end },
-    ];
+    if (!parsePropertyValue(startProperty, start).ok || !parsePropertyValue(endProperty, end).ok) return null;
+    return [{ property: startProperty, value: start }, { property: endProperty, value: end }];
   };
 }
 
 /** `border-{block|inline}-{width|style|color}` → start + end longhands. */
 function expandBorderLogicalSuffix(axis: "block" | "inline", suffix: string): ShorthandExpander {
-  return (value: string): readonly ExpandedDeclaration[] | null => {
-    const v = value.trim();
-    if (v === "") return null;
+  return (value) => {
+    const parts = tokens(value);
+    if (parts.length === 0 || parts.length > 2) return null;
+    const start = parts[0]!;
+    const end = parts[1] ?? start;
+    const cssWide = parts.length === 1 && CSS_WIDE_VALUES.has(start.toLowerCase());
+    if (suffix === "color" && !cssWide && !parts.every((part) => parseCssColor(part).ok)) return null;
+    if (suffix === "style" && !cssWide && !parts.every((part) => LINE_STYLES.has(part.toLowerCase()))) return null;
     return [
-      { property: `border-${axis}-start-${suffix}`, value: v },
-      { property: `border-${axis}-end-${suffix}`, value: v },
+      { property: `border-${axis}-start-${suffix}`, value: start },
+      { property: `border-${axis}-end-${suffix}`, value: end },
     ];
-  };
-}
-
-/**
- * `border-block` / `border-inline`: a border shorthand for BOTH edges of one
- * axis — same token classification as `border`, emitted as logical longhands.
- */
-function expandBorderLogical(axis: "block" | "inline"): ShorthandExpander {
-  return (value: string): readonly ExpandedDeclaration[] | null => {
-    const toks = tokens(value);
-    if (toks.length === 0 || toks.length > 3) return null;
-    let width: string | null = null;
-    let style: string | null = null;
-    let colorVal: string | null = null;
-    for (const tok of toks) {
-      const classified = classifyBorderToken(tok);
-      if (classified === null) return null;
-      if (classified.kind === "width") {
-        if (width !== null) return null;
-        width = classified.value;
-      } else if (classified.kind === "style") {
-        if (style !== null) return null;
-        style = classified.value;
-      } else {
-        if (colorVal !== null) return null;
-        colorVal = classified.value;
-      }
-    }
-    const out: ExpandedDeclaration[] = [];
-    for (const side of ["start", "end"] as const) {
-      if (width !== null) out.push({ property: `border-${axis}-${side}-width`, value: width });
-      if (style !== null) out.push({ property: `border-${axis}-${side}-style`, value: style });
-      if (colorVal !== null) out.push({ property: `border-${axis}-${side}-color`, value: colorVal });
-    }
-    return out;
   };
 }
 
@@ -393,11 +564,46 @@ function expandFlexFlow(value: string): readonly ExpandedDeclaration[] | null {
 
 /** Longhands a shorthand resets. Absent when `property` is not one of these. */
 export function shorthandLonghands(property: string): readonly string[] | null {
+  const box = boxShorthandLonghands(property);
+  if (box !== undefined) return box;
+  const borderEdges = Object.hasOwn(BORDER_SHORTHAND_EDGES, property) ? BORDER_SHORTHAND_EDGES[property] : undefined;
+  if (borderEdges !== undefined) return borderLonghands(borderEdges);
+  const edgeShorthand = Object.hasOwn(BORDER_EDGE_SHORTHANDS, property) ? BORDER_EDGE_SHORTHANDS[property] : undefined;
+  if (edgeShorthand !== undefined) return borderLonghands(edgeShorthand.edges, [edgeShorthand.component]);
   switch (property) {
+    case "outline":
+      return OUTLINE_LONGHANDS;
+    case "text-decoration":
+      return TEXT_DECORATION_LONGHANDS;
+    case "transition":
+      return TRANSITION_LONGHANDS;
+    case "animation":
+      return [...ANIMATION_LONGHANDS, ...ANIMATION_RESET_ONLY.map(({ property }) => property)];
+    case "animation-range":
+      return ANIMATION_RANGE_LONGHANDS;
+    case "scroll-timeline":
+      return SCROLL_TIMELINE_LONGHANDS;
+    case "view-timeline":
+      return VIEW_TIMELINE_LONGHANDS;
+    case "white-space":
+      return WHITE_SPACE_LONGHANDS;
+    case "text-wrap":
+      return TEXT_WRAP_LONGHANDS;
+    case "scroll-margin":
+      return SCROLL_MARGIN_LONGHANDS;
+    case "scroll-padding":
+      return SCROLL_PADDING_LONGHANDS;
     case "flex":
       return ["flex-grow", "flex-shrink", "flex-basis"];
     case "flex-flow":
       return ["flex-direction", "flex-wrap"];
+    case "gap":
+    case "grid-gap":
+      return ["row-gap", "column-gap"];
+    case "grid-row-gap":
+      return ["row-gap"];
+    case "grid-column-gap":
+      return ["column-gap"];
     case "grid":
       return [
         "grid-template-rows",
@@ -415,9 +621,68 @@ export function shorthandLonghands(property: string): readonly string[] | null {
       return ["grid-column-start", "grid-column-end"];
     case "grid-row":
       return ["grid-row-start", "grid-row-end"];
+    case "font-synthesis":
+      return FONT_SYNTHESIS_COMPONENTS.map((name) => `font-synthesis-${name}`);
+    case "font":
+      return FONT_LONGHANDS;
+    case "list-style":
+      return LIST_STYLE_LONGHANDS;
+    case "background":
+      return BACKGROUND_LONGHANDS;
+    case "mask":
+      return MASK_LONGHANDS;
+    case "-webkit-mask-image":
+      return ["mask-image"];
+    case "-webkit-box-decoration-break":
+      return ["box-decoration-break"];
     default:
       return null;
   }
+}
+
+export function serializeListStyle(position: string, image: string, type: string): string | null {
+  const values = [position, image, type];
+  if (values.some((value) => value === "")) return null;
+  if (values.some((value) => CSS_WIDE_VALUES.has(value))) {
+    return values.every((value) => value === position) ? position : null;
+  }
+  return [
+    position === "outside" && type !== "inside" && type !== "outside" ? "" : position,
+    image === "none" ? "" : image,
+    type === "disc" ? "" : type,
+  ].filter(Boolean).join(" ") || "outside";
+}
+
+function expandListStyle(value: string): readonly ExpandedDeclaration[] | null {
+  const wide = value.trim().toLowerCase();
+  if (CSS_WIDE_VALUES.has(wide)) return LIST_STYLE_LONGHANDS.map((property) => ({ property, value: wide }));
+  const tokens = functionAwareTokens(value);
+  if (tokens.length === 0 || tokens.length > 3) return null;
+  let position: string | undefined;
+  let image: string | undefined;
+  let type: string | undefined;
+  let none = 0;
+  for (const token of tokens) {
+    const lower = token.toLowerCase();
+    if (lower === "none") {
+      none += 1;
+    } else if (position === undefined && (lower === "inside" || lower === "outside")) {
+      position = lower;
+    } else {
+      const parsedType = parsePropertyValue("list-style-type", token);
+      if (parsedType.ok) {
+        if (type !== undefined) return null;
+        type = parsedType.value as string;
+      } else {
+        const parsedImage = parsePropertyValue("list-style-image", token);
+        if (!parsedImage.ok || image !== undefined) return null;
+        image = parsedImage.value as string;
+      }
+    }
+  }
+  if (none > Number(image === undefined) + Number(type === undefined)) return null;
+  const values = [position ?? "outside", image ?? "none", type ?? (none > 0 ? "none" : "disc")];
+  return LIST_STYLE_LONGHANDS.map((property, index) => ({ property, value: values[index]! }));
 }
 
 /**
@@ -447,6 +712,8 @@ function expandEdgeTokens(toks: string[]): [string, string, string, string] | nu
 /** Expand `border-color: <1-4 colors>` into 4 per-edge color longhands. */
 function expandBorderColor(value: string): readonly ExpandedDeclaration[] | null {
   const toks = tokens(value);
+  if (!(toks.length === 1 && CSS_WIDE_VALUES.has(toks[0]!.toLowerCase())) &&
+      !toks.every((token) => parseCssColor(token).ok)) return null;
   const edges = expandEdgeTokens(toks);
   if (edges === null) return null;
   const [top, right, bottom, left] = edges;
@@ -460,7 +727,9 @@ function expandBorderColor(value: string): readonly ExpandedDeclaration[] | null
 
 /** Expand `border-style: <1-4 styles>` into 4 per-edge style longhands. */
 function expandBorderStyle(value: string): readonly ExpandedDeclaration[] | null {
-  const toks = tokens(value);
+  const toks = tokens(value).map((token) => token.toLowerCase());
+  if (!(toks.length === 1 && CSS_WIDE_VALUES.has(toks[0]!)) &&
+      !toks.every((token) => LINE_STYLES.has(token))) return null;
   const edges = expandEdgeTokens(toks);
   if (edges === null) return null;
   const [top, right, bottom, left] = edges;
@@ -490,6 +759,10 @@ function expandBorderWidth(value: string): readonly ExpandedDeclaration[] | null
 function expandGap(value: string): readonly ExpandedDeclaration[] | null {
   const toks = tokens(value);
   if (toks.length < 1 || toks.length > 2) return null;
+  if (toks.length === 1 && CSS_WIDE_VALUES.has(toks[0]!)) {
+    return [{ property: "row-gap", value: toks[0]! }, { property: "column-gap", value: toks[0]! }];
+  }
+  if (toks.some((token) => token.toLowerCase() !== "normal" && !parseNonnegativeLength(token).ok)) return null;
   const row = toks[0]!;
   const col = toks[1] ?? row;
   return [
@@ -500,13 +773,13 @@ function expandGap(value: string): readonly ExpandedDeclaration[] | null {
 
 function expandGridRowGap(value: string): readonly ExpandedDeclaration[] | null {
   const v = value.trim();
-  if (v.length === 0) return null;
+  if (!CSS_WIDE_VALUES.has(v) && v.toLowerCase() !== "normal" && !parseNonnegativeLength(v).ok) return null;
   return [{ property: "row-gap", value: v }];
 }
 
 function expandGridColumnGap(value: string): readonly ExpandedDeclaration[] | null {
   const v = value.trim();
-  if (v.length === 0) return null;
+  if (!CSS_WIDE_VALUES.has(v) && v.toLowerCase() !== "normal" && !parseNonnegativeLength(v).ok) return null;
   return [{ property: "column-gap", value: v }];
 }
 
@@ -518,21 +791,7 @@ function expandGridColumnGap(value: string): readonly ExpandedDeclaration[] | nu
 
 /** Split on whitespace NOT inside parentheses. */
 function functionAwareTokens(value: string): string[] {
-  const out: string[] = [];
-  let depth = 0;
-  let start = -1;
-  for (let i = 0; i <= value.length; i += 1) {
-    const ch = value[i];
-    const ws = ch === undefined || ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f";
-    if (!ws && start === -1) start = i;
-    if (ch === "(") depth += 1;
-    if (ch === ")") depth = Math.max(0, depth - 1);
-    if (ws && start !== -1 && depth === 0) {
-      out.push(value.slice(start, i));
-      start = -1;
-    }
-  }
-  return out;
+  return splitCssAtTopLevel(value, /[\t\n\r\f ]/).filter(Boolean);
 }
 
 const VARIANT_LIGATURE_KEYS = new Set([
@@ -611,6 +870,7 @@ function expandFontVariant(value: string): readonly ExpandedDeclaration[] | null
 const BG_REPEAT_KEYS = new Set(["repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round"]);
 const BG_ATTACHMENT_KEYS = new Set(["scroll", "fixed", "local"]);
 const BG_BOX_KEYS = new Set(["border-box", "padding-box", "content-box"]);
+const MASK_BOX_KEYS = new Set([...BG_BOX_KEYS, "fill-box", "stroke-box", "view-box"]);
 
 /** Split on top-level commas (paren-aware). */
 function commaSplit(value: string): string[] {
@@ -634,8 +894,9 @@ function commaSplit(value: string): string[] {
 function isColorToken(t: string): boolean {
   return (
     t.startsWith("#") ||
+    /^light-dark\(/i.test(t) ||
     /^(rgb|hsl|hwb|lab|lch|oklab|oklch|color)a?\(/i.test(t) ||
-    /^(black|white|red|green|blue|transparent|yellow|orange|purple|pink|gray|grey|cyan|magenta|silver|maroon|olive|navy|teal|aqua|fuchsia|lime|currentcolor)$/i.test(t)
+    parseCssColor(t).ok
   );
 }
 
@@ -645,7 +906,19 @@ function isColorToken(t: string): boolean {
  * only in the final layer. Any unparseable layer → `null` (the declaration is
  * dropped, matching invalid-value recovery).
  */
-function expandBackground(value: string): readonly ExpandedDeclaration[] | null {
+function expandBackground(value: string, mask = false): readonly ExpandedDeclaration[] | null {
+  const wide = value.trim().toLowerCase();
+  if (!mask && CSS_WIDE_VALUES.has(wide)) {
+    return BACKGROUND_LONGHANDS.map((property) => ({ property, value: wide }));
+  }
+  if (!mask && /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value)) {
+    return [
+      { property: "background-image", value: "none" }, { property: "background-position", value: "0% 0%" },
+      { property: "background-size", value: "auto" }, { property: "background-repeat", value: "repeat" },
+      { property: "background-attachment", value: "scroll" }, { property: "background-origin", value: "padding-box" },
+      { property: "background-clip", value: "border-box" }, { property: "background-color", value },
+    ];
+  }
   const layers = commaSplit(value);
   if (layers.length === 0) return null;
   const images: string[] = [];
@@ -667,26 +940,37 @@ function expandBackground(value: string): readonly ExpandedDeclaration[] | null 
     const box: string[] = [];
     let attach: string | null = null;
     let slash = false;
+    let noClip = false;
     for (const tok of toks) {
       if (tok === "/") { slash = true; continue; }
       const lower = tok.toLowerCase();
-      if (lower === "none" || /^url\(/i.test(tok)) {
+      if (
+        lower === "none" ||
+        /^url\(/i.test(tok) ||
+        /^(?:-webkit-)?image-set\(/i.test(tok) ||
+        /^(linear-gradient|radial-gradient|conic-gradient|repeating-linear-gradient|repeating-radial-gradient|repeating-conic-gradient)\(/i.test(tok)
+      ) {
         if (image !== null) return null;
         image = tok;
         continue;
       }
       if (isColorToken(tok)) {
-        if (!last || color !== null) return null;
+        if (mask || !last || color !== null) return null;
         color = tok;
         continue;
       }
       if (BG_REPEAT_KEYS.has(lower)) { rep.push(lower); continue; }
       if (BG_ATTACHMENT_KEYS.has(lower)) {
-        if (attach !== null) return null;
+        if (mask || attach !== null) return null;
         attach = lower;
         continue;
       }
-      if (BG_BOX_KEYS.has(lower)) { box.push(lower); continue; }
+      if ((mask ? MASK_BOX_KEYS : BG_BOX_KEYS).has(lower)) { box.push(lower); continue; }
+      if (mask && lower === "no-clip") {
+        if (noClip) return null;
+        noClip = true;
+        continue;
+      }
       // `pos / size` may arrive glued inside one token ("center/cover").
       const parts = tok.split("/");
       if (parts.length > 2) return null;
@@ -700,13 +984,14 @@ function expandBackground(value: string): readonly ExpandedDeclaration[] | null 
       }
     }
     if (size.length > 0 && pos.length === 0) return null; // size without position is invalid
+    if (mask && box.length > (noClip ? 1 : 2)) return null;
     images.push(image ?? "none");
     positions.push(pos.length > 0 ? pos.join(" ") : "0% 0%");
     sizesOut.push(size.length > 0 ? size.join(" ") : "auto");
     repeats.push(rep.length > 0 ? rep.join(" ") : "repeat");
     attachments.push(attach ?? "scroll");
-    origins.push(box[0] ?? "padding-box");
-    clips.push(box[1] ?? box[0] ?? "border-box");
+    origins.push(box[0] ?? (mask ? "border-box" : "padding-box"));
+    clips.push(noClip ? "no-clip" : box[1] ?? box[0] ?? "border-box");
   }
   const out: ExpandedDeclaration[] = [
     { property: "background-image", value: images.join(", ") },
@@ -717,8 +1002,19 @@ function expandBackground(value: string): readonly ExpandedDeclaration[] | null 
     { property: "background-origin", value: origins.join(", ") },
     { property: "background-clip", value: clips.join(", ") },
   ];
-  if (color !== null) out.push({ property: "background-color", value: color });
+  if (!mask) out.push({ property: "background-color", value: color ?? "transparent" });
   return out;
+}
+
+function expandMask(value: string): readonly ExpandedDeclaration[] | null {
+  const wide = value.trim().toLowerCase();
+  if (CSS_WIDE_VALUES.has(wide)) return MASK_LONGHANDS.map((property) => ({ property, value: wide }));
+  const layers = expandBackground(value, true);
+  if (layers === null) return null;
+  return layers.flatMap(({ property, value }) => {
+    const name = property.replace(/^background-/, "mask-");
+    return MASK_LONGHANDS.includes(name) ? [{ property: name, value }] : [];
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -742,11 +1038,6 @@ const FONT_STRETCHES = new Set([
 function isFontSizeToken(token: string): boolean {
   if (token === "0") return true;
   return /^(?:[+-]?(?:\d+\.?\d*|\.\d+))(?:px|em|rem|ex|ch|ic|vw|vh|vmin|vmax|pt|pc|in|cm|mm|q|%)$/i.test(token);
-}
-
-function isFontLineHeight(token: string): boolean {
-  if (/^normal$/i.test(token)) return true;
-  return /^(?:0|[+-]?(?:\d+\.?\d*|\.\d+))(?:px|em|rem|ex|ch|ic|vw|vh|vmin|vmax|pt|pc|in|cm|mm|q|%)?$/i.test(token);
 }
 
 /** `bold` → `700`. Relative keywords collapse to the same absolute stand-ins layout already uses. */
@@ -786,11 +1077,16 @@ function fontTokens(value: string): string[] | null {
       continue;
     }
     const start = i;
+    let depth = 0;
     while (i < value.length) {
       const c = value[i];
-      if (c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f" || c === "/" || c === ",") break;
+      if (depth === 0 && (c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f" || c === "/" || c === ",")) break;
+      if (c === "(") depth += 1;
+      if (c === ")") depth -= 1;
+      if (depth < 0) return null;
       i += 1;
     }
+    if (depth !== 0) return null;
     out.push(value.slice(start, i));
   }
   return out;
@@ -798,6 +1094,8 @@ function fontTokens(value: string): string[] | null {
 
 function expandFont(value: string): readonly ExpandedDeclaration[] | null {
   const trimmed = value.trim();
+  const cssWide = trimmed.toLowerCase();
+  if (CSS_WIDE_VALUES.has(cssWide)) return FONT_LONGHANDS.map((property) => ({ property, value: cssWide }));
   if (trimmed === "" || FONT_SYSTEM.has(trimmed.toLowerCase())) return null;
   const toks = fontTokens(trimmed);
   if (toks === null || toks.length < 2) return null;
@@ -817,6 +1115,10 @@ function expandFont(value: string): readonly ExpandedDeclaration[] | null {
     if ((lower === "italic" || lower === "oblique") && style === null) {
       style = lower;
       i += 1;
+      if (lower === "oblique" && fontObliqueAngle(toks[i] ?? "") !== undefined) {
+        style += ` ${toks[i]!}`;
+        i += 1;
+      }
       continue;
     }
     if (lower === "small-caps" && variant === null) {
@@ -844,7 +1146,7 @@ function expandFont(value: string): readonly ExpandedDeclaration[] | null {
   if (i < toks.length && toks[i] === "/") {
     i += 1;
     const lh = toks[i];
-    if (lh === undefined || !isFontLineHeight(lh)) return null;
+    if (lh === undefined || !parseLineHeight(lh).ok) return null;
     lineHeight = lh;
     i += 1;
   }
@@ -876,20 +1178,90 @@ function expandFont(value: string): readonly ExpandedDeclaration[] | null {
 // The shorthand→expander table.
 // ---------------------------------------------------------------------------
 
+/** `text-decoration: <line> || <style> || <color>` (CSS Text Decor §3). The
+ * line keywords may combine (`underline overline`); style/color are single
+ * tokens. Resets all three longhands so a later shorthand fully overrides. */
+function expandTextDecoration(value: string): readonly ExpandedDeclaration[] | null {
+  const trimmed = value.trim();
+  if (trimmed === "") return null;
+  const wide = trimmed.toLowerCase();
+  if (CSS_WIDE_VALUES.has(wide)) return TEXT_DECORATION_LONGHANDS.map(property => ({ property, value: wide }));
+  const parts = tokens(trimmed);
+  const lines: string[] = [];
+  let style: string | null = null;
+  let color: string | null = null;
+  let thickness: string | null = null;
+  for (const t of parts) {
+    const lower = t.toLowerCase();
+    if (parsePropertyValue("text-decoration-line", lower).ok) lines.push(lower);
+    else if (style === null && parsePropertyValue("text-decoration-style", lower).ok) style = lower;
+    else if (thickness === null && parsePropertyValue("text-decoration-thickness", t).ok) thickness = t;
+    else if (color === null && parseCssColor(t).ok) color = t;
+    else return null;
+  }
+  const line = parsePropertyValue("text-decoration-line", lines.length === 0 ? "none" : lines.join(" "));
+  if (!line.ok || typeof line.value !== "string") return null;
+  return [
+    { property: "text-decoration-line", value: line.value },
+    { property: "text-decoration-thickness", value: thickness ?? "auto" },
+    { property: "text-decoration-style", value: style ?? "solid" },
+    { property: "text-decoration-color", value: color ?? "currentcolor" },
+  ];
+}
+
+export function serializeTextDecoration(values: readonly string[]): string | null {
+  if (values.length !== 4 || values.some(value => value === "")) return null;
+  if (values.some(value => CSS_WIDE_VALUES.has(value))) return values.every(value => value === values[0]) ? values[0]! : null;
+  const defaults = ["none", "auto", "solid", "currentcolor"];
+  return values.filter((value, index) => value !== defaults[index]).join(" ") || "none";
+}
+
+export const FONT_SYNTHESIS_COMPONENTS = ["weight", "style", "small-caps", "position"] as const;
+
+function expandFontSynthesis(value: string): readonly ExpandedDeclaration[] | null {
+  const lower = value.trim().toLowerCase();
+  if (lower.includes("var(")) return null;
+  if (/^(inherit|initial|unset|revert|revert-layer)$/.test(lower)) {
+    return FONT_SYNTHESIS_COMPONENTS.map((name) => ({ property: `font-synthesis-${name}`, value: lower }));
+  }
+  const tokens = new Set(lower === "none" ? [] : lower.split(/\s+/));
+  if ([...tokens].some((token) => !FONT_SYNTHESIS_COMPONENTS.some((name) => name === token)) ||
+    lower !== "none" && lower.split(/\s+/).length !== tokens.size) return [];
+  return FONT_SYNTHESIS_COMPONENTS.map((name) => ({
+    property: `font-synthesis-${name}`, value: tokens.has(name) ? "auto" : "none",
+  }));
+}
+
+const WHITE_SPACE_LONGHANDS = ["white-space-collapse", "text-wrap-mode", "white-space-trim"];
+const TEXT_WRAP_LONGHANDS = ["text-wrap-mode", "text-wrap-style"];
+
+function expandTextShorthand(
+  input: string,
+  names: readonly string[],
+  components: (value: string) => readonly string[] | null,
+): readonly ExpandedDeclaration[] | null {
+  const value = input.trim().toLowerCase();
+  if (/^(inherit|initial|unset|revert|revert-layer)$/.test(value)) {
+    return names.map((property) => ({ property, value }));
+  }
+  const values = components(input);
+  return values === null ? null : names.map((property, index) => ({ property, value: values[index]! }));
+}
+
+const SCROLL_MARGIN_LONGHANDS = ["scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left"] as const;
+const SCROLL_PADDING_LONGHANDS = ["scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left"] as const;
+
 const SHORTHAND_TABLE: Readonly<Record<string, ShorthandExpander>> = {
-  border: expandBorder,
-  "border-top": expandBorderEdge("top"),
-  "border-right": expandBorderEdge("right"),
-  "border-bottom": expandBorderEdge("bottom"),
-  "border-left": expandBorderEdge("left"),
-  // CSS Logical edge shorthands (RFC 0025): expand to logical longhands;
-  // the cascade maps them to physical names per writing-mode/direction.
-  "border-block": expandBorderLogical("block"),
-  "border-inline": expandBorderLogical("inline"),
-  "border-block-start": expandBorderEdge("block-start"),
-  "border-block-end": expandBorderEdge("block-end"),
-  "border-inline-start": expandBorderEdge("inline-start"),
-  "border-inline-end": expandBorderEdge("inline-end"),
+  outline: expandOutline,
+  transition: expandTransition,
+  animation: expandAnimation,
+  "animation-range": expandAnimationRange,
+  "scroll-timeline": value => expandNamedTimeline(value, false),
+  "view-timeline": value => expandNamedTimeline(value, true),
+  "white-space": (value) => expandTextShorthand(value, WHITE_SPACE_LONGHANDS, whiteSpaceComponents),
+  "text-wrap": (value) => expandTextShorthand(value, TEXT_WRAP_LONGHANDS, textWrapComponents),
+  "text-decoration": expandTextDecoration,
+  ...Object.fromEntries(Object.entries(BORDER_SHORTHAND_EDGES).map(([property, edges]) => [property, expandBorderSides(edges)])),
   "border-block-width": expandBorderLogicalSuffix("block", "width"),
   "border-block-style": expandBorderLogicalSuffix("block", "style"),
   "border-block-color": expandBorderLogicalSuffix("block", "color"),
@@ -903,7 +1275,25 @@ const SHORTHAND_TABLE: Readonly<Record<string, ShorthandExpander>> = {
   "inset-block": expandLogicalPair("inset-block"),
   "inset-inline": expandLogicalPair("inset-inline"),
   inset: expandBoxEdges("top", "right", "bottom", "left"),
+  size: expandPropertyPair("width", "height"),
+  "min-size": expandPropertyPair("min-width", "min-height"),
+  "max-size": expandPropertyPair("max-width", "max-height"),
   margin: expandBoxEdges("margin-top", "margin-right", "margin-bottom", "margin-left"),
+  padding: expandBoxEdges("padding-top", "padding-right", "padding-bottom", "padding-left"),
+  "scroll-margin": expandBoxEdges(...SCROLL_MARGIN_LONGHANDS,
+    (value) => parsePropertyValue("scroll-margin-top", value).ok),
+  "scroll-padding": expandBoxEdges(...SCROLL_PADDING_LONGHANDS,
+    (value) => parsePropertyValue("scroll-padding-top", value).ok),
+  "overscroll-behavior": (value) => {
+    const horizontal = "overscroll-behavior-x";
+    const vertical = "overscroll-behavior-y";
+    const wide = value.trim().toLowerCase();
+    if (CSS_WIDE_VALUES.has(wide)) return [{ property: horizontal, value: wide }, { property: vertical, value: wide }];
+    const parts = tokens(value).map((part) => part.toLowerCase());
+    if (parts.length < 1 || parts.length > 2 || !parts.every((part) => parsePropertyValue(horizontal, part).ok &&
+      !CSS_WIDE_VALUES.has(part))) return null;
+    return [{ property: horizontal, value: parts[0]! }, { property: vertical, value: parts[1] ?? parts[0]! }];
+  },
   "border-color": expandBorderColor,
   "border-style": expandBorderStyle,
   "border-width": expandBorderWidth,
@@ -919,9 +1309,18 @@ const SHORTHAND_TABLE: Readonly<Record<string, ShorthandExpander>> = {
   "grid-row-gap": expandGridRowGap,
   "grid-column-gap": expandGridColumnGap,
   "font-variant": expandFontVariant,
+  "font-synthesis": expandFontSynthesis,
   font: expandFont,
+  "list-style": expandListStyle,
   background: expandBackground,
   "-webkit-line-clamp": (value: string) => [{ property: "line-clamp", value: value.trim().toLowerCase() === "none" ? "0" : value }],
+  mask: expandMask,
+  "-webkit-mask-image": (value: string) => [{ property: "mask-image", value }],
+  "-webkit-box-decoration-break": (value: string) => {
+    const token = value.trim().toLowerCase();
+    return CSS_WIDE_VALUES.has(token) || parsePropertyValue("box-decoration-break", token).ok
+      ? [{ property: "box-decoration-break", value: token }] : null;
+  },
 };
 
 /**
@@ -934,6 +1333,7 @@ export function expandShorthand(
   property: string,
   value: string,
 ): readonly ExpandedDeclaration[] | null {
+  if (!Object.hasOwn(SHORTHAND_TABLE, property)) return null;
   const expander = SHORTHAND_TABLE[property];
   if (expander === undefined) {
     return null;
@@ -955,8 +1355,13 @@ export function expandShorthand(
 export function expandDeclarations(
   decls: readonly Declaration[],
 ): readonly Declaration[] {
+  if (Object.isFrozen(decls) && !decls.some(decl => Object.hasOwn(SHORTHAND_TABLE, decl.property))) return decls;
   const out: Declaration[] = [];
   const pushExpanded = (decl: Declaration): void => {
+    if (/var\(/i.test(decl.value) && shorthandLonghands(decl.property) !== null) {
+      out.push(decl);
+      return;
+    }
     const expanded = expandShorthand(decl.property, decl.value);
     if (expanded === null) {
       out.push(decl);

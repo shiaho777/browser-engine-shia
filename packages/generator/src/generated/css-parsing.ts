@@ -5,7 +5,7 @@
  *
  * Regenerate with `npm run generate --workspace @browser-engine/generator`.
  */
-import { parseColor, parseEdgesLength, parseInteger, parseKeyword, parseLength, parseLengthOrKeyword, parseNumber, parseString, parseTransform } from "../value-runtime.js";
+import { parseAnimationIterationList, parseAnimationNameList, parseAnimationRangeList, parseAnimationTimelineList, parseBackgroundRepeat, parseCssColor, parseEdgesLength, parseFontStyle, parseInteger, parseKeyword, parseKeywordList, parseKeywordSet, parseLength, parseLengthOrKeyword, parseLengthPercentagePairOrAuto, parseLineHeight, parseLineWidth, parseListStyleImage, parseListStyleType, parseNonnegativeLength, parseNonnegativeLengthPair, parseNumber, parseOverflowClipMargin, parseString, parseTextWrap, parseTimeList, parseTimelineNameList, parseTouchAction, parseTransform, parseViewTimelineInsetList, parseWhiteSpace, parseWhiteSpaceTrim, parseZoom } from "../value-runtime.js";
 import type { ParseResult } from "../value-runtime.js";
 import { notImplemented } from "@browser-engine/ir";
 
@@ -14,22 +14,22 @@ export type PropertyValueParser = (value: string) => ParseResult<unknown>;
 
 /** Parse a `color` value. */
 export function parseColorValue(value: string): ParseResult<unknown> {
-  return parseColor(value);
+  return parseCssColor(value);
 }
 
 /** Parse a `display` value. */
 export function parseDisplayValue(value: string): ParseResult<unknown> {
-  return parseKeyword(value, ["block", "inline", "inline-block", "flex", "grid", "table", "none", "inline-flex", "inline-grid", "inline-table", "list-item", "-webkit-box", "-webkit-inline-box", "-ms-flexbox", "-ms-inline-flexbox", "-webkit-inline-flex", "ruby", "ruby-base", "ruby-text", "ruby-base-container", "ruby-text-container"]);
+  return parseKeyword(value, ["block", "inline", "inline-block", "flex", "grid", "table", "table-row-group", "table-header-group", "table-footer-group", "table-row", "table-column-group", "table-column", "table-cell", "table-caption", "contents", "none", "inline-flex", "inline-grid", "inline-table", "list-item", "-webkit-box", "-webkit-inline-box", "-ms-flexbox", "-ms-inline-flexbox", "-webkit-inline-flex", "ruby", "ruby-base", "ruby-text", "ruby-base-container", "ruby-text-container"]);
 }
 
 /** Parse a `width` value. */
 export function parseWidthValue(value: string): ParseResult<unknown> {
-  return parseLengthOrKeyword(value, ["auto", "stretch"]);
+  return parseLengthOrKeyword(value, ["auto", "min-content", "max-content", "fit-content", "stretch", "-webkit-fill-available"], true);
 }
 
 /** Parse a `height` value. */
 export function parseHeightValue(value: string): ParseResult<unknown> {
-  return parseLengthOrKeyword(value, ["auto", "stretch"]);
+  return parseLengthOrKeyword(value, ["auto", "min-content", "max-content", "fit-content", "stretch", "-webkit-fill-available"], true);
 }
 
 /** Parse a `margin` value. */
@@ -39,12 +39,12 @@ export function parseMarginValue(value: string): ParseResult<unknown> {
 
 /** Parse a `background-color` value. */
 export function parseBackgroundColorValue(value: string): ParseResult<unknown> {
-  return parseColor(value);
+  return parseCssColor(value);
 }
 
 /** Parse a `font-size` value. */
 export function parseFontSizeValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLengthOrKeyword(value, ["xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "smaller", "larger"]);
 }
 
 /** Parse a `position` value. */
@@ -134,42 +134,42 @@ export function parseMarginLeftValue(value: string): ParseResult<unknown> {
 
 /** Parse a `padding-top` value. */
 export function parsePaddingTopValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseNonnegativeLength(value);
 }
 
 /** Parse a `padding-right` value. */
 export function parsePaddingRightValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseNonnegativeLength(value);
 }
 
 /** Parse a `padding-bottom` value. */
 export function parsePaddingBottomValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseNonnegativeLength(value);
 }
 
 /** Parse a `padding-left` value. */
 export function parsePaddingLeftValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseNonnegativeLength(value);
 }
 
 /** Parse a `min-width` value. */
 export function parseMinWidthValue(value: string): ParseResult<unknown> {
-  return parseLengthOrKeyword(value, ["auto"]);
+  return parseLengthOrKeyword(value, ["auto", "min-content", "max-content", "fit-content", "stretch", "-webkit-fill-available"], true);
 }
 
 /** Parse a `min-height` value. */
 export function parseMinHeightValue(value: string): ParseResult<unknown> {
-  return parseLengthOrKeyword(value, ["auto"]);
+  return parseLengthOrKeyword(value, ["auto", "min-content", "max-content", "fit-content", "stretch", "-webkit-fill-available"], true);
 }
 
 /** Parse a `max-width` value. */
 export function parseMaxWidthValue(value: string): ParseResult<unknown> {
-  return parseLengthOrKeyword(value, ["none"]);
+  return parseLengthOrKeyword(value, ["none", "min-content", "max-content", "fit-content", "stretch", "-webkit-fill-available"], true);
 }
 
 /** Parse a `max-height` value. */
 export function parseMaxHeightValue(value: string): ParseResult<unknown> {
-  return parseLengthOrKeyword(value, ["none"]);
+  return parseLengthOrKeyword(value, ["none", "min-content", "max-content", "fit-content", "stretch", "-webkit-fill-available"], true);
 }
 
 /** Parse a `box-sizing` value. */
@@ -179,12 +179,12 @@ export function parseBoxSizingValue(value: string): ParseResult<unknown> {
 
 /** Parse a `border-width` value. */
 export function parseBorderWidthValue(value: string): ParseResult<unknown> {
-  return parseEdgesLength(value);
+  return parseEdgesLength(value, ["thin", "medium", "thick"]);
 }
 
 /** Parse a `border-color` value. */
 export function parseBorderColorValue(value: string): ParseResult<unknown> {
-  return parseColor(value);
+  return parseCssColor(value);
 }
 
 /** Parse a `border-style` value. */
@@ -204,7 +204,7 @@ export function parseBackgroundImageValue(value: string): ParseResult<unknown> {
 
 /** Parse a `background-repeat` value. */
 export function parseBackgroundRepeatValue(value: string): ParseResult<unknown> {
-  return parseKeyword(value, ["repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round"]);
+  return parseBackgroundRepeat(value);
 }
 
 /** Parse a `background-position` value. */
@@ -222,6 +222,11 @@ export function parseOverflowValue(value: string): ParseResult<unknown> {
   return parseKeyword(value, ["visible", "hidden", "clip", "scroll", "auto"]);
 }
 
+/** Parse a `overflow-clip-margin` value. */
+export function parseOverflowClipMarginValue(value: string): ParseResult<unknown> {
+  return parseOverflowClipMargin(value);
+}
+
 /** Parse a `cursor` value. */
 export function parseCursorValue(value: string): ParseResult<unknown> {
   return parseKeyword(value, ["auto", "default", "pointer", "text", "move", "not-allowed", "grab", "grabbing", "wait", "help", "crosshair"]);
@@ -234,17 +239,17 @@ export function parseFontFamilyValue(value: string): ParseResult<unknown> {
 
 /** Parse a `font-weight` value. */
 export function parseFontWeightValue(value: string): ParseResult<unknown> {
-  return parseInteger(value, { min: 1, max: 1000 });
+  return parseInteger(value, { min: 1, max: 1000 }, ["normal", "bold"]);
 }
 
 /** Parse a `font-style` value. */
 export function parseFontStyleValue(value: string): ParseResult<unknown> {
-  return parseKeyword(value, ["normal", "italic", "oblique"]);
+  return parseFontStyle(value);
 }
 
 /** Parse a `line-height` value. */
 export function parseLineHeightValue(value: string): ParseResult<unknown> {
-  return parseString(value);
+  return parseLineHeight(value);
 }
 
 /** Parse a `text-align` value. */
@@ -254,7 +259,7 @@ export function parseTextAlignValue(value: string): ParseResult<unknown> {
 
 /** Parse a `text-decoration-line` value. */
 export function parseTextDecorationLineValue(value: string): ParseResult<unknown> {
-  return parseKeyword(value, ["none", "underline", "overline", "line-through"]);
+  return parseKeywordSet(value, ["none", "underline", "overline", "line-through", "blink", "spelling-error", "grammar-error"], ["none", "spelling-error", "grammar-error"], []);
 }
 
 /** Parse a `text-transform` value. */
@@ -264,7 +269,17 @@ export function parseTextTransformValue(value: string): ParseResult<unknown> {
 
 /** Parse a `white-space` value. */
 export function parseWhiteSpaceValue(value: string): ParseResult<unknown> {
-  return parseKeyword(value, ["normal", "nowrap", "pre", "pre-wrap", "pre-line", "break-spaces"]);
+  return parseWhiteSpace(value);
+}
+
+/** Parse a `white-space-collapse` value. */
+export function parseWhiteSpaceCollapseValue(value: string): ParseResult<unknown> {
+  return parseKeyword(value, ["collapse", "preserve", "preserve-breaks", "preserve-spaces", "break-spaces", "discard"]);
+}
+
+/** Parse a `white-space-trim` value. */
+export function parseWhiteSpaceTrimValue(value: string): ParseResult<unknown> {
+  return parseWhiteSpaceTrim(value);
 }
 
 /** Parse a `letter-spacing` value. */
@@ -279,22 +294,22 @@ export function parseFlexWrapValue(value: string): ParseResult<unknown> {
 
 /** Parse a `justify-content` value. */
 export function parseJustifyContentValue(value: string): ParseResult<unknown> {
-  return parseKeyword(value, ["flex-start", "flex-end", "center", "space-between", "space-around", "space-evenly", "start", "end"]);
+  return parseKeyword(value, ["normal", "stretch", "flex-start", "flex-end", "center", "space-between", "space-around", "space-evenly", "start", "end"]);
 }
 
 /** Parse a `align-items` value. */
 export function parseAlignItemsValue(value: string): ParseResult<unknown> {
-  return parseKeyword(value, ["stretch", "flex-start", "flex-end", "center", "baseline", "start", "end"]);
+  return parseKeyword(value, ["stretch", "flex-start", "flex-end", "center", "baseline", "first baseline", "last baseline", "start", "end"]);
 }
 
 /** Parse a `align-content` value. */
 export function parseAlignContentValue(value: string): ParseResult<unknown> {
-  return parseKeyword(value, ["stretch", "flex-start", "flex-end", "center", "space-between", "space-around", "space-evenly"]);
+  return parseKeyword(value, ["normal", "stretch", "flex-start", "flex-end", "center", "space-between", "space-around", "space-evenly", "start", "end"]);
 }
 
 /** Parse a `align-self` value. */
 export function parseAlignSelfValue(value: string): ParseResult<unknown> {
-  return parseKeyword(value, ["auto", "normal", "stretch", "flex-start", "flex-end", "center", "baseline", "start", "end"]);
+  return parseKeyword(value, ["auto", "normal", "stretch", "flex-start", "flex-end", "center", "baseline", "first baseline", "last baseline", "start", "end"]);
 }
 
 /** Parse a `flex-grow` value. */
@@ -309,7 +324,7 @@ export function parseFlexShrinkValue(value: string): ParseResult<unknown> {
 
 /** Parse a `flex-basis` value. */
 export function parseFlexBasisValue(value: string): ParseResult<unknown> {
-  return parseLengthOrKeyword(value, ["auto", "content", "min-content", "max-content", "fit-content"]);
+  return parseLengthOrKeyword(value, ["auto", "content", "min-content", "max-content", "fit-content", "stretch"], true);
 }
 
 /** Parse a `order` value. */
@@ -329,47 +344,47 @@ export function parseGapValue(value: string): ParseResult<unknown> {
 
 /** Parse a `border-top-width` value. */
 export function parseBorderTopWidthValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLineWidth(value);
 }
 
 /** Parse a `border-right-width` value. */
 export function parseBorderRightWidthValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLineWidth(value);
 }
 
 /** Parse a `border-bottom-width` value. */
 export function parseBorderBottomWidthValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLineWidth(value);
 }
 
 /** Parse a `border-left-width` value. */
 export function parseBorderLeftWidthValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLineWidth(value);
 }
 
 /** Parse a `outline-width` value. */
 export function parseOutlineWidthValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLineWidth(value);
 }
 
 /** Parse a `outline-style` value. */
 export function parseOutlineStyleValue(value: string): ParseResult<unknown> {
-  return parseKeyword(value, ["none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset"]);
+  return parseKeyword(value, ["auto", "none", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset"]);
 }
 
 /** Parse a `outline-color` value. */
 export function parseOutlineColorValue(value: string): ParseResult<unknown> {
-  return parseColor(value);
+  return parseCssColor(value);
 }
 
 /** Parse a `outline-offset` value. */
 export function parseOutlineOffsetValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLength(value, false);
 }
 
 /** Parse a `list-style-type` value. */
 export function parseListStyleTypeValue(value: string): ParseResult<unknown> {
-  return parseKeyword(value, ["disc", "circle", "square", "decimal", "decimal-leading-zero", "lower-roman", "upper-roman", "lower-alpha", "upper-alpha", "none"]);
+  return parseListStyleType(value);
 }
 
 /** Parse a `list-style-position` value. */
@@ -429,7 +444,7 @@ export function parseTextDecorationStyleValue(value: string): ParseResult<unknow
 
 /** Parse a `text-decoration-color` value. */
 export function parseTextDecorationColorValue(value: string): ParseResult<unknown> {
-  return parseColor(value);
+  return parseCssColor(value);
 }
 
 /** Parse a `font-variant` value. */
@@ -439,7 +454,7 @@ export function parseFontVariantValue(value: string): ParseResult<unknown> {
 
 /** Parse a `pointer-events` value. */
 export function parsePointerEventsValue(value: string): ParseResult<unknown> {
-  return parseKeyword(value, ["auto", "none"]);
+  return parseKeyword(value, ["auto", "none", "all"]);
 }
 
 /** Parse a `user-select` value. */
@@ -489,7 +504,7 @@ export function parseBorderCollapseValue(value: string): ParseResult<unknown> {
 
 /** Parse a `border-spacing` value. */
 export function parseBorderSpacingValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseNonnegativeLengthPair(value);
 }
 
 /** Parse a `table-layout` value. */
@@ -509,12 +524,12 @@ export function parseEmptyCellsValue(value: string): ParseResult<unknown> {
 
 /** Parse a `column-gap` value. */
 export function parseColumnGapValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLengthOrKeyword(value, ["normal"], true);
 }
 
 /** Parse a `row-gap` value. */
 export function parseRowGapValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLengthOrKeyword(value, ["normal"], true);
 }
 
 /** Parse a `tab-size` value. */
@@ -544,22 +559,22 @@ export function parseBorderBottomLeftRadiusValue(value: string): ParseResult<unk
 
 /** Parse a `border-top-color` value. */
 export function parseBorderTopColorValue(value: string): ParseResult<unknown> {
-  return parseColor(value);
+  return parseCssColor(value);
 }
 
 /** Parse a `border-right-color` value. */
 export function parseBorderRightColorValue(value: string): ParseResult<unknown> {
-  return parseColor(value);
+  return parseCssColor(value);
 }
 
 /** Parse a `border-bottom-color` value. */
 export function parseBorderBottomColorValue(value: string): ParseResult<unknown> {
-  return parseColor(value);
+  return parseCssColor(value);
 }
 
 /** Parse a `border-left-color` value. */
 export function parseBorderLeftColorValue(value: string): ParseResult<unknown> {
-  return parseColor(value);
+  return parseCssColor(value);
 }
 
 /** Parse a `border-top-style` value. */
@@ -612,6 +627,36 @@ export function parseMaskValue(value: string): ParseResult<unknown> {
   return parseString(value);
 }
 
+/** Parse a `mask-image` value. */
+export function parseMaskImageValue(value: string): ParseResult<unknown> {
+  return parseString(value);
+}
+
+/** Parse a `mask-position` value. */
+export function parseMaskPositionValue(value: string): ParseResult<unknown> {
+  return parseString(value);
+}
+
+/** Parse a `mask-size` value. */
+export function parseMaskSizeValue(value: string): ParseResult<unknown> {
+  return parseString(value);
+}
+
+/** Parse a `mask-repeat` value. */
+export function parseMaskRepeatValue(value: string): ParseResult<unknown> {
+  return parseString(value);
+}
+
+/** Parse a `mask-origin` value. */
+export function parseMaskOriginValue(value: string): ParseResult<unknown> {
+  return parseString(value);
+}
+
+/** Parse a `mask-clip` value. */
+export function parseMaskClipValue(value: string): ParseResult<unknown> {
+  return parseString(value);
+}
+
 /** Parse a `mix-blend-mode` value. */
 export function parseMixBlendModeValue(value: string): ParseResult<unknown> {
   return parseString(value);
@@ -644,12 +689,12 @@ export function parseTransitionPropertyValue(value: string): ParseResult<unknown
 
 /** Parse a `transition-duration` value. */
 export function parseTransitionDurationValue(value: string): ParseResult<unknown> {
-  return parseNumber(value, { min: 0 });
+  return parseTimeList(value, false);
 }
 
 /** Parse a `transition-delay` value. */
 export function parseTransitionDelayValue(value: string): ParseResult<unknown> {
-  return parseNumber(value, {});
+  return parseTimeList(value, true);
 }
 
 /** Parse a `transition-timing-function` value. */
@@ -657,19 +702,24 @@ export function parseTransitionTimingFunctionValue(value: string): ParseResult<u
   return parseString(value);
 }
 
+/** Parse a `transition-behavior` value. */
+export function parseTransitionBehaviorValue(value: string): ParseResult<unknown> {
+  return parseString(value);
+}
+
 /** Parse a `animation-name` value. */
 export function parseAnimationNameValue(value: string): ParseResult<unknown> {
-  return parseString(value);
+  return parseAnimationNameList(value);
 }
 
 /** Parse a `animation-duration` value. */
 export function parseAnimationDurationValue(value: string): ParseResult<unknown> {
-  return parseNumber(value, { min: 0 });
+  return parseTimeList(value, false, true);
 }
 
 /** Parse a `animation-delay` value. */
 export function parseAnimationDelayValue(value: string): ParseResult<unknown> {
-  return parseNumber(value, {});
+  return parseTimeList(value, true);
 }
 
 /** Parse a `animation-timing-function` value. */
@@ -679,22 +729,72 @@ export function parseAnimationTimingFunctionValue(value: string): ParseResult<un
 
 /** Parse a `animation-iteration-count` value. */
 export function parseAnimationIterationCountValue(value: string): ParseResult<unknown> {
-  return parseNumber(value, { min: 0 });
+  return parseAnimationIterationList(value);
 }
 
 /** Parse a `animation-direction` value. */
 export function parseAnimationDirectionValue(value: string): ParseResult<unknown> {
-  return parseString(value);
+  return parseKeywordList(value, ["normal", "reverse", "alternate", "alternate-reverse"]);
 }
 
 /** Parse a `animation-fill-mode` value. */
 export function parseAnimationFillModeValue(value: string): ParseResult<unknown> {
-  return parseString(value);
+  return parseKeywordList(value, ["none", "forwards", "backwards", "both"]);
 }
 
 /** Parse a `animation-play-state` value. */
 export function parseAnimationPlayStateValue(value: string): ParseResult<unknown> {
-  return parseString(value);
+  return parseKeywordList(value, ["running", "paused"]);
+}
+
+/** Parse a `animation-composition` value. */
+export function parseAnimationCompositionValue(value: string): ParseResult<unknown> {
+  return parseKeywordList(value, ["replace", "add", "accumulate"]);
+}
+
+/** Parse a `animation-timeline` value. */
+export function parseAnimationTimelineValue(value: string): ParseResult<unknown> {
+  return parseAnimationTimelineList(value);
+}
+
+/** Parse a `animation-range-start` value. */
+export function parseAnimationRangeStartValue(value: string): ParseResult<unknown> {
+  return parseAnimationRangeList(value);
+}
+
+/** Parse a `animation-range-end` value. */
+export function parseAnimationRangeEndValue(value: string): ParseResult<unknown> {
+  return parseAnimationRangeList(value, true);
+}
+
+/** Parse a `scroll-timeline-name` value. */
+export function parseScrollTimelineNameValue(value: string): ParseResult<unknown> {
+  return parseTimelineNameList(value);
+}
+
+/** Parse a `scroll-timeline-axis` value. */
+export function parseScrollTimelineAxisValue(value: string): ParseResult<unknown> {
+  return parseKeywordList(value, ["block", "inline", "x", "y"]);
+}
+
+/** Parse a `view-timeline-name` value. */
+export function parseViewTimelineNameValue(value: string): ParseResult<unknown> {
+  return parseTimelineNameList(value);
+}
+
+/** Parse a `view-timeline-axis` value. */
+export function parseViewTimelineAxisValue(value: string): ParseResult<unknown> {
+  return parseKeywordList(value, ["block", "inline", "x", "y"]);
+}
+
+/** Parse a `view-timeline-inset` value. */
+export function parseViewTimelineInsetValue(value: string): ParseResult<unknown> {
+  return parseViewTimelineInsetList(value);
+}
+
+/** Parse a `timeline-scope` value. */
+export function parseTimelineScopeValue(value: string): ParseResult<unknown> {
+  return parseTimelineNameList(value, true);
 }
 
 /** Parse a `perspective` value. */
@@ -822,9 +922,24 @@ export function parseScrollBehaviorValue(value: string): ParseResult<unknown> {
   return parseString(value);
 }
 
-/** Parse a `overscroll-behavior` value. */
-export function parseOverscrollBehaviorValue(value: string): ParseResult<unknown> {
-  return parseString(value);
+/** Parse a `overscroll-behavior-x` value. */
+export function parseOverscrollBehaviorXValue(value: string): ParseResult<unknown> {
+  return parseKeyword(value, ["auto", "contain", "none", "chain"]);
+}
+
+/** Parse a `overscroll-behavior-y` value. */
+export function parseOverscrollBehaviorYValue(value: string): ParseResult<unknown> {
+  return parseKeyword(value, ["auto", "contain", "none", "chain"]);
+}
+
+/** Parse a `overscroll-behavior-inline` value. */
+export function parseOverscrollBehaviorInlineValue(value: string): ParseResult<unknown> {
+  return parseKeyword(value, ["auto", "contain", "none", "chain"]);
+}
+
+/** Parse a `overscroll-behavior-block` value. */
+export function parseOverscrollBehaviorBlockValue(value: string): ParseResult<unknown> {
+  return parseKeyword(value, ["auto", "contain", "none", "chain"]);
 }
 
 /** Parse a `scroll-padding-block` value. */
@@ -884,7 +999,7 @@ export function parseContentVisibilityValue(value: string): ParseResult<unknown>
 
 /** Parse a `touch-action` value. */
 export function parseTouchActionValue(value: string): ParseResult<unknown> {
-  return parseString(value);
+  return parseTouchAction(value);
 }
 
 /** Parse a `text-rendering` value. */
@@ -949,52 +1064,62 @@ export function parseFontVariantAlternatesValue(value: string): ParseResult<unkn
 
 /** Parse a `text-decoration-thickness` value. */
 export function parseTextDecorationThicknessValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLengthOrKeyword(value, ["auto", "from-font"]);
+}
+
+/** Parse a `text-decoration-inset` value. */
+export function parseTextDecorationInsetValue(value: string): ParseResult<unknown> {
+  return parseLengthPercentagePairOrAuto(value);
 }
 
 /** Parse a `text-underline-offset` value. */
 export function parseTextUnderlineOffsetValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLengthOrKeyword(value, ["auto"]);
+}
+
+/** Parse a `text-underline-position` value. */
+export function parseTextUnderlinePositionValue(value: string): ParseResult<unknown> {
+  return parseKeywordSet(value, ["auto", "under", "from-font", "left", "right"], ["auto"], [["under", "from-font"], ["left", "right"]]);
 }
 
 /** Parse a `margin-block-start` value. */
 export function parseMarginBlockStartValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLengthOrKeyword(value, ["auto"]);
 }
 
 /** Parse a `margin-block-end` value. */
 export function parseMarginBlockEndValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLengthOrKeyword(value, ["auto"]);
 }
 
 /** Parse a `margin-inline-start` value. */
 export function parseMarginInlineStartValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLengthOrKeyword(value, ["auto"]);
 }
 
 /** Parse a `margin-inline-end` value. */
 export function parseMarginInlineEndValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLengthOrKeyword(value, ["auto"]);
 }
 
 /** Parse a `padding-block-start` value. */
 export function parsePaddingBlockStartValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseNonnegativeLength(value);
 }
 
 /** Parse a `padding-block-end` value. */
 export function parsePaddingBlockEndValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseNonnegativeLength(value);
 }
 
 /** Parse a `padding-inline-start` value. */
 export function parsePaddingInlineStartValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseNonnegativeLength(value);
 }
 
 /** Parse a `padding-inline-end` value. */
 export function parsePaddingInlineEndValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseNonnegativeLength(value);
 }
 
 /** Parse a `inset-block-start` value. */
@@ -1049,72 +1174,72 @@ export function parseInsetInlineValue(value: string): ParseResult<unknown> {
 
 /** Parse a `block-size` value. */
 export function parseBlockSizeValue(value: string): ParseResult<unknown> {
-  return parseLengthOrKeyword(value, ["auto"]);
+  return parseLengthOrKeyword(value, ["auto", "min-content", "max-content", "fit-content", "stretch", "-webkit-fill-available"], true);
 }
 
 /** Parse a `inline-size` value. */
 export function parseInlineSizeValue(value: string): ParseResult<unknown> {
-  return parseLengthOrKeyword(value, ["auto"]);
+  return parseLengthOrKeyword(value, ["auto", "min-content", "max-content", "fit-content", "stretch", "-webkit-fill-available"], true);
 }
 
 /** Parse a `min-block-size` value. */
 export function parseMinBlockSizeValue(value: string): ParseResult<unknown> {
-  return parseLengthOrKeyword(value, ["auto"]);
+  return parseLengthOrKeyword(value, ["auto", "min-content", "max-content", "fit-content", "stretch", "-webkit-fill-available"], true);
 }
 
 /** Parse a `min-inline-size` value. */
 export function parseMinInlineSizeValue(value: string): ParseResult<unknown> {
-  return parseLengthOrKeyword(value, ["auto"]);
+  return parseLengthOrKeyword(value, ["auto", "min-content", "max-content", "fit-content", "stretch", "-webkit-fill-available"], true);
 }
 
 /** Parse a `max-block-size` value. */
 export function parseMaxBlockSizeValue(value: string): ParseResult<unknown> {
-  return parseLengthOrKeyword(value, ["none"]);
+  return parseLengthOrKeyword(value, ["none", "min-content", "max-content", "fit-content", "stretch", "-webkit-fill-available"], true);
 }
 
 /** Parse a `max-inline-size` value. */
 export function parseMaxInlineSizeValue(value: string): ParseResult<unknown> {
-  return parseLengthOrKeyword(value, ["none"]);
+  return parseLengthOrKeyword(value, ["none", "min-content", "max-content", "fit-content", "stretch", "-webkit-fill-available"], true);
 }
 
 /** Parse a `border-block-start-width` value. */
 export function parseBorderBlockStartWidthValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLineWidth(value);
 }
 
 /** Parse a `border-block-end-width` value. */
 export function parseBorderBlockEndWidthValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLineWidth(value);
 }
 
 /** Parse a `border-inline-start-width` value. */
 export function parseBorderInlineStartWidthValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLineWidth(value);
 }
 
 /** Parse a `border-inline-end-width` value. */
 export function parseBorderInlineEndWidthValue(value: string): ParseResult<unknown> {
-  return parseLength(value);
+  return parseLineWidth(value);
 }
 
 /** Parse a `border-block-start-color` value. */
 export function parseBorderBlockStartColorValue(value: string): ParseResult<unknown> {
-  return parseColor(value);
+  return parseCssColor(value);
 }
 
 /** Parse a `border-block-end-color` value. */
 export function parseBorderBlockEndColorValue(value: string): ParseResult<unknown> {
-  return parseColor(value);
+  return parseCssColor(value);
 }
 
 /** Parse a `border-inline-start-color` value. */
 export function parseBorderInlineStartColorValue(value: string): ParseResult<unknown> {
-  return parseColor(value);
+  return parseCssColor(value);
 }
 
 /** Parse a `border-inline-end-color` value. */
 export function parseBorderInlineEndColorValue(value: string): ParseResult<unknown> {
-  return parseColor(value);
+  return parseCssColor(value);
 }
 
 /** Parse a `border-block-start-style` value. */
@@ -1179,7 +1304,7 @@ export function parseColumnRuleStyleValue(value: string): ParseResult<unknown> {
 
 /** Parse a `column-rule-color` value. */
 export function parseColumnRuleColorValue(value: string): ParseResult<unknown> {
-  return parseColor(value);
+  return parseCssColor(value);
 }
 
 /** Parse a `column-span` value. */
@@ -1234,7 +1359,7 @@ export function parseWidowsValue(value: string): ParseResult<unknown> {
 
 /** Parse a `box-decoration-break` value. */
 export function parseBoxDecorationBreakValue(value: string): ParseResult<unknown> {
-  return parseString(value);
+  return parseKeyword(value, ["slice", "clone"]);
 }
 
 /** Parse a `fill` value. */
@@ -1277,6 +1402,11 @@ export function parseStrokeMiterlimitValue(value: string): ParseResult<unknown> 
   return parseNumber(value, {});
 }
 
+/** Parse a `d` value. */
+export function parseDValue(value: string): ParseResult<unknown> {
+  return parseString(value);
+}
+
 /** Parse a `stroke-dasharray` value. */
 export function parseStrokeDasharrayValue(value: string): ParseResult<unknown> {
   return parseString(value);
@@ -1302,9 +1432,44 @@ export function parseClipRuleValue(value: string): ParseResult<unknown> {
   return parseString(value);
 }
 
+/** Parse a `x` value. */
+export function parseSvgXValue(value: string): ParseResult<unknown> {
+  return parseLengthOrKeyword(value, []);
+}
+
+/** Parse a `y` value. */
+export function parseSvgYValue(value: string): ParseResult<unknown> {
+  return parseLengthOrKeyword(value, []);
+}
+
+/** Parse a `cx` value. */
+export function parseCxValue(value: string): ParseResult<unknown> {
+  return parseLengthOrKeyword(value, []);
+}
+
+/** Parse a `cy` value. */
+export function parseCyValue(value: string): ParseResult<unknown> {
+  return parseLengthOrKeyword(value, []);
+}
+
+/** Parse a `r` value. */
+export function parseRValue(value: string): ParseResult<unknown> {
+  return parseLengthOrKeyword(value, [], true);
+}
+
+/** Parse a `rx` value. */
+export function parseRxValue(value: string): ParseResult<unknown> {
+  return parseLengthOrKeyword(value, ["auto"], true);
+}
+
+/** Parse a `ry` value. */
+export function parseRyValue(value: string): ParseResult<unknown> {
+  return parseLengthOrKeyword(value, ["auto"], true);
+}
+
 /** Parse a `stop-color` value. */
 export function parseStopColorValue(value: string): ParseResult<unknown> {
-  return parseColor(value);
+  return parseCssColor(value);
 }
 
 /** Parse a `stop-opacity` value. */
@@ -1314,7 +1479,7 @@ export function parseStopOpacityValue(value: string): ParseResult<unknown> {
 
 /** Parse a `flood-color` value. */
 export function parseFloodColorValue(value: string): ParseResult<unknown> {
-  return parseColor(value);
+  return parseCssColor(value);
 }
 
 /** Parse a `flood-opacity` value. */
@@ -1324,7 +1489,7 @@ export function parseFloodOpacityValue(value: string): ParseResult<unknown> {
 
 /** Parse a `lighting-color` value. */
 export function parseLightingColorValue(value: string): ParseResult<unknown> {
-  return parseColor(value);
+  return parseCssColor(value);
 }
 
 /** Parse a `text-anchor` value. */
@@ -1489,7 +1654,7 @@ export function parseCounterSetValue(value: string): ParseResult<unknown> {
 
 /** Parse a `list-style-image` value. */
 export function parseListStyleImageValue(value: string): ParseResult<unknown> {
-  return parseString(value);
+  return parseListStyleImage(value);
 }
 
 /** Parse a `image-rendering` value. */
@@ -1522,9 +1687,29 @@ export function parseFontVariationSettingsValue(value: string): ParseResult<unkn
   return parseString(value);
 }
 
+/** Parse a `font-palette` value. */
+export function parseFontPaletteValue(value: string): ParseResult<unknown> {
+  return parseString(value);
+}
+
 /** Parse a `line-break` value. */
 export function parseLineBreakValue(value: string): ParseResult<unknown> {
   return parseString(value);
+}
+
+/** Parse a `text-wrap` value. */
+export function parseTextWrapValue(value: string): ParseResult<unknown> {
+  return parseTextWrap(value);
+}
+
+/** Parse a `text-wrap-mode` value. */
+export function parseTextWrapModeValue(value: string): ParseResult<unknown> {
+  return parseKeyword(value, ["wrap", "nowrap"]);
+}
+
+/** Parse a `text-wrap-style` value. */
+export function parseTextWrapStyleValue(value: string): ParseResult<unknown> {
+  return parseKeyword(value, ["auto", "balance", "pretty", "stable"]);
 }
 
 /** Parse a `text-align-last` value. */
@@ -1549,7 +1734,7 @@ export function parseHangingPunctuationValue(value: string): ParseResult<unknown
 
 /** Parse a `text-emphasis-color` value. */
 export function parseTextEmphasisColorValue(value: string): ParseResult<unknown> {
-  return parseColor(value);
+  return parseCssColor(value);
 }
 
 /** Parse a `text-emphasis-style` value. */
@@ -1567,6 +1752,26 @@ export function parseFontSynthesisValue(value: string): ParseResult<unknown> {
   return parseString(value);
 }
 
+/** Parse a `font-synthesis-weight` value. */
+export function parseFontSynthesisWeightValue(value: string): ParseResult<unknown> {
+  return parseKeyword(value, ["auto", "none"]);
+}
+
+/** Parse a `font-synthesis-style` value. */
+export function parseFontSynthesisStyleValue(value: string): ParseResult<unknown> {
+  return parseKeyword(value, ["auto", "none"]);
+}
+
+/** Parse a `font-synthesis-small-caps` value. */
+export function parseFontSynthesisSmallCapsValue(value: string): ParseResult<unknown> {
+  return parseKeyword(value, ["auto", "none"]);
+}
+
+/** Parse a `font-synthesis-position` value. */
+export function parseFontSynthesisPositionValue(value: string): ParseResult<unknown> {
+  return parseKeyword(value, ["auto", "none"]);
+}
+
 /** Parse a `unicode-bidi` value. */
 export function parseUnicodeBidiValue(value: string): ParseResult<unknown> {
   return parseString(value);
@@ -1580,6 +1785,11 @@ export function parseRubyAlignValue(value: string): ParseResult<unknown> {
 /** Parse a `ruby-position` value. */
 export function parseRubyPositionValue(value: string): ParseResult<unknown> {
   return parseString(value);
+}
+
+/** Parse a `ruby-overhang` value. */
+export function parseRubyOverhangValue(value: string): ParseResult<unknown> {
+  return parseKeyword(value, ["auto", "none"]);
 }
 
 /** Parse a `text-size-adjust` value. */
@@ -1614,7 +1824,7 @@ export function parseAllValue(value: string): ParseResult<unknown> {
 
 /** Parse a `zoom` value. */
 export function parseZoomValue(value: string): ParseResult<unknown> {
-  return parseString(value);
+  return parseZoom(value);
 }
 
 /** Parse a `contain-intrinsic-size` value. */
@@ -1732,11 +1942,6 @@ export function parseGridTemplateAreasValue(value: string): ParseResult<unknown>
   return parseString(value);
 }
 
-/** Parse a `outline` value. */
-export function parseOutlineValue(value: string): ParseResult<unknown> {
-  return parseString(value);
-}
-
 /** Parse a `columns` value. */
 export function parseColumnsValue(value: string): ParseResult<unknown> {
   return parseString(value);
@@ -1806,6 +2011,7 @@ export const PROPERTY_PARSERS: Readonly<Record<string, PropertyValueParser>> = {
   "background-position": parseBackgroundPositionValue,
   "visibility": parseVisibilityValue,
   "overflow": parseOverflowValue,
+  "overflow-clip-margin": parseOverflowClipMarginValue,
   "cursor": parseCursorValue,
   "font-family": parseFontFamilyValue,
   "font-weight": parseFontWeightValue,
@@ -1815,6 +2021,8 @@ export const PROPERTY_PARSERS: Readonly<Record<string, PropertyValueParser>> = {
   "text-decoration-line": parseTextDecorationLineValue,
   "text-transform": parseTextTransformValue,
   "white-space": parseWhiteSpaceValue,
+  "white-space-collapse": parseWhiteSpaceCollapseValue,
+  "white-space-trim": parseWhiteSpaceTrimValue,
   "letter-spacing": parseLetterSpacingValue,
   "flex-wrap": parseFlexWrapValue,
   "justify-content": parseJustifyContentValue,
@@ -1884,6 +2092,12 @@ export const PROPERTY_PARSERS: Readonly<Record<string, PropertyValueParser>> = {
   "text-shadow": parseTextShadowValue,
   "clip-path": parseClipPathValue,
   "mask": parseMaskValue,
+  "mask-image": parseMaskImageValue,
+  "mask-position": parseMaskPositionValue,
+  "mask-size": parseMaskSizeValue,
+  "mask-repeat": parseMaskRepeatValue,
+  "mask-origin": parseMaskOriginValue,
+  "mask-clip": parseMaskClipValue,
   "mix-blend-mode": parseMixBlendModeValue,
   "background-blend-mode": parseBackgroundBlendModeValue,
   "will-change": parseWillChangeValue,
@@ -1893,6 +2107,7 @@ export const PROPERTY_PARSERS: Readonly<Record<string, PropertyValueParser>> = {
   "transition-duration": parseTransitionDurationValue,
   "transition-delay": parseTransitionDelayValue,
   "transition-timing-function": parseTransitionTimingFunctionValue,
+  "transition-behavior": parseTransitionBehaviorValue,
   "animation-name": parseAnimationNameValue,
   "animation-duration": parseAnimationDurationValue,
   "animation-delay": parseAnimationDelayValue,
@@ -1901,6 +2116,16 @@ export const PROPERTY_PARSERS: Readonly<Record<string, PropertyValueParser>> = {
   "animation-direction": parseAnimationDirectionValue,
   "animation-fill-mode": parseAnimationFillModeValue,
   "animation-play-state": parseAnimationPlayStateValue,
+  "animation-composition": parseAnimationCompositionValue,
+  "animation-timeline": parseAnimationTimelineValue,
+  "animation-range-start": parseAnimationRangeStartValue,
+  "animation-range-end": parseAnimationRangeEndValue,
+  "scroll-timeline-name": parseScrollTimelineNameValue,
+  "scroll-timeline-axis": parseScrollTimelineAxisValue,
+  "view-timeline-name": parseViewTimelineNameValue,
+  "view-timeline-axis": parseViewTimelineAxisValue,
+  "view-timeline-inset": parseViewTimelineInsetValue,
+  "timeline-scope": parseTimelineScopeValue,
   "perspective": parsePerspectiveValue,
   "transform-style": parseTransformStyleValue,
   "backface-visibility": parseBackfaceVisibilityValue,
@@ -1926,7 +2151,10 @@ export const PROPERTY_PARSERS: Readonly<Record<string, PropertyValueParser>> = {
   "overflow-x": parseOverflowXValue,
   "overflow-y": parseOverflowYValue,
   "scroll-behavior": parseScrollBehaviorValue,
-  "overscroll-behavior": parseOverscrollBehaviorValue,
+  "overscroll-behavior-x": parseOverscrollBehaviorXValue,
+  "overscroll-behavior-y": parseOverscrollBehaviorYValue,
+  "overscroll-behavior-inline": parseOverscrollBehaviorInlineValue,
+  "overscroll-behavior-block": parseOverscrollBehaviorBlockValue,
   "scroll-padding-block": parseScrollPaddingBlockValue,
   "scroll-margin-block": parseScrollMarginBlockValue,
   "scroll-snap-type": parseScrollSnapTypeValue,
@@ -1952,7 +2180,9 @@ export const PROPERTY_PARSERS: Readonly<Record<string, PropertyValueParser>> = {
   "font-variant-east-asian": parseFontVariantEastAsianValue,
   "font-variant-alternates": parseFontVariantAlternatesValue,
   "text-decoration-thickness": parseTextDecorationThicknessValue,
+  "text-decoration-inset": parseTextDecorationInsetValue,
   "text-underline-offset": parseTextUnderlineOffsetValue,
+  "text-underline-position": parseTextUnderlinePositionValue,
   "margin-block-start": parseMarginBlockStartValue,
   "margin-block-end": parseMarginBlockEndValue,
   "margin-inline-start": parseMarginInlineStartValue,
@@ -2017,11 +2247,19 @@ export const PROPERTY_PARSERS: Readonly<Record<string, PropertyValueParser>> = {
   "stroke-linecap": parseStrokeLinecapValue,
   "stroke-linejoin": parseStrokeLinejoinValue,
   "stroke-miterlimit": parseStrokeMiterlimitValue,
+  "d": parseDValue,
   "stroke-dasharray": parseStrokeDasharrayValue,
   "stroke-dashoffset": parseStrokeDashoffsetValue,
   "paint-order": parsePaintOrderValue,
   "fill-rule": parseFillRuleValue,
   "clip-rule": parseClipRuleValue,
+  "x": parseSvgXValue,
+  "y": parseSvgYValue,
+  "cx": parseCxValue,
+  "cy": parseCyValue,
+  "r": parseRValue,
+  "rx": parseRxValue,
+  "ry": parseRyValue,
   "stop-color": parseStopColorValue,
   "stop-opacity": parseStopOpacityValue,
   "flood-color": parseFloodColorValue,
@@ -2066,7 +2304,11 @@ export const PROPERTY_PARSERS: Readonly<Record<string, PropertyValueParser>> = {
   "font-size-adjust": parseFontSizeAdjustValue,
   "font-optical-sizing": parseFontOpticalSizingValue,
   "font-variation-settings": parseFontVariationSettingsValue,
+  "font-palette": parseFontPaletteValue,
   "line-break": parseLineBreakValue,
+  "text-wrap": parseTextWrapValue,
+  "text-wrap-mode": parseTextWrapModeValue,
+  "text-wrap-style": parseTextWrapStyleValue,
   "text-align-last": parseTextAlignLastValue,
   "text-justify": parseTextJustifyValue,
   "text-combine-upright": parseTextCombineUprightValue,
@@ -2075,9 +2317,14 @@ export const PROPERTY_PARSERS: Readonly<Record<string, PropertyValueParser>> = {
   "text-emphasis-style": parseTextEmphasisStyleValue,
   "text-emphasis-position": parseTextEmphasisPositionValue,
   "font-synthesis": parseFontSynthesisValue,
+  "font-synthesis-weight": parseFontSynthesisWeightValue,
+  "font-synthesis-style": parseFontSynthesisStyleValue,
+  "font-synthesis-small-caps": parseFontSynthesisSmallCapsValue,
+  "font-synthesis-position": parseFontSynthesisPositionValue,
   "unicode-bidi": parseUnicodeBidiValue,
   "ruby-align": parseRubyAlignValue,
   "ruby-position": parseRubyPositionValue,
+  "ruby-overhang": parseRubyOverhangValue,
   "text-size-adjust": parseTextSizeAdjustValue,
   "caret-shape": parseCaretShapeValue,
   "field-sizing": parseFieldSizingValue,
@@ -2108,7 +2355,6 @@ export const PROPERTY_PARSERS: Readonly<Record<string, PropertyValueParser>> = {
   "grid": parseGridValue,
   "grid-template": parseGridTemplateValue,
   "grid-template-areas": parseGridTemplateAreasValue,
-  "outline": parseOutlineValue,
   "columns": parseColumnsValue,
   "column-rule": parseColumnRuleValue,
   "overflow-block": parseOverflowBlockValue,

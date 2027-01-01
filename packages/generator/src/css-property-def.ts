@@ -49,6 +49,7 @@ export interface CssPropertyDef<Specified = unknown, Computed = unknown> {
   readonly inherited: boolean;
   /** The property's initial (computed) value. */
   readonly initial: Computed;
+  readonly initialUsesCurrentColor?: true;
   /** The declarative parsing grammar (drives generated parser emission). */
   readonly syntax: ValueGrammar;
   /**

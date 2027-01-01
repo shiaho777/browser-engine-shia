@@ -66,6 +66,8 @@ function tsTypeOf(idlType: IdlType): string {
       return idlType.name;
     case "nullable":
       return `${tsTypeOf(idlType.inner)} | null`;
+    case "promise":
+      return `Promise<${tsTypeOf(idlType.result)}>`;
     case "sequence": {
       const element = tsTypeOf(idlType.element);
       return `${element.includes("|") ? `(${element})` : element}[]`;

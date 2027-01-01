@@ -52,6 +52,7 @@ import { cascade } from "./index.js";
 import {
   buildRuleIndex,
   candidateRulesFor,
+  isValidCustomElementName,
   matchPseudoRules,
   matchRulesByScan,
   matchRulesFor,
@@ -73,7 +74,13 @@ interface NodeSpec {
 }
 
 /** Build a frozen DomTree from a flat list of node specs (root id 0). */
-function buildDom(specs: readonly NodeSpec[]): DomTree {
+function buildDom(
+  specs: readonly NodeSpec[],
+  extra?: {
+    readonly defined?: ReadonlySet<string>;
+    readonly customElements?: ReadonlyMap<string, string | null>;
+  },
+): DomTree {
   const nodes = new Map<NodeId, DomNode>();
   for (const spec of specs) {
     const base = {
@@ -92,7 +99,12 @@ function buildDom(specs: readonly NodeSpec[]): DomTree {
     }
     nodes.set(node.id, node);
   }
-  return deepFreeze({ root: nodeId(0), nodes } as unknown as DomTree);
+  return deepFreeze({
+    root: nodeId(0),
+    nodes,
+    ...(extra?.defined !== undefined ? { defined: extra.defined } : {}),
+    ...(extra?.customElements !== undefined ? { customElements: extra.customElements } : {}),
+  } as unknown as DomTree);
 }
 
 interface RuleSpec {
@@ -364,6 +376,26 @@ void test("a node's candidates are a subset of its own buckets, not the whole ta
   assert.ok(candidates.length < sheet.rules.length, "candidates must be fewer than all rules");
 });
 
+void test("appending a class keeps shared and attribute candidates once in source order", () => {
+  const sheet = buildSheet([
+    { selector: ".active", specificity: [0, 1, 0], declarations: [] },
+    { selector: [".row", ".active"], specificity: [0, 1, 0], declarations: [] },
+    { selector: "[class]", specificity: [0, 1, 0], declarations: [] },
+    { selector: "div", specificity: [0, 0, 1], declarations: [] },
+    { selector: ".row", specificity: [0, 1, 0], declarations: [] },
+  ]);
+  const index = buildRuleIndex([sheet]);
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1, 2, 3] },
+    { id: 1, kind: "element", tag: "div", parent: 0, attrs: { class: "row" } },
+    { id: 2, kind: "element", tag: "div", parent: 0, attrs: { class: "row active" } },
+    { id: 3, kind: "element", tag: "div", parent: 0, attrs: { class: "row row" } },
+  ]);
+  const base = candidateRulesFor(index, dom, nodeId(1));
+  assert.deepEqual(candidateRulesFor(index, dom, nodeId(2)), sheet.rules);
+  assert.deepEqual(candidateRulesFor(index, dom, nodeId(3)), base);
+});
+
 void test("candidate set is always a subset of the full rule table, and matches ⊆ candidates", () => {
   const sheet = buildSheet([
     { selector: "div span", specificity: [0, 0, 2], declarations: [{ property: "color", value: "red" }] },
@@ -600,4 +632,189 @@ void test("sibling combinators: adjacent (+) and general (~)", () => {
 void test(":not() excludes the inner compound", () => {
   assert.deepEqual(formMatches("input:not([type=text])"), [3]);
   assert.deepEqual(formMatches("div > :not(input)"), [4, 5]);
+});
+
+void test("custom element names follow the Unicode valid-custom-element-name production", () => {
+  const valid = [
+    "a-b",
+    "a-",
+    "annotation-xml-custom",
+    "a-\u03b1",
+    "math-\u03b1",
+    "a-\u00b7",
+    "a-!",
+    "a-\u000b",
+    `a-${String.fromCodePoint(0x1f171)}`,
+    `a-${String.fromCodePoint(0x10000)}`,
+  ];
+  const invalid = [
+    "",
+    "annotation-xml",
+    "color-profile",
+    "font-face",
+    "font-face-src",
+    "font-face-uri",
+    "font-face-format",
+    "font-face-name",
+    "missing-glyph",
+    "abc",
+    "A-foo",
+    "a-B",
+    "-foo",
+    "0-foo",
+    "\u03b1-foo",
+    "a b-c",
+    "a\tb-c",
+    "a\nb-c",
+    "a\fb-c",
+    "a\rb-c",
+    "a\0b-c",
+    "a/b-c",
+    "a>b-c",
+  ];
+  for (const name of valid) assert.equal(isValidCustomElementName(name), true, name);
+  for (const name of invalid) assert.equal(isValidCustomElementName(name), false, JSON.stringify(name));
+});
+
+void test(":defined treats only valid custom element names as undefined until registered", () => {
+  const alpha = "a-\u03b1";
+  const emoji = `a-${String.fromCodePoint(0x1f171)}`;
+  const pending = "math-\u03b2";
+  const dom = buildDom(
+    [
+      { id: 0, kind: "document", parent: null, children: [1, 2, 3, 4, 5, 6, 7, 8, 9] },
+      { id: 1, kind: "element", tag: pending, parent: 0, children: [] },
+      { id: 2, kind: "element", tag: "font-face", parent: 0, children: [] },
+      { id: 3, kind: "element", tag: "a/b-c", parent: 0, children: [] },
+      { id: 4, kind: "element", tag: "span", attrs: { is: emoji }, parent: 0, children: [] },
+      { id: 5, kind: "element", tag: "button", attrs: { is: "a/b-c" }, parent: 0, children: [] },
+      { id: 6, kind: "element", tag: "button", attrs: { is: alpha }, parent: 0, children: [] },
+      { id: 7, kind: "element", tag: "div", attrs: { is: alpha }, parent: 0, children: [] },
+      { id: 8, kind: "element", tag: emoji, parent: 0, children: [] },
+      { id: 9, kind: "element", tag: "\u03b1-foo", parent: 0, children: [] },
+    ],
+    {
+      customElements: new Map<string, string | null>([
+        [alpha, "button"],
+        [emoji, null],
+      ]),
+    },
+  );
+  const sheet = buildSheet([
+    { selector: ":defined", specificity: [0, 1, 0], declarations: [{ property: "color", value: "red" }] },
+  ]);
+  const index = buildRuleIndex([sheet]);
+  const hit = (id: number): boolean => matchRulesFor(index, dom, nodeId(id)).length > 0;
+  assert.equal(hit(1), false, "unregistered Unicode custom element");
+  assert.equal(hit(2), true, "reserved hyphenated name is not a custom element");
+  assert.equal(hit(3), true, "invalid element local name is not a custom element");
+  assert.equal(hit(4), false, "autonomous definition does not define a different host");
+  assert.equal(hit(5), true, "is= that is not a custom element name leaves the builtin defined");
+  assert.equal(hit(6), true, "is= matches when extends is the host tag");
+  assert.equal(hit(7), false, "is= for another extends tag stays undefined");
+  assert.equal(hit(8), true, "registered non-BMP autonomous name");
+  assert.equal(hit(9), true, "a name that does not start with ASCII lower is not a custom element");
+
+  const namesOnly = buildDom(
+    [
+      { id: 0, kind: "document", parent: null, children: [1, 2, 3] },
+      { id: 1, kind: "element", tag: alpha, parent: 0, children: [] },
+      { id: 2, kind: "element", tag: pending, parent: 0, children: [] },
+      { id: 3, kind: "element", tag: "font-face", parent: 0, children: [] },
+    ],
+    { defined: new Set([alpha]) },
+  );
+  const namesIndex = buildRuleIndex([sheet]);
+  const namesHit = (id: number): boolean => matchRulesFor(namesIndex, namesOnly, nodeId(id)).length > 0;
+  assert.equal(namesHit(1), true);
+  assert.equal(namesHit(2), false);
+  assert.equal(namesHit(3), true);
+});
+
+void test("tag dispatch keeps universal, class and pseudo subjects separate on long selector lists", () => {
+  const index = buildRuleIndex([buildSheet([
+    { selector: ["H2", "strong", "div > SPAN", "#main", ".para", "p::before", "[title]"],
+      specificity: [0,1,0], declarations: [{ property: "color", value: "red" }] },
+    { selector: ["aside", "em", "b", "u", "span + p", "a", "i"], specificity: [0,0,2], declarations: [] },
+  ])]);
+  const matched = (id: number) => matchRulesFor(index, DOM, nodeId(id)).map(r => r.order);
+  assert.deepEqual(matched(1), [0]);
+  assert.deepEqual(matched(2), [0]);
+  assert.deepEqual(matched(4), [1]);
+  assert.equal(matchPseudoRules(index, DOM, nodeId(4), "before").length, 1);
+});
+
+void test("descendant chains scan repeated ancestors without backtracking or reusing one parent", () => {
+  const depth = 64;
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    ...Array.from({ length: depth }, (_, i): NodeSpec => ({
+      id: i + 1, parent: i, children: i + 1 < depth ? [i + 2] : [],
+      kind: "element", tag: "div", attrs: { class: i === 0 ? "root row" : "row" },
+    })),
+  ]);
+  const sheet = buildSheet([".root " + ".row ".repeat(10) + "div",
+    ".absent " + ".row ".repeat(10) + "div", ".root .row div", ".root > .row div"].map(selector => ({
+    selector, specificity: [0, 2, 1], declarations: [{ property: "color", value: "red" }],
+  })));
+  const index = buildRuleIndex([sheet]);
+  assert.equal(matchRulesFor(index, dom, nodeId(depth)).length, 3);
+  assert.equal(matchRulesFor(index, dom, nodeId(2)).length, 0);
+  assert.equal(matchRulesFor(index, dom, nodeId(3)).length, 2);
+});
+
+void test("attribute and alternative buckets preserve order across siblings with the same class", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1, 2, 3] },
+    { id: 1, kind: "element", tag: "p", attrs: { class: "box" }, parent: 0 },
+    { id: 2, kind: "element", tag: "p", attrs: { class: "box", hidden: "", dir: "rtl" }, parent: 0 },
+    { id: 3, kind: "element", tag: "li", attrs: { dir: "ltr" }, parent: 0 },
+  ]);
+  const sheet = buildSheet(["[hidden]", ":is(.box, p)", "[dir=rtl i]", ":where(li, p)", ":is([dir], .box)"]
+    .map(selector => ({ selector, specificity: [0, 1, 0], declarations: [{ property: "color", value: "red" }] })));
+  const index = buildRuleIndex([sheet]);
+  assert.deepEqual(candidateRulesFor(index, dom, nodeId(1)).map(rule => rule.order), [1, 3, 4]);
+  for (const i of [1, 2, 3, 1]) {
+    assert.deepEqual(matchRulesFor(index, dom, nodeId(i)), matchRulesByScan([sheet], dom, nodeId(i)));
+  }
+});
+
+void test("class pairs preserve token boundaries, duplicate tokens and rule order", () => {
+  const classes = ["card active", "active card", "card card", "card  active", "card\tactive", "card active-now", "active card\tother"];
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: classes.map((_, i) => i + 1) },
+    ...classes.map((value, i): NodeSpec => ({ id: i + 1, kind: "element", parent: 0, tag: "p", attrs: { class: value } })),
+  ]);
+  const index = buildRuleIndex([buildSheet([".active", ".card", ".card.active", ".act", ".ard", ".active-now", ".other"]
+    .map(selector => ({ selector, specificity: [0, 1, 0], declarations: [{ property: "color", value: "red" }] })))]);
+  assert.deepEqual(classes.map((_, i) => matchRulesFor(index, dom, nodeId(i + 1)).map(rule => rule.order)),
+    [[0, 1, 2], [0, 1, 2], [1], [0, 1, 2], [0, 1, 2], [1, 5], [0, 1, 2, 6]]);
+});
+
+void test("sibling ranks fall back from regular ids after reorder and exclude text", () => {
+  const children = Array.from({ length: 50 }, (_, i) => i + 1);
+  children.splice(8, 0, children.pop()!);
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children },
+    ...children.map((id): NodeSpec => id === 7 ? { id, kind: "text", parent: 0, text: "gap" }
+      : { id, kind: "element", parent: 0, tag: id % 2 ? "div" : "p" }),
+  ]);
+  const index = buildRuleIndex([buildSheet(["p:nth-child(8)", "p:nth-of-type(5)", "p + div", "div:nth-last-child(1)"]
+    .map(selector => ({ selector, specificity: [0, 1, 1], declarations: [{ property: "color", value: "red" }] })))]);
+  const matches = (id: number) => matchRulesFor(index, dom, nodeId(id)).map(rule => rule.order);
+  assert.deepEqual(matches(50), [0, 1]);
+  assert.deepEqual(matches(9), [2]);
+  assert.deepEqual(matches(49), [2, 3]);
+});
+
+void test("a class token change retains remote, local and duplicate-token semantics", () => {
+  const index = buildRuleIndex([buildSheet([".open", ".marked + p"].map(selector => ({
+    selector, specificity: [0, 1, 0], declarations: [{ property: "color", value: "red" }],
+  })))]);
+  assert.equal(index.classImpact("row", "row open"), "local");
+  assert.equal(index.classImpact("row open", "row"), "local");
+  assert.equal(index.classImpact("row", "row marked"), "remote");
+  assert.equal(index.classImpact("row marked", "row marked marked"), "none");
+  assert.equal(index.classImpact("row open", "open\trow"), "none");
+  assert.equal(index.classImpact(null, "open"), "local");
 });

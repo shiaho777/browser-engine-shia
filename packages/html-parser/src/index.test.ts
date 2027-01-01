@@ -33,10 +33,25 @@ import assert from "node:assert/strict";
 
 import type { DomNode, DomTree, NodeId } from "@browser-engine/ir";
 
-import { parseHtml, parseHtmlWithMetrics } from "./index.js";
+import { IncrementalHtmlParser, parseHtml, parseHtmlInto, parseHtmlText, parseHtmlWithMetrics, serializeDom, domTreesEquivalent } from "./index.js";
 
 const encode = (html: string): Uint8Array => new TextEncoder().encode(html);
 const parse = (html: string): DomTree => parseHtml(encode(html));
+
+void test("shared attributes and child lists are immutable and local to the parsed document", () => {
+  const tree = parse('<div class="row"></div><div class=row></div><div class=row class=x id="a"></div><i></i><b></b>');
+  const [first, second, mixed, i, b] = [...tree.nodes.values()].filter(node => node.kind === "element");
+  assert.equal(first!.attrs, second!.attrs);
+  assert.equal(i!.attrs, b!.attrs);
+  assert.equal(first!.children, i!.children);
+  assert.ok(Object.isFrozen(first!.children));
+  assert.throws(() => (first!.attrs as Map<string, string>).set("id", "leak"), TypeError);
+  assert.throws(() => (i!.attrs as Map<string, string>).clear(), TypeError);
+  assert.deepEqual([...second!.attrs!], [["class", "row"]]);
+  assert.deepEqual([...mixed!.attrs!], [["class", "row"], ["id", "a"]]);
+  const other = [...parse('<div class="row"></div>').nodes.values()].find(node => node.tag === "div");
+  assert.notEqual(other!.attrs, first!.attrs);
+});
 
 /** The single child of `id` (asserting there is exactly one). */
 function onlyChild(tree: DomTree, id: NodeId): DomNode {
@@ -379,6 +394,30 @@ void test("Req 15.1: explicit <html>/<head>/<body> are honoured (not duplicated)
   assert.equal(elementTags(tree).filter((t) => t === "body").length, 1);
 });
 
+void test("an omitted head takes leading metadata without moving styles after body content", () => {
+  const tree = parse('<!doctype html><html lang=en>\n<meta charset=utf-8><title>Theme</title>' +
+    '<style>p{color:blue}</style>\n<p>Body</p><style>p{color:red}</style><script>ready()</script>');
+  const [doctype, html] = childrenOf(tree, tree.root);
+  assert.equal(doctype?.documentType?.name, "html");
+  const [head, body] = childrenOf(tree, html!.id);
+  assert.deepEqual(childrenOf(tree, head!.id).map((node) => node.tag), ["meta", "title", "style"]);
+  assert.deepEqual(childrenOf(tree, body!.id).filter((node) => node.kind === "element").map((node) => node.tag),
+    ["p", "style", "script"]);
+});
+
+void test("an omitted head end tag leaves content and late styles in the body", () => {
+  const tree = parse("<!doctype html><head><title>Theme</title><style>body{color:green}</style>\n" +
+    "<main>Text</main><style>main{display:block}</style>");
+  const html = childrenOf(tree, tree.root).find((node) => node.tag === "html")!;
+  const [head, body] = childrenOf(tree, html.id);
+  assert.deepEqual(childrenOf(tree, head!.id).filter((node) => node.kind === "element").map((node) => node.tag), ["title", "style"]);
+  assert.deepEqual(childrenOf(tree, body!.id).map((node) => node.tag), ["main", "style"]);
+
+  const text = parse("<!doctype html><head><title>Theme</title>\n Text");
+  const bodyText = onlyChild(text, bodyId(text));
+  assert.equal(bodyText.text, "Text");
+});
+
 // ---------------------------------------------------------------------------
 // Req 15.1 — optional-tag auto-closing (VALID HTML, not a recovery).
 // ---------------------------------------------------------------------------
@@ -521,4 +560,225 @@ void test("Req 2.7: parseHtmlWithMetrics is deterministic (tree + recovery metri
   // The result (tree + metric) is deep-frozen.
   assert.ok(Object.isFrozen(a));
   assert.ok(Object.isFrozen(a.recoveries));
+});
+
+function elementById(tree: DomTree, id: string): DomNode {
+  for (const node of tree.nodes.values()) {
+    if (node.kind === "element" && node.attrs?.get("id") === id) return node;
+  }
+  assert.fail(`missing #${id}`);
+}
+
+void test("declarative shadow DOM: shadowrootmode attaches a shadow root, not a template", () => {
+  const tree = parse(
+    '<div id="h"><span id="light" slot="s">L</span><template shadowrootmode="open"><b id="in">IN</b></template></div>',
+  );
+  const host = elementById(tree, "h");
+  assert.equal(host.children.length, 1, "light DOM keeps the span; the template is not inserted");
+  assert.equal(nodeAt(tree, host.children[0]!).attrs?.get("id"), "light");
+  assert.ok(host.shadow !== undefined);
+  const shadow = nodeAt(tree, host.shadow);
+  assert.equal(shadow.tag, "#shadow-root");
+  assert.equal(shadow.parent, host.id);
+  assert.equal(shadow.attrs?.get("mode"), "open");
+  assert.equal(shadow.attrs?.get("slotAssignment"), "named");
+  assert.equal(host.children.includes(shadow.id), false);
+  const inner = nodeAt(tree, shadow.children[0]!);
+  assert.equal(inner.attrs?.get("id"), "in");
+  assert.equal(onlyChild(tree, inner.id).text, "IN");
+  // No template element remains.
+  for (const node of tree.nodes.values()) assert.notEqual(node.tag, "template");
+});
+
+void test("declarative shadow DOM: closed mode, flags, custom element, nested root", () => {
+  const tree = parse(
+    '<my-el id="ce"><template shadowrootmode="CLOSED" shadowrootdelegatesfocus shadowrootserializable shadowrootclonable shadowrootslotassignment="MANUAL" shadowrootcustomelementregistry><span><template shadowrootmode="open"><em id="deep">D</em></template></span></template></my-el>',
+  );
+  const host = elementById(tree, "ce");
+  const shadow = nodeAt(tree, host.shadow!);
+  assert.equal(shadow.attrs?.get("mode"), "closed");
+  assert.equal(shadow.attrs?.get("delegatesFocus"), "true");
+  assert.equal(shadow.attrs?.get("serializable"), "true");
+  assert.equal(shadow.attrs?.get("clonable"), "true");
+  assert.equal(shadow.attrs?.get("slotAssignment"), "manual");
+  assert.equal(shadow.attrs?.get("customElementRegistry"), "");
+  const span = nodeAt(tree, shadow.children[0]!);
+  assert.equal(span.tag, "span");
+  const nested = nodeAt(tree, span.shadow!);
+  assert.equal(nested.attrs?.get("mode"), "open");
+  assert.equal(nodeAt(tree, nested.children[0]!).tag, "em");
+});
+
+void test("declarative shadow DOM: invalid mode, invalid host, and a second root stay templates", () => {
+  const tree = parse(
+    '<div id="h"><template shadowrootmode="open"><b id="a">A</b></template><template shadowrootmode="open"><i id="b">B</i></template></div>' +
+      '<ul id="bad"><template shadowrootmode="open"><li id="no">N</li></template></ul>' +
+      '<p id="none"><template shadowrootmode="sideways"><span id="t">T</span></template></p>' +
+      '<font-face id="reserved"><template shadowrootmode="open"><span>no</span></template></font-face>',
+  );
+  const host = elementById(tree, "h");
+  const shadow = nodeAt(tree, host.shadow!);
+  assert.equal(nodeAt(tree, shadow.children[0]!).attrs?.get("id"), "a");
+  assert.equal(host.children.length, 1);
+  const second = nodeAt(tree, host.children[0]!);
+  assert.equal(second.tag, "template");
+  assert.equal(nodeAt(tree, second.children[0]!).attrs?.get("id"), "b");
+
+  const ul = elementById(tree, "bad");
+  assert.equal(ul.shadow, undefined);
+  assert.equal(nodeAt(tree, ul.children[0]!).tag, "template");
+
+  const none = elementById(tree, "none");
+  assert.equal(none.shadow, undefined);
+  assert.equal(nodeAt(tree, none.children[0]!).tag, "template");
+
+  const reserved = elementById(tree, "reserved");
+  assert.equal(reserved.shadow, undefined);
+  assert.equal(nodeAt(tree, reserved.children[0]!).tag, "template");
+});
+
+void test("declarative shadow DOM: an end tag inside the shadow does not close the host", () => {
+  const tree = parse('<div id="outer"><span id="h"><template shadowrootmode="open"></div><b id="in">x</b></template></span></div>');
+  const outer = elementById(tree, "outer");
+  const host = elementById(tree, "h");
+  assert.equal(host.parent, outer.id);
+  const shadow = nodeAt(tree, host.shadow!);
+  assert.equal(nodeAt(tree, shadow.children[0]!).attrs?.get("id"), "in");
+});
+
+void test("declarative shadow DOM: fragment parsing does not attach, and serialization round-trips", () => {
+  const html = '<div id="h"><template shadowrootmode="open" shadowrootdelegatesfocus><span id="in">IN</span></template>light</div>';
+  const doc = parse(html);
+  assert.ok(elementById(doc, "h").shadow !== undefined);
+  const again = parse(serializeDom(doc));
+  assert.equal(domTreesEquivalent(doc, again), true);
+
+  const fragment = parseHtml(encode(html), { allowDeclarativeShadowRoots: false });
+  const host = elementById(fragment, "h");
+  assert.equal(host.shadow, undefined);
+  assert.equal(nodeAt(fragment, host.children[0]!).tag, "template");
+  assert.equal(nodeAt(fragment, nodeAt(fragment, host.children[0]!).children[0]!).attrs?.get("id"), "in");
+});
+
+void test("implicit wrappers preserve many sibling positions and document comments", () => {
+  const tree = parse("<!doctype html><!--outer--><title>Catalog</title>" + "<i>a</i>".repeat(4096) + "<b>end</b>");
+  const root = childrenOf(tree, tree.root);
+  assert.deepEqual(root.map(node => node.kind), ["doctype", "comment", "element"]);
+  const head = firstElement(tree, "head");
+  assert.equal(onlyChild(tree, head.id).tag, "title");
+  const body = firstElement(tree, "body");
+  assert.equal(body.children.length, 4097);
+  assert.equal(nodeAt(tree, body.children[4096]!).tag, "b");
+  assert.ok(body.children.every(id => tree.nodes.get(id)?.parent === body.id));
+});
+
+void test("late charset candidates survive token release only inside the head", () => {
+  const prefix = "<!doctype html><html><head>" + " ".repeat(1100);
+  for (const inHead of [true, false]) {
+    const html = prefix + (inHead ? "<meta charset=utf-8></head><body>" : "</head><body><meta charset=utf-8>") + "<p>é</p>";
+    const tree = parseHtml(encode(html), { documentBytes: { inherited: "windows-1252" } });
+    assert.equal(onlyChild(tree, firstElement(tree, "p").id).text, inHead ? "é" : "Ã©");
+  }
+});
+
+void test("direct tree emission preserves token recovery, text normalization and document modes", () => {
+  for (const source of ["", "<html></html>", "<!--a--> \n<!doctype html><p>a<p>b", "\ufeff😀\ud800&amp;\udfff",
+    "<table><tr><td>李<td>华</table>", "<template><div><template shadowrootmode=open><p>x</template></div></template>",
+    "<style>p{color:red}</style><script>if(a<b)x++</script><textarea>&lt;&amp;</textarea>",
+    "<!DOCTYPE html PUBLIC '-//W3C//DTD HTML 4.01 Transitional//EN'><div>x</span>",
+    "<svg><linearGradient id=g></linearGradient></svg><div class=a class=b>ok"]) {
+    const reference = parseHtmlWithMetrics(encode(source)).tree;
+    assert.deepEqual(parseHtmlText(source), reference);
+    assert.deepEqual(parse(source), reference);
+    const nodes = new Map<NodeId, DomNode>();
+    assert.deepEqual({ root: parseHtmlInto(source, nodes), nodes }, reference);
+    assert.throws(() => parseHtmlInto(source, nodes), TypeError);
+    for (const node of nodes.values()) assert.ok(Object.isFrozen(node) && Object.isFrozen(node.children));
+  }
+});
+
+void test("streamed trees bound prefix work and reuse only the current bytes", () => {
+  const parser = new IncrementalHtmlParser();
+  const bytes = encode("<!doctype html><p>中😀</p>".repeat(1800));
+  for (let i = 0; i < bytes.length; i += 151) {
+    parser.write(bytes.subarray(i, i + 151));
+    parser.pollTree();
+  }
+  assert.ok(parser.snapshots > 1 && parser.snapshots <= 8);
+  assert.deepEqual(parser.finishTree(), parseHtml(bytes));
+  assert.throws(() => parser.write(bytes));
+  const last = new IncrementalHtmlParser();
+  last.write(encode("<p>a"));
+  const first = last.pollTree();
+  last.write(encode("b"));
+  const second = last.pollTree();
+  assert.notEqual(first, second);
+  assert.equal(second, last.finishTree());
+  assert.deepEqual(last.finish().tree, second);
+});
+
+void test("streaming resumes at split UTF-8, references, raw text, declarations and incomplete tags", () => {
+  const prefix = '<!doctype html><meta charset=utf-8><body><main>' + ' '.repeat(33000);
+  const blocks = [
+    ["a < b &am", "p; 😀中文</main>"],
+    ['<a class="x" href="a>', 'b&amp;c">go</a>'],
+    ["<!--embedded > text --", "><span>ok</span>"],
+    ["<script>if (a < b) t='</scr", "iptX>';</ScRiPt><b>next</b>"],
+    ["<textarea>test &l", "t; </textarea><title>a &amp; b</title>"],
+    ["<table><tr><td>word</t", "d><td>x</table>"],
+    ["<div><template shadowrootmode=op", "en><slot></slot></template></div>"],
+    ["<div><span>head<", "3 tail</span></div>"],
+    ["<script>", "x".repeat(65000) + "</script><a>x</a>"],
+    ["<a href='incomplete", " &amp; still open"],
+  ] as const;
+  const options = { documentBytes: {} };
+  for (const [before, after] of blocks) {
+    const bytes = encode(prefix + before + after);
+    const split = encode(prefix + before).length;
+    const parser = new IncrementalHtmlParser(options);
+    parser.write(bytes.slice(0, 731));
+    parser.write(bytes.slice(731, split));
+    parser.write(bytes.slice(split));
+    assert.deepEqual(parser.finishTree(), parseHtmlWithMetrics(bytes, options).tree);
+  }
+  const bytes = encode(prefix + "😀后续<b>1</b>");
+  const split = encode(prefix).length + 2;
+  const parser = new IncrementalHtmlParser(options);
+  parser.write(bytes.subarray(0, split));
+  const first = parser.snapshot()!;
+  parser.write(bytes.subarray(split));
+  const result = parser.finishTree();
+  assert.equal(parser.finishTree(), result);
+  assert.deepEqual(result, parser.finish().tree);
+  assert.deepEqual(first, parseHtmlWithMetrics(bytes.subarray(0, split), options));
+});
+
+void test("streaming preserves tentative and non-UTF-8 encodings and handles separate chunk buffers", () => {
+  for (const options of [{ documentBytes: {} }, { documentBytes: { contentType: "text/html;charset=windows-1252" } }]) {
+    const bytes = encode("<html><head>" + " ".repeat(42000) + '<meta charset="UTF-8"></head><body>é<a>go</a>');
+    const parser = new IncrementalHtmlParser(options);
+    for (let i = 0; i < bytes.length; i += 137) parser.write(bytes.slice(i, i + 137));
+    assert.deepEqual(parser.finishTree(), parseHtml(bytes, options));
+    assert.equal(parser.receivedBytes, bytes.length);
+  }
+});
+
+void test("tree-only streaming releases consumed blocks and checks repeated element patterns at chunk boundaries", () => {
+  const options = { documentBytes: { contentType: "text/html; charset=utf-8" } };
+  const prefix = '<!doctype html><body><ul><li><a href="x">x</a></li>';
+  const repeat = '<li><a href="a&amp;b">李&lt;华</a><span>😀</span></li>';
+  const html = prefix + repeat.repeat(700) + '<li><a href="a>b" id=z><em>x</em></a><li>next</li></ul>' +
+    '<svg><a href="x">x</a></svg><a href="b"><a href="x">c</a>' + repeat.repeat(600) + '<a href="end';
+  const bytes = encode(html);
+  const parser = IncrementalHtmlParser.forTree(options);
+  const split = encode(prefix + repeat.repeat(600) + '<li><a href="a&').length;
+  parser.write(bytes.slice(0, split));
+  for (let i = split; i < bytes.length; i += 172) {
+    parser.write(bytes.slice(i, i + 172));
+    parser.pollTree();
+  }
+  const tree = parser.finishTree();
+  assert.deepEqual(tree, parseHtmlWithMetrics(bytes, options).tree);
+  assert.equal(parser.receivedBytes, bytes.length);
+  assert.equal(parser.finishTree(), tree);
 });

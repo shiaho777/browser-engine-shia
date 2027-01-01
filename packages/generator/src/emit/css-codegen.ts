@@ -55,7 +55,7 @@ const IR_TYPE_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /** Base type names exported by the generator's own value-grammar module. */
-const GRAMMAR_TYPE_NAMES: ReadonlySet<string> = new Set(["LengthOrAuto", "LengthSizing", "TransformValue"]);
+const GRAMMAR_TYPE_NAMES: ReadonlySet<string> = new Set(["DecorationThickness", "LengthOrAuto", "LengthSizing", "LengthPercentagePairOrAuto", "TransformValue"]);
 
 /** Extract the distinct identifier tokens that appear in a `tsType` string. */
 function typeIdentifiers(tsType: string): readonly string[] {
@@ -154,12 +154,22 @@ function parserCallFor(grammar: ValueGrammar): ParserCall {
         primitive: "parseKeyword",
       };
     case "color":
-      return { expr: "parseColor(value)", primitive: "parseColor" };
-    case "length":
-      return { expr: "parseLength(value)", primitive: "parseLength" };
+      return { expr: "parseCssColor(value)", primitive: "parseCssColor" };
+    case "length": {
+      const primitive = grammar.nonnegative ? "parseNonnegativeLength" : "parseLength";
+      return { expr: grammar.allowPercentage === false ? `${primitive}(value, false)` : `${primitive}(value)`, primitive };
+    }
+    case "line-width":
+      return { expr: "parseLineWidth(value)", primitive: "parseLineWidth" };
+    case "overflow-clip-margin":
+      return { expr: "parseOverflowClipMargin(value)", primitive: "parseOverflowClipMargin" };
+    case "nonnegative-length-pair":
+      return { expr: "parseNonnegativeLengthPair(value)", primitive: "parseNonnegativeLengthPair" };
+    case "length-percentage-pair-auto":
+      return { expr: "parseLengthPercentagePairOrAuto(value)", primitive: "parseLengthPercentagePairOrAuto" };
     case "length-or-keyword":
       return {
-        expr: `parseLengthOrKeyword(value, ${stringArrayLiteral(grammar.keywords)})`,
+        expr: `parseLengthOrKeyword(value, ${stringArrayLiteral(grammar.keywords)}${grammar.nonnegative ? ", true" : ""})`,
         primitive: "parseLengthOrKeyword",
       };
     case "edges": {
@@ -186,6 +196,44 @@ function parserCallFor(grammar: ValueGrammar): ParserCall {
       return { expr: "parseTransform(value)", primitive: "parseTransform" };
     case "string":
       return { expr: "parseString(value)", primitive: "parseString" };
+    case "time-list":
+      return { expr: `parseTimeList(value, ${grammar.allowNegative}${grammar.allowAuto === true ? ", true" : ""})`, primitive: "parseTimeList" };
+    case "keyword-list":
+      return { expr: `parseKeywordList(value, ${stringArrayLiteral(grammar.keywords)})`, primitive: "parseKeywordList" };
+    case "keyword-set":
+      return { expr: `parseKeywordSet(value, ${stringArrayLiteral(grammar.keywords)}, ${stringArrayLiteral(grammar.exclusive ?? [])}, [${(grammar.groups ?? []).map(stringArrayLiteral).join(", ")}])`, primitive: "parseKeywordSet" };
+    case "animation-name-list":
+      return { expr: "parseAnimationNameList(value)", primitive: "parseAnimationNameList" };
+    case "animation-iteration-list":
+      return { expr: "parseAnimationIterationList(value)", primitive: "parseAnimationIterationList" };
+    case "animation-timeline-list":
+      return { expr: "parseAnimationTimelineList(value)", primitive: "parseAnimationTimelineList" };
+    case "animation-range-list":
+      return { expr: `parseAnimationRangeList(value${grammar.end === true ? ", true" : ""})`, primitive: "parseAnimationRangeList" };
+    case "timeline-name-list":
+      return { expr: `parseTimelineNameList(value${grammar.scope === true ? ", true" : ""})`, primitive: "parseTimelineNameList" };
+    case "view-timeline-inset-list":
+      return { expr: "parseViewTimelineInsetList(value)", primitive: "parseViewTimelineInsetList" };
+    case "white-space":
+      return { expr: "parseWhiteSpace(value)", primitive: "parseWhiteSpace" };
+    case "white-space-trim":
+      return { expr: "parseWhiteSpaceTrim(value)", primitive: "parseWhiteSpaceTrim" };
+    case "text-wrap":
+      return { expr: "parseTextWrap(value)", primitive: "parseTextWrap" };
+    case "font-style":
+      return { expr: "parseFontStyle(value)", primitive: "parseFontStyle" };
+    case "line-height":
+      return { expr: "parseLineHeight(value)", primitive: "parseLineHeight" };
+    case "zoom":
+      return { expr: "parseZoom(value)", primitive: "parseZoom" };
+    case "background-repeat":
+      return { expr: "parseBackgroundRepeat(value)", primitive: "parseBackgroundRepeat" };
+    case "touch-action":
+      return { expr: "parseTouchAction(value)", primitive: "parseTouchAction" };
+    case "list-style-type":
+      return { expr: "parseListStyleType(value)", primitive: "parseListStyleType" };
+    case "list-style-image":
+      return { expr: "parseListStyleImage(value)", primitive: "parseListStyleImage" };
     default: {
       const never: never = grammar;
       throw new Error(`unknown value grammar: ${JSON.stringify(never)}`);

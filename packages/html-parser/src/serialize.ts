@@ -50,6 +50,7 @@
  * sanctioned inter-stage channel (`local/no-cross-stage-import`).
  */
 import type { DomNode, DomTree, NodeId } from "@browser-engine/ir";
+import { serializeDocumentType } from "./doctype-mode.js";
 
 // ---------------------------------------------------------------------------
 // Element categories the serializer must treat specially. These mirror the
@@ -110,6 +111,25 @@ function serializeAttrs(attrs: ReadonlyMap<string, string> | undefined): string 
 // Serialization.
 // ---------------------------------------------------------------------------
 
+/**
+ * A parser-produced `#shadow-root` prints as `<template shadowrootmode>`
+ * so a second parse attaches the same root. Flags match the attributes
+ * {@link parseHtml} records on the shadow node (`delegatesFocus`, …).
+ */
+function serializeDeclarativeShadow(tree: DomTree, shadowId: NodeId): string {
+  const shadow = tree.nodes.get(shadowId);
+  if (shadow === undefined) return "";
+  const attrs = shadow.attrs;
+  const mode = attrs?.get("mode") === "closed" ? "closed" : "open";
+  let extra = "";
+  if (attrs?.get("delegatesFocus") === "true") extra += ` shadowrootdelegatesfocus=""`;
+  if (attrs?.get("serializable") === "true") extra += ` shadowrootserializable=""`;
+  if (attrs?.get("slotAssignment") === "manual") extra += ` shadowrootslotassignment="manual"`;
+  if (attrs?.get("clonable") === "true") extra += ` shadowrootclonable=""`;
+  if (attrs?.has("customElementRegistry")) extra += ` shadowrootcustomelementregistry=""`;
+  return `<template shadowrootmode="${mode}"${extra}>${serializeChildren(tree, shadow, "escaped")}</template>`;
+}
+
 /** Serialize the ordered children of `node`, rendering text per `mode`. */
 function serializeChildren(tree: DomTree, node: DomNode, mode: TextMode): string {
   let out = "";
@@ -134,6 +154,9 @@ function serializeNode(tree: DomTree, node: DomNode, mode: TextMode): string {
     case "comment":
       return `<!--${node.text ?? ""}-->`;
 
+    case "doctype":
+      return serializeDocumentType(node.documentType);
+
     case "document":
       // A document has no markup of its own; emit its children in order.
       return serializeChildren(tree, node, "escaped");
@@ -146,7 +169,11 @@ function serializeNode(tree: DomTree, node: DomNode, mode: TextMode): string {
         return open;
       }
       const childMode: TextMode = RAW_TEXT_ELEMENTS.has(tag) ? "raw" : "escaped";
-      return `${open}${serializeChildren(tree, node, childMode)}</${tag}>`;
+      // Declarative shadow root serializes ahead of light children (HTML
+      // fragment serialization). It is not a child node.
+      const shadow = node.shadow !== undefined ? serializeDeclarativeShadow(tree, node.shadow) : "";
+      const content = node.templateContent === undefined ? node : tree.nodes.get(node.templateContent) ?? node;
+      return `${open}${shadow}${serializeChildren(tree, content, childMode)}</${tag}>`;
     }
 
     default: {
@@ -213,6 +240,10 @@ function nodesEquivalent(a: DomTree, b: DomTree, aId: NodeId, bId: NodeId): bool
     if (!attrsEqual(na.attrs, nb.attrs)) return false;
   } else if (na.kind === "text" || na.kind === "comment") {
     if ((na.text ?? "") !== (nb.text ?? "")) return false;
+  } else if (na.kind === "doctype") {
+    const left = na.documentType;
+    const right = nb.documentType;
+    if (left?.name !== right?.name || left?.publicId !== right?.publicId || left?.systemId !== right?.systemId) return false;
   }
 
   if (na.children.length !== nb.children.length) return false;
@@ -222,7 +253,10 @@ function nodesEquivalent(a: DomTree, b: DomTree, aId: NodeId, bId: NodeId): bool
     if (ca === undefined || cb === undefined) return false;
     if (!nodesEquivalent(a, b, ca, cb)) return false;
   }
-  return true;
+  // Side-attached shadow roots are not children. Both absent, or both
+  // structurally equal (mode and contents).
+  if (na.shadow === undefined || nb.shadow === undefined) return na.shadow === nb.shadow;
+  return nodesEquivalent(a, b, na.shadow, nb.shadow);
 }
 
 /**
