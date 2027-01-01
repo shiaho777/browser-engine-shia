@@ -13,6 +13,8 @@ void test("synthetic bold needs: heavy request + synthesis allowed + a face that
   assert.equal(needsSyntheticBold(700, 700, true), false);
   // A semi-bold face still lacks weight 700 → embolden.
   assert.equal(needsSyntheticBold(700, 500, true), true);
+  assert.equal(needsSyntheticBold(700, 600, true), false);
+  assert.equal(needsSyntheticBold(500, 400, true), false);
   // `font-synthesis: none` (or no `weight` token) suppresses it entirely.
   assert.equal(needsSyntheticBold(700, 400, false), false);
   // Below the fake-bold band nothing is synthesized.

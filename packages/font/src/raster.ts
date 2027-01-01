@@ -29,15 +29,18 @@ interface Edge {
  * coverage grid, positioned relative to the pen origin on the baseline.
  * A glyph with no contours (e.g. space) yields a zero-size grid.
  */
-export function rasterizeOutline(outline: GlyphOutline, pixelsPerUnit: number): GlyphRaster {
+export function rasterizeOutline(
+  outline: GlyphOutline, pixelsPerUnit: number,
+  clip?: { readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number },
+): GlyphRaster {
   if (outline.contours.length === 0 || pixelsPerUnit <= 0) {
     return { width: 0, height: 0, coverage: new Float64Array(0), left: 0, top: 0 };
   }
   // Device bounding box (y flips: font y is up, device y is down).
-  const x0 = Math.floor(outline.xMin * pixelsPerUnit);
-  const x1 = Math.ceil(outline.xMax * pixelsPerUnit);
-  const topDev = Math.floor(-outline.yMax * pixelsPerUnit);
-  const botDev = Math.ceil(-outline.yMin * pixelsPerUnit);
+  const x0 = Math.max(clip?.x0 ?? -Infinity, Math.floor(outline.xMin * pixelsPerUnit));
+  const x1 = Math.min(clip?.x1 ?? Infinity, Math.ceil(outline.xMax * pixelsPerUnit));
+  const topDev = Math.max(clip?.y0 ?? -Infinity, Math.floor(-outline.yMax * pixelsPerUnit));
+  const botDev = Math.min(clip?.y1 ?? Infinity, Math.ceil(-outline.yMin * pixelsPerUnit));
   const width = Math.max(0, x1 - x0);
   const height = Math.max(0, botDev - topDev);
   if (width === 0 || height === 0) {
@@ -163,6 +166,14 @@ function flattenToPolyline(contour: Contour, s: number, x0: number, topDev: numb
     // implied on-curve midpoint does when two off-curve points are adjacent.
     const ctrl = g(point.x, point.y);
     const nextRaw = contour[(startIdx + i + 1) % n]!;
+    const cubicEnd = contour[(startIdx + i + 2) % n]!;
+    if (point.cubic === true && nextRaw.cubic === true && cubicEnd.onCurve) {
+      const end = g(cubicEnd.x, cubicEnd.y);
+      flattenCubic(current, ctrl, g(nextRaw.x, nextRaw.y), end, pts, 0);
+      current = end;
+      i += 3;
+      continue;
+    }
     let endP: Pt;
     if (nextRaw.onCurve) {
       endP = g(nextRaw.x, nextRaw.y);
@@ -190,4 +201,26 @@ function flattenQuadratic(p0: Pt, p1: Pt, p2: Pt, pts: Pt[]): void {
     const y = mt * mt * p0.y + 2 * mt * t * p1.y + t * t * p2.y;
     pts.push({ x, y });
   }
+}
+
+function flattenCubic(p0: Pt, p1: Pt, p2: Pt, p3: Pt, pts: Pt[], depth: number): void {
+  const deviation = Math.max(
+    Math.abs(3 * p1.x - 2 * p0.x - p3.x),
+    Math.abs(3 * p1.y - 2 * p0.y - p3.y),
+    Math.abs(3 * p2.x - p0.x - 2 * p3.x),
+    Math.abs(3 * p2.y - p0.y - 2 * p3.y),
+  );
+  if (deviation <= 0.6 || depth >= 16) {
+    pts.push(p3);
+    return;
+  }
+  const midpoint = (a: Pt, b: Pt): Pt => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  const a = midpoint(p0, p1);
+  const b = midpoint(p1, p2);
+  const c = midpoint(p2, p3);
+  const left = midpoint(a, b);
+  const right = midpoint(b, c);
+  const center = midpoint(left, right);
+  flattenCubic(p0, a, left, center, pts, depth + 1);
+  flattenCubic(center, right, c, p3, pts, depth + 1);
 }

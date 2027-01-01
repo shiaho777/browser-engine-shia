@@ -21,17 +21,12 @@
  *      {@link BreakUnit}s — each boundary it creates is a legal break, so the
  *      packer never has to consult the table again.
  *
- * Honest bounds (documented in RFC 0024): the class table is a hand-audited
- * range set, not the generated UCD; Thai/Lao/Khmer/Myanmar dictionary break
- * iterators are absent (those scripts keep word-level breaking —
- * `SA`-without-dictionary); `line-break:strict` currently resolves to the
- * `normal` ruleset (our table has nothing stricter to forbid); RI stays
- * unconditionally paired (the real rule alternates); `hyphens:auto` has no
- * language dictionaries yet, so it behaves as `manual`.
- *
  * This module is part of the *layout* stage and imports only its own types —
  * no stage boundary is crossed (`local/no-cross-stage-import`).
  */
+
+import { segmentGraphemes } from "@browser-engine/ir";
+import { hyphenateWord } from "./hyphen.js";
 
 // ---------------------------------------------------------------------------
 // Break classes (UAX #14 subset)
@@ -101,8 +96,28 @@ const OP_RANGES: readonly (readonly [number, number])[] = [
   [0xff5b, 0xff5b], [0xff5f, 0xff5f], [0xff62, 0xff62],
 ];
 
+const COMBINING_RANGES: readonly (readonly [number, number])[] = [[0x0300, 0x036f], [0x0483, 0x0489], [0x0591, 0x05bd],
+    [0x05bf, 0x05bf], [0x05c1, 0x05c2], [0x05c4, 0x05c5], [0x05c7, 0x05c7],
+    [0x0610, 0x061a], [0x064b, 0x065f], [0x0670, 0x0670], [0x20d0, 0x20f0],
+    [0xfe00, 0xfe0f], [0xfe20, 0xfe2f]];
+
+const lineBreakKeys = new Uint32Array(4096);
+const lineBreakValues = new Array<LBClass | undefined>(4096);
+
 /** Classify a code point into the pragmatic UAX #14 class set. */
 export function lbClass(cp: number): LBClass {
+  const index = cp & 4095;
+  const value = lineBreakValues[index];
+  if (value !== undefined && lineBreakKeys[index] === cp) return value;
+  const result = classifyLineBreak(cp);
+  if ((cp >>> 0) === cp) {
+    lineBreakKeys[index] = cp;
+    lineBreakValues[index] = result;
+  }
+  return result;
+}
+
+function classifyLineBreak(cp: number): LBClass {
   // Mandatory breaks.
   if (cp === 0x000a || cp === 0x000b || cp === 0x000c || cp === 0x000d ||
       cp === 0x0085 || cp === 0x2028 || cp === 0x2029) {
@@ -111,6 +126,10 @@ export function lbClass(cp: number): LBClass {
   if (cp === 0x0020) return "SP";
   if (cp === 0x0009) return "SP"; // tab folds into the space run here.
   if (cp === 0x200b) return "ZW";
+  // ZWNJ/ZWJ glue their neighbours: an emoji ZWJ sequence must stay ONE break
+  // unit (and one shaped cluster). GL is the "no break on either side" class
+  // whose text survives into the unit.
+  if (cp === 0x200c || cp === 0x200d) return "GL";
   if (cp === 0x2060 || cp === 0xfeff) return "WJ";
   if (cp === 0x00a0 || cp === 0x2011 || cp === 0x202f || cp === 0x0f0c) return "GL";
   if (cp === 0x00ad) return "SHY";
@@ -119,10 +138,7 @@ export function lbClass(cp: number): LBClass {
   // Hyphen-minus / hebrew maqaf.
   if (cp === 0x002d || cp === 0x058a || cp === 0x05be) return "HY";
   // Combining marks inherit the preceding class (UAX #14 LB9 spirit).
-  if (inRanges(cp, [[0x0300, 0x036f], [0x0483, 0x0489], [0x0591, 0x05bd],
-    [0x05bf, 0x05bf], [0x05c1, 0x05c2], [0x05c4, 0x05c5], [0x05c7, 0x05c7],
-    [0x0610, 0x061a], [0x064b, 0x065f], [0x0670, 0x0670], [0x20d0, 0x20f0],
-    [0xfe00, 0xfe0f], [0xfe20, 0xfe2f]])) {
+  if (inRanges(cp, COMBINING_RANGES)) {
     return "AL"; // fold into the preceding letter — AL never splits words.
   }
   if (cp === 0x0029 || cp === 0x005d || cp === 0x007d) return "CL";
@@ -171,8 +187,11 @@ export interface BreakOptions {
   readonly lineBreak?: "auto" | "loose" | "normal" | "strict" | "anywhere";
   /** `overflow-wrap: anywhere` — every boundary is a break. */
   readonly anywhere?: boolean;
-  /** `hyphens`: `none` disables soft-hyphen breaks; `auto` ≙ manual today. */
+  /** `hyphens`: `none` disables soft-hyphen breaks, `manual` honours only
+   *  SOFT HYPHEN, `auto` also hyphenates words in a supported language. */
   readonly hyphens?: "none" | "manual" | "auto";
+  /** Content language (`lang` / `xml:lang`) for `hyphens: auto`, e.g. `en-US`. */
+  readonly lang?: string;
 }
 
 /**
@@ -209,8 +228,10 @@ export function pairBreak(a: LBClass, b: LBClass, opts: BreakOptions): boolean {
   if ((a === "PR" || a === "IS") && b === "NU") return false;
   if (a === "NU" && b === "PR") return false;
   if (a === "PR" && b === "AL") return false;
-  // Regional indicators stay paired (simplified: never split).
+  // Regional indicators: TWO of them form one flag and must not split inside a
+  // pair; `breakUnits` allows the boundary BETWEEN pairs (GB12/GB13).
   if (a === "RI" && b === "RI") return false;
+  if (opts.breakAll && (a === "RI" || b === "RI")) return true;
   // Ideographic / wide: free breaks either side, unless keep-all joins them.
   if (a === "ID" || b === "ID" || a === "CJ") {
     if (opts.keepAll === true && a === "ID" && b === "ID") return false;
@@ -231,6 +252,92 @@ export function pairBreak(a: LBClass, b: LBClass, opts: BreakOptions): boolean {
 // ---------------------------------------------------------------------------
 
 /**
+ * `line-break: strict` additionally forbids a break BEFORE these characters
+ * (CSS Text §5.1 "strict" / JLREQ line-start prohibitions): the prolonged
+ * sound mark, iteration marks and spacing voiced marks. Small kana are already
+ * CJ (no break before unless `loose`).
+ */
+const STRICT_NO_BREAK_BEFORE: ReadonlySet<number> = new Set([
+  0x30fc, // ー KATAKANA-HIRAGANA PROLONGED SOUND MARK
+  0x3005, // 々 IDEOGRAPHIC ITERATION MARK
+  0x303b, // 〻 VERTICAL IDEOGRAPHIC ITERATION MARK
+  0x309d, 0x309e, // ゝ ゞ hiragana iteration marks
+  0x30fd, 0x30fe, // ヽ ヾ katakana iteration marks
+  0x309b, 0x309c, // ゛ ゜ spacing voiced / semi-voiced marks
+  0x30fb, // ・ KATAKANA MIDDLE DOT
+]);
+
+function strictForbidsBreakBefore(cp: number, opts: BreakOptions): boolean {
+  if (opts.lineBreak !== "strict") return false;
+  return STRICT_NO_BREAK_BEFORE.has(cp);
+}
+
+const DICTIONARY_SCRIPT = /\p{Script=Thai}|\p{Script=Lao}|\p{Script=Khmer}|\p{Script=Myanmar}/u;
+const COMPLEX_GRAPHEME =
+  /\p{Mark}|\p{Emoji_Modifier}|\p{Regional_Indicator}|\u200c|\u200d|[\u1100-\u11ff\ua960-\ua97f\ud7b0-\ud7ff]/u;
+const DICTIONARY_LANGUAGES = new Set(["th", "lo", "km", "my"]);
+const wordSegmenters = new Map<string, Intl.Segmenter>();
+
+export function hasDictionaryText(text: string): boolean {
+  return DICTIONARY_SCRIPT.test(text);
+}
+
+export function hasContextualBreaks(text: string): boolean {
+  return COMPLEX_GRAPHEME.test(text) || hasDictionaryText(text);
+}
+
+export function graphemeSegments(text: string): string[] {
+  return Array.from(segmentGraphemes(text), ({ segment }) => segment);
+}
+
+export function graphemeBreakPositions(text: string): Set<number> | undefined {
+  if (!COMPLEX_GRAPHEME.test(text)) return;
+  const positions = new Set<number>();
+  for (const { index } of segmentGraphemes(text)) positions.add(index);
+  return positions;
+}
+
+interface DictionaryWord {
+  readonly start: number;
+  readonly end: number;
+}
+
+export function dictionaryWords(text: string, language?: string): DictionaryWord[] {
+  if (!hasDictionaryText(text)) return [];
+  const primary = language?.split("-", 1)[0]?.toLowerCase() ?? "";
+  const locale = DICTIONARY_LANGUAGES.has(primary) ? primary : "und";
+  let segmenter = wordSegmenters.get(locale);
+  if (segmenter === undefined) {
+    segmenter = new Intl.Segmenter(locale, { granularity: "word" });
+    wordSegmenters.set(locale, segmenter);
+  }
+  const words: DictionaryWord[] = [];
+  for (const { segment, index, isWordLike } of segmenter.segment(text)) {
+    if (isWordLike && hasDictionaryText(segment)) words.push({ start: index, end: index + segment.length });
+  }
+  return words;
+}
+
+export interface DictionaryBreakContext {
+  readonly positions: ReadonlySet<number>;
+  readonly offset: number;
+}
+
+export function dictionaryBreakPositions(words: readonly DictionaryWord[]): Set<number> {
+  const positions = new Set<number>();
+  for (const { start, end } of words) {
+    positions.add(start);
+    positions.add(end);
+  }
+  return positions;
+}
+
+function permitsDictionaryBreak(before: LBClass, after: LBClass): boolean {
+  return !["OP", "QU", "WJ", "GL", "PR"].includes(before) &&
+    !["CL", "EX", "IS", "QU", "WJ", "GL", "PO"].includes(after);
+}
+
+/**
  * A maximal unbreakable unit of a line. `spaceBefore` records that real
  * whitespace separated this unit from the previous one (the packer inserts
  * the space advance — a unit boundary alone never implies a space).
@@ -243,6 +350,7 @@ export interface BreakUnit {
   readonly spaceBefore: boolean;
   readonly hardBreaksBefore: number;
   readonly shyAfter: boolean;
+  readonly autoHyphen?: true;
 }
 
 /**
@@ -251,36 +359,45 @@ export interface BreakUnit {
  * SHY emit boundaries without text; every other boundary comes from
  * {@link pairBreak}. Surrogate-pair-safe (iterates code points).
  */
-export function breakUnits(text: string, opts: BreakOptions): BreakUnit[] {
-  const chars = [...text];
-  const classes = chars.map((ch) => lbClass(ch.codePointAt(0) ?? 0));
+export function breakUnits(text: string, opts: BreakOptions, context?: DictionaryBreakContext): BreakUnit[] {
+  if (context === undefined && !opts.breakAll && !opts.anywhere && opts.lineBreak !== "anywhere" &&
+      opts.hyphens !== "auto" && /^[\t\x20-\x2c\x2e-\x7e]*$/.test(text)) {
+    const words: BreakUnit[] = [];
+    let start = 0;
+    for (let i = 0; i <= text.length; i++) {
+      if (i < text.length && text.charCodeAt(i) > 32) continue;
+      if (start < i) words.push({ text: text.slice(start, i), spaceBefore: start > 0, hardBreaksBefore: 0, shyAfter: false });
+      start = i + 1;
+    }
+    return words;
+  }
+  const dictionary = context ?? (hasDictionaryText(text)
+    ? { positions: dictionaryBreakPositions(dictionaryWords(text, opts.lang)), offset: 0 }
+    : undefined);
+  const graphemeBreaks = graphemeBreakPositions(text);
+  const moreBreaks = opts.anywhere === true || opts.lineBreak === "anywhere";
   interface MutableUnit {
     text: string;
     spaceBefore: boolean;
     hardBreaksBefore: number;
     shyAfter: boolean;
+    autoHyphen?: true;
   }
   const units: MutableUnit[] = [];
-  let curStart = -1; // char index of the unit under construction
+  let curStart = -1;
   let pendingSpace = false;
   let pendingBreaks = 0;
+  let invisible = false;
   const flush = (end: number): void => {
     if (curStart < 0) return;
-    // Invisible glue/format chars never shape: word joiners glue the pair;
-    // soft hyphens only render as the emitted "-" glyph when a break is taken.
-    const text = chars
-      .slice(curStart, end)
-      .filter((ch) => {
-        const cls = lbClass(ch.codePointAt(0) ?? 0);
-        return cls !== "WJ" && cls !== "SHY";
-      })
-      .join("");
+    const piece = text.slice(curStart, end);
     units.push({
-      text,
+      text: invisible ? piece.replace(/[\u2060\ufeff\u00ad]/g, "") : piece,
       spaceBefore: pendingSpace,
       hardBreaksBefore: pendingBreaks,
       shyAfter: false,
     });
+    invisible = false;
     pendingSpace = false;
     pendingBreaks = 0;
     curStart = -1;
@@ -288,28 +405,37 @@ export function breakUnits(text: string, opts: BreakOptions): BreakUnit[] {
 
   const shyAllowed = opts.hyphens !== "none";
   let prevCls: LBClass | null = null;
-  for (let i = 0; i < chars.length; i += 1) {
-    const cls = classes[i]!;
+  // Consecutive regional indicators seen so far — UAX #29 GB12/GB13: an RI pair
+  // (one flag) sticks together, but a break IS allowed between pairs.
+  let riRun = 0;
+  for (let offset = 0; offset < text.length;) {
+    const position = offset;
+    const cp = text.codePointAt(offset)!;
+    const cls = lbClass(cp);
+    offset += cp > 0xffff ? 2 : 1;
     if (cls === "BK") {
-      flush(i);
+      flush(position);
       pendingBreaks += 1;
       prevCls = null;
       continue;
     }
     if (cls === "SP") {
-      flush(i);
+      flush(position);
       pendingSpace = true;
       prevCls = "SP";
       continue;
     }
     if (cls === "ZW") {
-      flush(i);
+      flush(position);
       prevCls = null; // ZW permits a break AFTER it too.
       continue;
     }
     if (cls === "SHY") {
-      if (!shyAllowed) continue; // hyphens:none — the char vanishes entirely.
-      flush(i);
+      if (!shyAllowed) {
+        if (curStart >= 0) invisible = true;
+        continue;
+      }
+      flush(position);
       if (units.length > 0) {
         units[units.length - 1]!.shyAfter = true;
       }
@@ -317,16 +443,59 @@ export function breakUnits(text: string, opts: BreakOptions): BreakUnit[] {
       continue;
     }
     if (curStart < 0) {
-      curStart = i;
+      invisible = cls === "WJ";
+      curStart = position;
       prevCls = cls;
+      riRun = cls === "RI" ? riRun + 1 : 0;
       continue;
     }
-    if (prevCls !== null && pairBreak(prevCls, cls, opts)) {
-      flush(i);
-      curStart = i;
+    const riPairBoundary = prevCls === "RI" && cls === "RI" && riRun % 2 === 0;
+    const dictionaryBoundary = prevCls !== null && dictionary !== undefined &&
+      dictionary.positions.has(dictionary.offset + position) && permitsDictionaryBreak(prevCls, cls);
+    if (
+      prevCls !== null &&
+      (graphemeBreaks === undefined || graphemeBreaks.has(position)) &&
+      (moreBreaks || pairBreak(prevCls, cls, opts) || riPairBoundary || dictionaryBoundary) &&
+      !strictForbidsBreakBefore(cp, opts)
+    ) {
+      flush(position);
+      curStart = position;
     }
+    if (cls === "WJ") invisible = true;
     prevCls = cls;
+    riRun = cls === "RI" ? riRun + 1 : 0;
   }
-  flush(chars.length);
+  flush(text.length);
+  if (opts.hyphens === "auto" && opts.lang !== undefined) {
+    const out: MutableUnit[] = [];
+    for (const unit of units) {
+      const token = /^([“‘"'([]*)([a-zA-Z]+)[.,!?:;’”"'\])]*$/.exec(unit.text);
+      const prefix = token?.[1]?.length ?? 0;
+      const breaks = token ? hyphenateWord(token[2]!, opts.lang) : [];
+      if (breaks.length === 0) {
+        out.push(unit);
+        continue;
+      }
+      let start = 0;
+      for (const point of breaks) {
+        const at = point + prefix;
+        out.push({
+          text: unit.text.slice(start, at),
+          spaceBefore: start === 0 ? unit.spaceBefore : false,
+          hardBreaksBefore: start === 0 ? unit.hardBreaksBefore : 0,
+          shyAfter: true,
+          autoHyphen: true,
+        });
+        start = at;
+      }
+      out.push({
+        text: unit.text.slice(start),
+        spaceBefore: false,
+        hardBreaksBefore: 0,
+        shyAfter: unit.shyAfter,
+      });
+    }
+    return out;
+  }
   return units;
 }

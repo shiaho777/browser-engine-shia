@@ -48,12 +48,12 @@ export function createSurface(width: number, height: number, background: Color =
   const r = background.r * a + 255 * (1 - a);
   const g = background.g * a + 255 * (1 - a);
   const b = background.b * a + 255 * (1 - a);
-  for (let i = 0; i < pixels.length; i += 4) {
-    pixels[i] = r;
-    pixels[i + 1] = g;
-    pixels[i + 2] = b;
-    pixels[i + 3] = 255;
-  }
+  pixels[0] = r;
+  pixels[1] = g;
+  pixels[2] = b;
+  pixels[3] = 255;
+  const words = new Uint32Array(pixels.buffer);
+  words.fill(words[0]!, 1);
   return { width: w, height: h, pixels };
 }
 

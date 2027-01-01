@@ -76,6 +76,7 @@ interface StyleSpec {
   readonly display?: string;
   readonly width?: number | "auto";
   readonly height?: number | "auto";
+  readonly minHeight?: number | { readonly kind: "specified-length"; readonly unit: "%"; readonly value: number };
   readonly margin?: Edges<Px>;
   readonly padding?: Edges<Px>;
   readonly fontSize?: number;
@@ -98,6 +99,7 @@ function makeStyle(spec: StyleSpec = {}): ComputedStyle {
     backgroundColor: TRANSPARENT,
   };
   if (spec.padding !== undefined) style["padding"] = spec.padding;
+  if (spec.minHeight !== undefined) style["minHeight"] = spec.minHeight;
   if (spec.position !== undefined) style["position"] = spec.position;
   if (spec.float !== undefined) style["float"] = spec.float;
   if (spec.clear !== undefined) style["clear"] = spec.clear;
@@ -288,6 +290,37 @@ void test("a parent's bottom margin collapses with its last in-flow child's", ()
   const parent = fragmentOf(tree, nodeId(1))!;
   assert.equal(parent.box.height, px(20), "content height is the child's border bottom");
   assert.equal(parent.box.marginBox.height, px(50), "child bottom margin folded into parent's");
+});
+
+void test("a minimum height that grows a block keeps the last child's margin inside", () => {
+  const dom = buildDom([
+    { id: 0, kind: "document", parent: null, children: [1] },
+    { id: 1, kind: "element", tag: "div", parent: 0, children: [2, 4] },
+    { id: 2, kind: "element", tag: "div", parent: 1, children: [3] },
+    { id: 3, kind: "element", tag: "div", parent: 2, children: [] },
+    { id: 4, kind: "element", tag: "div", parent: 1, children: [] },
+  ]);
+  const percentMin = { kind: "specified-length", unit: "%", value: 40 } as const;
+  const cases = [
+    { minHeight: 80, height: 200, childMargin: 16, parentHeight: 80, followingTop: 80 },
+    { minHeight: 80, height: 200, childMargin: -12, parentHeight: 80, followingTop: 80 },
+    { minHeight: 10, height: 200, childMargin: 16, parentHeight: 20, followingTop: 36 },
+    { minHeight: percentMin, height: 200, childMargin: 16, parentHeight: 80, followingTop: 80 },
+    { minHeight: percentMin, height: "auto", childMargin: 16, parentHeight: 20, followingTop: 36 },
+  ] as const;
+  for (const sample of cases) {
+    const styles = styleTable(new Map([
+      [1, makeStyle({ display: "block", height: sample.height })],
+      [2, makeStyle({ display: "block", minHeight: sample.minHeight })],
+      [3, makeStyle({ display: "block", height: 20, margin: edges(0, 0, sample.childMargin, 0) })],
+      [4, makeStyle({ display: "block", height: 1 })],
+    ]));
+    const tree = layout(dom, styles);
+    const parent = fragmentOf(tree, nodeId(2))!;
+    const following = fragmentOf(tree, nodeId(4))!;
+    assert.equal(parent.box.borderBox.height, sample.parentHeight, JSON.stringify(sample));
+    assert.equal(following.box.borderBox.y - parent.box.borderBox.y, sample.followingTop, JSON.stringify(sample));
+  }
 });
 
 void test("a BFC-establishing parent never collapses margins with children", () => {

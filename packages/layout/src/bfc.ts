@@ -38,6 +38,17 @@ export function collapseMargins(...margins: readonly number[]): number {
 
 export class BlockFormattingContext {
   private readonly floats: FloatRect[] = [];
+  private highestFloatTop = Number.NEGATIVE_INFINITY;
+
+  hasFloatAfter(clear: string, start: number): boolean {
+    return this.highestFloatTop > start && this.floats.some(f =>
+      f.y0 > start && (clear === "both" || clear === f.side || clear === "inline-start" || clear === "inline-end"));
+  }
+
+  floatTop(minY: number, width: number, cx0: number, cx1: number, clear: string): number {
+    const clearance = clear === "none" ? minY : this.clearanceY(clear);
+    return this.fitY(Math.max(minY, this.highestFloatTop, clearance), width, cx0, cx1);
+  }
 
   /**
    * The free horizontal interval at BFC-y inside `[x0, x1]`, after clipping
@@ -63,6 +74,11 @@ export class BlockFormattingContext {
     }
     if (hi < lo) hi = lo;
     return { x0: lo, x1: hi };
+  }
+
+  /** Whether any float has registered in this BFC (plain-block isolation). */
+  hasFloats(): boolean {
+    return this.floats.length > 0;
   }
 
   /** The BFC-y at which `clear` must place a box (0 when nothing to clear). */
@@ -122,6 +138,7 @@ export class BlockFormattingContext {
     const free = this.intrusion(y, cx0, cx1);
     const x = side === "left" ? free.x0 : free.x1 - w;
     this.floats.push({ x0: x, x1: x + w, y0: y, y1: y + h, side });
+    this.highestFloatTop = Math.max(this.highestFloatTop, y);
     return { x, y };
   }
 }

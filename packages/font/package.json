@@ -6,7 +6,11 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./dist/index.js"
+    "./catalog": "./dist/catalog.js",
+    ".": "./dist/index.js",
+    "./descriptors": "./dist/fontface.js",
+    "./matching": "./dist/font-matching.js",
+    "./source": "./dist/font-source.js"
   },
   "scripts": {
     "build": "tsc --build",
@@ -14,6 +18,7 @@
   },
   "dependencies": {
     "@browser-engine/ir": "0.0.0",
-    "harfbuzzjs": "^1.6.2"
+    "harfbuzzjs": "^1.6.2",
+    "wawoff2": "2.0.1"
   }
 }

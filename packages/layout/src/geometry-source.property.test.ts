@@ -277,7 +277,13 @@ void test("Property 3: ∀ laid-out node, gBCR(node) === its FragmentTree fragme
       // equality is the design's `rectEqual`; the reference identity is the
       // stronger statement that the value is literally the FragmentTree's
       // borderBox and not a copy derived from anywhere else.
+      // A node may split into multiple fragments (inline runs / anonymous
+      // blocks). `getBoundingClientRect` returns the first fragment's box, so
+      // the identity check applies to the first fragment per node.
+      const seen = new Set<number>();
       for (const frag of tree.fragments.values()) {
+        if (seen.has(frag.node)) continue;
+        seen.add(frag.node);
         const rect = getBoundingClientRect(tree, frag.node);
         assert.deepEqual(rect, frag.box.borderBox);
         assert.equal(rect, frag.box.borderBox);

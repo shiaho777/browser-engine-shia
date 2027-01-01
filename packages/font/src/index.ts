@@ -10,8 +10,9 @@ export type {
   GlyphCoverageSource,
   GlyphRasterSource,
 } from "./types.js";
+export { includesCodePoint } from "./types.js";
 
-export { parseTrueType } from "./truetype.js";
+export { parseSfnt, parseTrueType } from "./truetype.js";
 export {
   compileTrueType,
   compileTrueTypeCollection,
@@ -26,6 +27,8 @@ export {
   loadPreferredSystemFont,
   loadPreferredSystemBoldFont,
   preferredSystemTrueTypePaths,
+  preferredSystemTrueTypePath,
+  preferredSystemBoldPath,
   discoverSystemFontDirs,
 } from "./font-loader.js";
 export {
@@ -57,6 +60,7 @@ export {
 export {
   cssFontFeatures,
   fontStretchWidthClass,
+  fontStretchPercent,
   isGenericFamily,
   parseFontFamilyList,
   parseFontFeatureSettings,
@@ -65,16 +69,19 @@ export {
   type FontFeatureSpec,
   type FontVariation,
 } from "./features.js";
-export { FontRegistry, type FontSelect } from "./registry.js";
+export { hbFontInstance, resolveFontVariations, variationMetrics, variationKey, variationItalic, variationWeight, type FontVariationRequest } from "./variations.js";
+export { FontRegistry, type FontRegistrationInfo, type FontSelect, type WebFontDefinition } from "./registry.js";
 export {
   collectFontFaceDescriptors,
-  faceFromSourceBytes,
   fontFaceFormatSupported,
   parseFontFaceRule,
+  type FontDisplay,
   type FontFaceDescriptor,
   type FontFaceSource,
 } from "./fontface.js";
+export { faceFromSourceBytes } from "./font-source.js";
 export { isWoff, unwrapWoff } from "./woff.js";
+export { isWoff2, unwrapWoff2 } from "./woff2.js";
 
 import type { FontFace, GlyphCoverageSource, GlyphRaster } from "./types.js";
 import { rasterizeOutline } from "./raster.js";
@@ -88,3 +95,4 @@ export function coverageSource(font: FontFace): GlyphCoverageSource {
       rasterizeOutline(font.outlineOf(glyphId), fontSizePx / font.unitsPerEm),
   };
 }
+export { systemFontMatch } from "./system-fallback.js";

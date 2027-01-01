@@ -1,18 +1,12 @@
-/**
- * Synthetic-bold decision shared by every raster backend (RFC 0006).
- *
- * `font-synthesis` allows the run (`synthesisAllowed`), the run asks for a
- * bold-ish weight (`>= 500`, matching the historical fake-bold band), and the
- * face the shaper selected genuinely lacks that weight — a real bold face is
- * never emboldened twice.
- */
+const BOLD_WEIGHT = 600;
+
 export function needsSyntheticBold(
   requestedWeight: number | undefined,
   faceWeight: number | undefined,
   synthesisAllowed: boolean,
 ): boolean {
   const weight = requestedWeight ?? 400;
-  return synthesisAllowed && weight >= 500 && (faceWeight ?? 400) < weight;
+  return synthesisAllowed && weight >= BOLD_WEIGHT && (faceWeight ?? 400) < BOLD_WEIGHT;
 }
 
 /**

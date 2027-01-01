@@ -66,6 +66,7 @@ interface FragSpec {
   readonly box: BoxGeometry;
   readonly children?: readonly number[];
   readonly text?: Fragment["text"];
+  readonly collapsedTableBorder?: Fragment["collapsedTableBorder"];
 }
 
 /** Build a frozen FragmentTree from a flat list of fragment specs (root id 0). */
@@ -77,6 +78,7 @@ function buildTree(specs: readonly FragSpec[], rootId = 0): FragmentTree {
       box: spec.box,
       children: (spec.children ?? []).map(fragmentId),
       ...(spec.text !== undefined ? { text: spec.text } : {}),
+      ...(spec.collapsedTableBorder !== undefined ? { collapsedTableBorder: spec.collapsedTableBorder } : {}),
     };
     fragments.set(fragmentId(spec.id), fragment);
   }
@@ -567,6 +569,52 @@ void test("a transparent background (alpha 0) emits no rect command", () => {
   assert.equal(ofOp(list.commands, "rect").length, 0);
 });
 
+void test("CSS Backgrounds §2.11.2: a transparent root takes <body>'s color onto the whole canvas", () => {
+  const tree = buildTree([
+    { id: 0, node: 0, box: box(rect(0, 0, 200, 40)), children: [1] },
+    { id: 1, node: 1, box: box(rect(0, 0, 200, 40)) },
+  ]);
+  const styles = styleTable(
+    new Map([
+      [0, makeStyle({ backgroundColor: TRANSPARENT })],
+      [1, makeStyle({ backgroundColor: BLUE })],
+    ]),
+  );
+
+  const list = paint(tree, styles, undefined, {
+    viewport: rect(0, 0, 200, 100),
+    canvas: { root: nodeId(0), body: nodeId(1) },
+  });
+  const rects = ofOp(list.commands, "rect");
+  assert.equal(rects.length, 1);
+  assert.deepEqual(rects[0]!.rect, rect(0, 0, 200, 100));
+  assert.deepEqual(rects[0]!.fill, BLUE);
+});
+
+void test("CSS Backgrounds §2.11.2: a colored root fills the canvas and <body> keeps its own background", () => {
+  const tree = buildTree([
+    { id: 0, node: 0, box: box(rect(0, 0, 200, 40)), children: [1] },
+    { id: 1, node: 1, box: box(rect(0, 0, 200, 40)) },
+  ]);
+  const styles = styleTable(
+    new Map([
+      [0, makeStyle({ backgroundColor: RED })],
+      [1, makeStyle({ backgroundColor: BLUE })],
+    ]),
+  );
+
+  const list = paint(tree, styles, undefined, {
+    viewport: rect(0, 0, 200, 100),
+    canvas: { root: nodeId(0), body: nodeId(1) },
+  });
+  const rects = ofOp(list.commands, "rect");
+  assert.equal(rects.length, 2);
+  assert.deepEqual(rects[0]!.rect, rect(0, 0, 200, 100));
+  assert.deepEqual(rects[0]!.fill, RED);
+  assert.deepEqual(rects[1]!.rect, rect(0, 0, 200, 40));
+  assert.deepEqual(rects[1]!.fill, BLUE);
+});
+
 void test("a background-image:url() with no-repeat emits an image command resolved via imageBySrc", () => {
   // A 2×2 solid decoded image supplied through the imageBySrc resolver.
   const src: DecodedImage = { width: 2, height: 2, pixels: new Uint8ClampedArray(16).fill(255) };
@@ -608,6 +656,33 @@ void test("linear-gradient paints to the right across the border box", () => {
   assert.equal(grads[0]!.stops[1]!.offset, 1);
 });
 
+void test("linear-gradient to bottom right follows the box corner", () => {
+  const wide = buildTree([{ id: 0, node: 0, box: box(rect(0, 0, 80, 40)) }]);
+  const styles = styleTable(new Map([[0, makeStyle({
+    extra: { backgroundImage: "linear-gradient(to bottom right, #ff0000, #0000ff)" },
+  })]]));
+  const grads = ofOp(paint(wide, styles).commands, "linear-gradient");
+  assert.equal(grads.length, 1, "a corner direction still paints");
+  const expected = 90 + Math.atan2(40, 80) * (180 / Math.PI);
+  assert.ok(Math.abs(grads[0]!.angle - expected) < 1e-9, "wider box tips the corner gradient toward the right");
+
+  const square = buildTree([{ id: 0, node: 0, box: box(rect(0, 0, 80, 80)) }]);
+  const squareGrad = ofOp(paint(square, styles).commands, "linear-gradient")[0]!;
+  assert.equal(squareGrad.angle, 135, "a square to bottom right is 135deg");
+});
+
+void test("a linear-gradient color hint becomes the midpoint stop", () => {
+  const tree = buildTree([{ id: 0, node: 0, box: box(rect(0, 0, 80, 40)) }]);
+  const styles = styleTable(new Map([[0, makeStyle({
+    extra: { backgroundImage: "linear-gradient(to right, red, 40%, blue)" },
+  })]]));
+  const grads = ofOp(paint(tree, styles).commands, "linear-gradient");
+  assert.equal(grads.length, 1);
+  assert.equal(grads[0]!.stops.length, 3);
+  assert.equal(grads[0]!.stops[1]!.offset, 0.4);
+  assert.deepEqual(grads[0]!.stops[1]!.color, { r: 128, g: 0, b: 128, a: 1 });
+});
+
 void test("radial-gradient paints from the center of the border box", () => {
   const tree = buildTree([{ id: 0, node: 0, box: box(rect(0, 0, 80, 40)) }]);
   const styles = styleTable(new Map([[0, makeStyle({
@@ -622,6 +697,122 @@ void test("radial-gradient paints from the center of the border box", () => {
   assert.equal(grads[0]!.stops[0]!.offset, 0);
   assert.deepEqual(grads[0]!.stops[1]!.color, BLUE);
   assert.equal(grads[0]!.stops[1]!.offset, 1);
+});
+
+void test("radial-gradient at and closest-side set the center and radius", () => {
+  const tree = buildTree([{ id: 0, node: 0, box: box(rect(0, 0, 80, 40)) }]);
+  const styles = styleTable(new Map([[0, makeStyle({
+    extra: { backgroundImage: "radial-gradient(circle closest-side at 25% 50%, #ff0000, #0000ff)" },
+  })]]));
+  const grads = ofOp(paint(tree, styles).commands, "radial-gradient");
+  assert.equal(grads.length, 1);
+  assert.equal(grads[0]!.cx, 20);
+  assert.equal(grads[0]!.cy, 20);
+  assert.equal(grads[0]!.rx, 20, "closest side is 20px from that center");
+  assert.equal(grads[0]!.ry, 20);
+
+  const explicit = styleTable(new Map([[0, makeStyle({
+    extra: { backgroundImage: "radial-gradient(20px at 10px 30px, red, blue)" },
+  })]]));
+  const sized = ofOp(paint(tree, explicit).commands, "radial-gradient")[0]!;
+  assert.equal(sized.cx, 10);
+  assert.equal(sized.cy, 30);
+  assert.equal(sized.rx, 20);
+  assert.equal(sized.ry, 20);
+
+  const sides = styleTable(new Map([[0, makeStyle({
+    extra: { backgroundImage: "radial-gradient(farthest-side at left top, red, blue)" },
+  })]]));
+  const ellipse = ofOp(paint(tree, sides).commands, "radial-gradient")[0]!;
+  assert.equal(ellipse.cx, 0);
+  assert.equal(ellipse.cy, 0);
+  assert.equal(ellipse.rx, 80, "farthest horizontal side is the full width");
+  assert.equal(ellipse.ry, 40, "farthest vertical side is the full height");
+});
+
+void test("conic-gradient starts at from and places its center with at", () => {
+  const tree = buildTree([{ id: 0, node: 0, box: box(rect(10, 20, 80, 40)) }]);
+  const styles = styleTable(new Map([[0, makeStyle({
+    extra: { backgroundImage: "conic-gradient(from 90deg at 25% 50%, red, green 90deg, blue)" },
+  })]]));
+  const grads = ofOp(paint(tree, styles).commands, "conic-gradient");
+  assert.equal(grads.length, 1);
+  assert.equal(grads[0]!.from, 90);
+  assert.equal(grads[0]!.cx, 30, "25% of 80, plus the box origin");
+  assert.equal(grads[0]!.cy, 40, "50% of 40, plus the box origin");
+  assert.equal(grads[0]!.stops.length, 3);
+  assert.equal(grads[0]!.stops[1]!.offset, 0.25, "90deg is a quarter turn");
+  assert.deepEqual(grads[0]!.stops[0]!.color, RED);
+  assert.deepEqual(grads[0]!.stops[2]!.color, BLUE);
+});
+
+void test("image-set picks the 1x source", () => {
+  const src = { width: 1, height: 1, pixels: new Uint8ClampedArray([255, 0, 0, 255]) };
+  const tree = buildTree([{ id: 0, node: 0, box: box(rect(0, 0, 40, 20)) }]);
+  const styles = styleTable(new Map([[0, makeStyle({
+    extra: {
+      backgroundImage: 'image-set(url("big.png") 2x, url("small.png") 1x)',
+      backgroundRepeat: "no-repeat",
+    },
+  })]]));
+  const list = paint(tree, styles, undefined, {
+    imageBySrc: (url) => (url === "small.png" ? src : undefined),
+  });
+  const images = ofOp(list.commands, "image");
+  assert.equal(images.length, 1, "the 1x candidate is the one that paints");
+  assert.equal(images[0]!.src, src);
+});
+
+void test("background-blend-mode multiplies the image layer onto the color", () => {
+  const src = { width: 1, height: 1, pixels: new Uint8ClampedArray([0, 0, 255, 255]) };
+  const tree = buildTree([{ id: 0, node: 0, box: box(rect(0, 0, 8, 8)) }]);
+  const styles = styleTable(new Map([[0, makeStyle({
+    backgroundColor: RED,
+    extra: {
+      backgroundImage: "url(blue.png)",
+      backgroundRepeat: "no-repeat",
+      backgroundSize: "8px 8px",
+      backgroundBlendMode: "multiply",
+    },
+  })]]));
+  const commands = paint(tree, styles, undefined, {
+    imageBySrc: (url) => (url === "blue.png" ? src : undefined),
+  }).commands;
+  const layer = commands.find((command) => command.op === "push-layer");
+  assert.ok(layer !== undefined && layer.op === "push-layer");
+  assert.equal(layer.blend, "multiply");
+});
+
+void test("border-image slices the source into the border", () => {
+  const pixels = new Uint8ClampedArray(4 * 4 * 4);
+  const put = (x: number, y: number, r: number, g: number, b: number): void => {
+    const i = (y * 4 + x) * 4;
+    pixels[i] = r;
+    pixels[i + 1] = g;
+    pixels[i + 2] = b;
+    pixels[i + 3] = 255;
+  };
+  put(0, 0, 255, 0, 0);
+  put(3, 0, 0, 128, 0);
+  put(0, 3, 0, 0, 255);
+  put(3, 3, 255, 255, 255);
+  const image = { width: 4, height: 4, pixels };
+  const tree = buildTree([{ id: 0, node: 0, box: box(rect(0, 0, 8, 8)) }]);
+  const styles = styleTable(new Map([[0, makeStyle({
+    longhandBorder: { width: 2, style: "solid", color: BLACK },
+    extra: { borderImage: 'url("corners.png") 1' },
+  })]]));
+  const images = ofOp(paint(tree, styles, undefined, {
+    imageBySrc: (url) => (url === "corners.png" ? image : undefined),
+  }).commands, "image");
+  assert.equal(images.length, 8, "four corners and four edges, no center fill");
+  const corner = images.find((command) => Number(command.rect.x) === 0 && Number(command.rect.y) === 0);
+  assert.ok(corner !== undefined);
+  assert.equal(Number(corner.srcRect?.x), 0);
+  assert.equal(Number(corner.srcRect?.width), 1);
+  assert.equal(ofOp(paint(tree, styles, undefined, {
+    imageBySrc: (url) => (url === "corners.png" ? image : undefined),
+  }).commands, "border").length, 0, "the image replaces the color border");
 });
 
 void test("a background-image with no resolver emits no image command", () => {
@@ -1027,39 +1218,23 @@ void test("a real border longhand triple paints a border command (no synthetic d
   }
 });
 
-void test("collapsed table borders keep the wider shared edge and drop the loser", () => {
-  const tree = buildTree([
-    { id: 0, node: 0, box: box(rect(0, 0, 100, 80)), children: [1, 2] },
-    { id: 1, node: 1, box: box(rect(0, 0, 100, 40)), children: [3, 4] },
-    { id: 2, node: 2, box: box(rect(0, 40, 100, 40)), children: [5] },
-    { id: 3, node: 3, box: box(rect(0, 0, 50, 40)) },
-    { id: 4, node: 4, box: box(rect(50, 0, 50, 40)) },
-    { id: 5, node: 5, box: box(rect(0, 0, 50, 40)) },
-  ]);
-  const thin = uniformBorder(1, "solid", RED);
-  const thick = uniformBorder(4, "solid", { r: 0, g: 0, b: 255, a: 1 });
-  const styles = styleTable(
-    new Map([
-      [0, makeStyle({ extra: { display: "table", borderCollapse: "collapse" } })],
-      [1, makeStyle({ extra: { display: "table-row" } })],
-      [2, makeStyle({ extra: { display: "table-row" } })],
-      [3, makeStyle({ border: thin, extra: { display: "table-cell" } })],
-      [4, makeStyle({ border: thick, extra: { display: "table-cell" } })],
-      [5, makeStyle({ border: uniformBorder(6, "solid", RED), extra: { display: "table-cell" } })],
-    ]),
-  );
-  const list = paint(tree, styles);
-  const borders = ofOp(list.commands, "border");
-  const byX = (x: number, y: number) =>
-    borders.find((b) => Number(b.rect.x) === x && Number(b.rect.y) === y);
-  const left = byX(0, 0)!;
-  const right = byX(50, 0)!;
-  const below = byX(0, 40)!;
-  assert.equal(left.edges.right.style, "none", "1px right edge loses to the 4px neighbor");
-  assert.equal(right.edges.left.width, 4, "wider left edge of the right cell wins");
-  assert.equal(left.edges.left.width, 1, "outer edge is not a shared conflict");
-  assert.equal(left.edges.bottom.style, "none", "1px bottom loses to the 6px cell below");
-  assert.equal(below.edges.top.width, 6);
+void test("collapsed table strokes use fragment-local geometry and current colors", () => {
+  const table = { id: 0, node: 0, box: box(rect(12, 8, 100, 80)), children: [1], collapsedTableBorder: [
+    { rect: rect(48, 0, 4, 40), side: { width: px(4), style: "solid", color: BLUE }, vertical: true,
+      source: { node: nodeId(1), edge: "left" } },
+    { rect: rect(0, 37, 50, 6), side: { width: px(6), style: "solid", color: RED }, vertical: false },
+  ] } as const;
+  const cell = { id: 1, node: 1, box: box(rect(48, 0, 50, 40)), collapsedTableBorder: [] } as const;
+  const tree = buildTree([table, cell]);
+  const styles = styleTable(new Map([
+    [1, makeStyle({ longhandBorder: { width: 4, style: "solid", color: RED } })],
+  ]));
+  const borders = ofOp(paint(tree, styles).commands, "border");
+  assert.equal(borders.length, 2);
+  assert.deepEqual(borders[0]!.rect, rect(60, 8, 4, 40));
+  assert.deepEqual(borders[0]!.edges.left.color, RED);
+  assert.deepEqual(borders[1]!.rect, rect(12, 45, 50, 6));
+  assert.equal(borders[1]!.edges.top.width, 6);
 });
 
 void test("the initial border longhands (none/0 on every edge) emit NO border command", () => {
@@ -1182,10 +1357,12 @@ void test("box-shadow with spread grows the shadow rect; rgba color is parsed", 
   assert.equal(r.fill.a, 0.5);
 });
 
-void test("box-shadow:none and inset shadows emit nothing", () => {
+void test("inset shadows clip the shifted hole and none emits nothing", () => {
   const tree = buildTree([{ id: 0, node: 0, box: box(rect(0, 0, 50, 50)) }]);
   assert.equal(ofOp(paint(tree, styleTable(new Map([[0, makeStyle({ extra: { boxShadow: "none" } })]]))).commands, "rect").length, 0);
-  assert.equal(ofOp(paint(tree, styleTable(new Map([[0, makeStyle({ extra: { boxShadow: "inset 2px 2px 4px #000" } })]]))).commands, "rect").length, 0);
+  const commands = paint(tree, styleTable(new Map([[0, makeStyle({ extra: { boxShadow: "inset 2px 2px 4px #000, 1px 1px red" } })]]))).commands;
+  assert.equal(ofOp(commands, "rect").length, 2);
+  assert.deepEqual(ofOp(commands, "push-clip").at(-1)?.exclude, rect(2, 2, 50, 50));
 });
 
 // ---------------------------------------------------------------------------
@@ -1213,6 +1390,48 @@ void test("will-change: transform establishes a layer while the transform is sti
   assert.ok(push !== undefined, "the hint promotes a compositing layer");
   assert.deepEqual(push.transform, [1, 0, 0, 1, 0, 0]);
   assert.equal(ofOp(list.commands, "pop-layer").length, 1);
+});
+
+void test("will-change: scroll-position and contents establish a layer", () => {
+  const tree = buildTree([{ id: 0, node: 0, box: box(rect(0, 0, 40, 20)) }]);
+  for (const hint of ["scroll-position", "contents"]) {
+    const styles = styleTable(
+      new Map([[0, makeStyle({ extra: { willChange: hint }, backgroundColor: RED })]]),
+    );
+    const push = ofOp(paint(tree, styles).commands, "push-layer")[0];
+    assert.ok(push !== undefined, `${hint} promotes a compositing layer`);
+  }
+});
+
+void test("an animated image paints the frame at mediaTimeMs", () => {
+  const tree = buildTree([{ id: 0, node: 0, box: box(rect(0, 0, 10, 10)) }]);
+  const styles = styleTable(new Map([[0, makeStyle()]]));
+  const red = new Uint8ClampedArray([255, 0, 0, 255]);
+  const blue = new Uint8ClampedArray([0, 0, 255, 255]);
+  const image: DecodedImage = {
+    width: 1,
+    height: 1,
+    pixels: red,
+    format: "gif",
+    frames: [
+      { delayMs: 100, pixels: red },
+      { delayMs: 100, pixels: blue },
+    ],
+  };
+  const atStart = ofOp(paint(tree, styles, () => image).commands, "image")[0];
+  assert.ok(atStart !== undefined);
+  assert.equal(atStart.src, image, "time 0 keeps the decoded image");
+  const later = ofOp(
+    paint(tree, styles, () => image, { mediaTimeMs: 100 }).commands,
+    "image",
+  )[0];
+  assert.ok(later !== undefined);
+  assert.equal(later.src.pixels[2], 255);
+  const again = ofOp(
+    paint(tree, styles, () => image, { mediaTimeMs: 150 }).commands,
+    "image",
+  )[0];
+  assert.equal(again?.src, later.src);
 });
 
 void test("will-change: auto does not establish a layer", () => {
@@ -1437,4 +1656,95 @@ void test("RFC 0008: an unresolved layer emits no command but surviving layers s
   });
   const images = cmds.filter((c) => c.op === "image");
   assert.equal(images.length, 1);
+});
+
+void test("appearance menulist paints a dropdown border and a downward arrow", () => {
+  const tree = buildTree([{ id: 0, node: 0, box: box(rect(0, 0, 120, 24)) }]);
+  const styles = styleTable(new Map([[0, makeStyle({ extra: { appearance: "menulist" } })]]));
+  const list = paint(tree, styles);
+  const borders = ofOp(list.commands, "border");
+  assert.equal(borders.length, 1);
+  assert.equal(borders[0]!.edges.top.color.r, 118);
+  assert.equal(borders[0]!.edges.top.style, "solid");
+  const arrow = ofOp(list.commands, "line");
+  assert.equal(arrow.length, 2);
+  const [left, right] = arrow;
+  assert.ok(left && right);
+  assert.deepEqual(left.to, right.from);
+  assert.ok(left.from.x > 60 && left.from.x < left.to.x && left.to.x < right.to.x);
+  assert.ok(left.to.y > left.from.y && left.to.y > right.to.y);
+});
+
+void test("appearance none paints no dropdown chrome", () => {
+  const tree = buildTree([{ id: 0, node: 0, box: box(rect(0, 0, 120, 24)) }]);
+  const styles = styleTable(new Map([[0, makeStyle({ extra: { appearance: "none" } })]]));
+  const list = paint(tree, styles);
+  assert.equal(ofOp(list.commands, "border").length, 0);
+  assert.equal(ofOp(list.commands, "line").length, 0);
+});
+
+void test("appearance auto paints a dropdown only for a closed select", () => {
+  const tree = buildTree([{ id: 0, node: 0, box: box(rect(0, 0, 120, 24)) }]);
+  const styles = styleTable(new Map([[0, makeStyle({ extra: { appearance: "auto" } })]]));
+  const bare = paint(tree, styles);
+  assert.equal(ofOp(bare.commands, "border").length, 0, "auto without an element is not a menulist");
+  const select = paint(tree, styles, undefined, { controlOf: () => ({ tag: "select", listbox: false }) });
+  assert.equal(ofOp(select.commands, "border").length, 1);
+  assert.equal(ofOp(select.commands, "line").length, 2);
+  const listbox = paint(tree, styles, undefined, { controlOf: () => ({ tag: "select", listbox: true }) });
+  assert.equal(ofOp(listbox.commands, "border").length, 0);
+  assert.equal(ofOp(listbox.commands, "line").length, 0);
+  const button = paint(tree, styles, undefined, { controlOf: () => ({ tag: "button" }) });
+  assert.equal(ofOp(button.commands, "line").length, 0);
+});
+
+void test("appearance none suppresses dropdown chrome on a select", () => {
+  const tree = buildTree([{ id: 0, node: 0, box: box(rect(0, 0, 120, 24)) }]);
+  const styles = styleTable(new Map([[0, makeStyle({ extra: { appearance: "none" } })]]));
+  const list = paint(tree, styles, undefined, { controlOf: () => ({ tag: "select" }) });
+  assert.equal(ofOp(list.commands, "border").length, 0);
+  assert.equal(ofOp(list.commands, "line").length, 0);
+});
+
+void test("an author border stays; menulist chrome does not add a second border", () => {
+  const tree = buildTree([{ id: 0, node: 0, box: box(rect(0, 0, 120, 24)) }]);
+  const styles = styleTable(new Map([[0, makeStyle({
+    color: BLUE,
+    longhandBorder: { width: 2, style: "solid", color: RED },
+    extra: { appearance: "menulist" },
+  })]]));
+  const list = paint(tree, styles);
+  const borders = ofOp(list.commands, "border");
+  assert.equal(borders.length, 1);
+  assert.equal(borders[0]!.edges.top.color.r, 255);
+  const arrow = ofOp(list.commands, "line");
+  assert.equal(arrow.length, 2);
+  assert.equal(arrow[0]!.fill.b, 255, "arrow uses the computed color");
+});
+
+void test("offscreen parents preserve visible overflow and the scroll offset of clipped children", () => {
+  const tree = buildTree([
+    { id: 0, node: 0, box: box(rect(0, 0, 240, 1800)), children: [1] },
+    { id: 1, node: 1, box: box(rect(10, 1100, 240, 100)), children: [2] },
+    { id: 2, node: 2, box: box(rect(10, -960, 10, 12)), text: { fontSize: px(16), glyphs: [] } },
+  ]);
+  const base = makeStyle({ display: "block" });
+  const foreground = makeStyle({ backgroundColor: RED });
+  const options = { clipMaxY: 100, scrollY: 100 };
+  const open = paint(tree, id => id === 2 ? foreground : base, undefined, options);
+  assert.deepEqual(open.commands, [{ op: "rect", rect: rect(20, 40, 10, 12), fill: RED }]);
+  const hidden = deepFreeze({ ...base, overflow: "hidden" });
+  const clipped = paint(tree, id => id === 2 ? foreground : id === 1 ? hidden : base, undefined, options);
+  assert.deepEqual(clipped.commands, []);
+});
+
+void test("an offscreen subtree can paint a visible grandchild above it", () => {
+  const tree = buildTree([
+    { id: 0, node: 0, box: box(rect(0, 150, 100, 10)), children: [1] },
+    { id: 1, node: 1, box: box(rect(0, 0, 100, 10)), children: [2] },
+    { id: 2, node: 2, box: box(rect(0, -130, 30, 10)) },
+  ]);
+  const styles = styleTable(new Map([[2, makeStyle({ backgroundColor: RED })]]));
+  const list = paint(tree, styles, undefined, { clipMaxY: 50 });
+  assert.equal(ofOp(list.commands, "rect")[0]?.rect.y, 20);
 });

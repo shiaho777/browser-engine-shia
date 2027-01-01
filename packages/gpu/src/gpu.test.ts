@@ -11,7 +11,10 @@ import assert from "node:assert/strict";
 
 import {
   renderSerial,
+  renderBand,
   renderParallel,
+  renderProgram,
+  type DisplayCommand,
   shade,
   type CommandBuffer,
   type GpuColor,
@@ -20,6 +23,26 @@ import {
 const RED: GpuColor = { r: 255, g: 0, b: 0, a: 1 };
 const BLUE: GpuColor = { r: 0, g: 0, b: 255, a: 1 };
 const WHITE: GpuColor = { r: 255, g: 255, b: 255, a: 1 };
+
+void test("opaque rounded spans match per-pixel shading across clips and band boundaries", () => {
+  for (const [x, y, w, h, radius, radiusY] of [
+    [1, 2, 28, 17, 3, 5], [-2.25, 1.75, 27.6, 19, 12, 6], [4.5, 3, 10, 9, 40, 55],
+    [0.8, -1, 30.6, 10, 0.5, 0.5], [2.6, 4.2, 0.25, 4.2, 1, 2],
+  ] as const) {
+    const cmd: CommandBuffer = { width: 32, height: 24, commands: [
+      { op: "clear", color: { ...BLUE, a: 0.5 } },
+      { op: "push-clip", x: 2, y: 0, w: 23, h: 21 },
+      { op: "quad", x, y, w, h, radius, radiusY, fragment: { kind: "solid", color: RED } },
+      { op: "pop-clip" },
+    ] };
+    const reference: CommandBuffer = { ...cmd, commands: cmd.commands.map(command => command.op === "quad"
+      ? { ...command, fragment: { kind: "linear-gradient", axis: "x", from: RED, to: RED } } : command) };
+    for (const top of [0, 5, 10, 15, 20]) {
+      const bottom = Math.min(24, top + 5);
+      assert.deepEqual(renderBand(cmd, top, bottom), renderBand(reference, top, bottom));
+    }
+  }
+});
 
 function pixel(s: { width: number; pixels: Uint8ClampedArray }, x: number, y: number): number[] {
   const i = (y * s.width + x) * 4;
@@ -96,4 +119,44 @@ void test("a paint DisplayList's rects render through the GPU device", async () 
   // The same buffer renders identically on the multi-core device.
   const { surface } = await renderParallel(cmd, 4);
   assert.deepEqual([...surface.pixels], [...s.pixels]);
+});
+
+void test("bounded transformed and blurred layers match full raster pixels and retain small surfaces", () => {
+  const layer: DisplayCommand[] = [
+    { op: "push-layer", opacity: 0.8, transform: [1, 0, 0, 1, 6, -3], filter: "blur(3px)" },
+    { op: "push-clip", x: 10, y: 16, w: 40, h: 29, radius: 4 },
+    { op: "quad", x: 12, y: 18, w: 27, h: 21, fragment: { kind: "solid", color: RED } },
+    { op: "push-layer", opacity: 0.6 },
+    { op: "quad", x: 26, y: 24, w: 14, h: 14, fragment: { kind: "solid", color: BLUE } },
+    { op: "pop-layer" }, { op: "pop-clip" }, { op: "pop-layer" },
+  ];
+  const program = { width: 360, height: 240, background: WHITE, commands: layer };
+  const compact = renderProgram(program);
+  const full = renderProgram({ ...program, commands: [layer[0]!, { op: "clear", color: { r: 0, g: 0, b: 0, a: 0 } }, ...layer.slice(1)] });
+  assert.deepEqual(compact.pixels, full.pixels);
+  assert.ok(compact.layers?.[0]);
+  assert.ok(full.layers?.[0]);
+  assert.ok(compact.layers[0].pixels.length < full.layers[0].pixels.length / 10);
+});
+
+void test("opaque damage coverage preserves rounded corners, clipping and translucent overlays", () => {
+  const width = 20, height = 12;
+  const base: DisplayCommand = { op: "quad", x: 0, y: 0, w: width, h: height, fragment: { kind: "solid", color: BLUE } };
+  for (const radius of [0, 3]) {
+    const commands: CommandBuffer["commands"] = [
+      base,
+      { op: "quad", x: 3, y: 2, w: 14, h: 8, radius, fragment: { kind: "solid", color: RED } },
+      { op: "push-clip", x: 5, y: 2, w: 10, h: 8, radius: 3 },
+      { op: "quad", x: 0, y: 0, w: width, h: height, fragment: { kind: "solid", color: WHITE } },
+      { op: "pop-clip" },
+      { op: "quad", x: 3, y: 2, w: 14, h: 8, fragment: { kind: "solid", color: { ...BLUE, a: 0.5 } } },
+    ];
+    const reference = renderSerial({ width, height, commands: [{ op: "clear", color: WHITE }, ...commands] });
+    const prior = renderProgram({ width, height, background: WHITE, commands: [base] });
+    const result = renderProgram({ width, height, background: WHITE, commands }, {
+      damage: { x0: 3, y0: 2, x1: 17, y1: 10 }, into: prior.pixels,
+    });
+    assert.equal(result.pixels, prior.pixels);
+    assert.deepEqual(result.pixels, reference.pixels);
+  }
 });

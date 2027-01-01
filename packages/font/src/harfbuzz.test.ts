@@ -14,8 +14,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { builtinFont } from "./builtin.js";
 import { compileTrueType, type CompileGlyph } from "./compile.js";
 import { parseTrueType } from "./truetype.js";
-import { HarfBuzzShaper } from "./harfbuzz.js";
+import { readFontFile, horizontalTables } from "./font-file.js";
+import { variationMetrics } from "./variations.js";
+import { HarfBuzzShaper, harfBuzzFaceFor } from "./harfbuzz.js";
+import { readFontTracking, trackAtSize } from "./tracking.js";
 import { cssFontFeatures } from "./features.js";
+import { FontRegistry } from "./registry.js";
 import type { FontFace } from "./types.js";
 
 // `harfbuzzjs` self-initializes under its top-level await — importing it here
@@ -84,6 +88,90 @@ void test("shapes to REAL glyph ids (not code points) with advances + clusters",
     assert.ok(g.advanceEm > 0, `glyph ${g.glyphId} has a positive em advance`);
     assert.ok(g.advanceEm < 1, "builtin advances are sub-em");
   }
+});
+
+function trackingTable(): Uint8Array {
+  const bytes = new Uint8Array(72);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, 0x00010000);
+  view.setUint16(6, 12);
+  view.setUint16(8, 36);
+  view.setUint16(12, 2);
+  view.setUint16(14, 2);
+  view.setUint32(16, 52);
+  view.setInt32(20, -65536);
+  view.setUint16(26, 60);
+  view.setInt32(28, 65536);
+  view.setUint16(34, 64);
+  view.setUint16(36, 1);
+  view.setUint16(38, 2);
+  view.setUint32(40, 52);
+  view.setUint16(50, 68);
+  view.setUint32(52, 16 * 65536);
+  view.setUint32(56, 24 * 65536);
+  view.setInt16(60, -60);
+  view.setInt16(62, 10);
+  view.setInt16(64, 20);
+  view.setInt16(66, 30);
+  view.setInt16(68, 15);
+  view.setInt16(70, -10);
+  return bytes;
+}
+
+void test("normal AAT tracking interpolates sizes and handles invalid table offsets", () => {
+  const bytes = trackingTable();
+  const track = readFontTracking(bytes);
+  assert.ok(track);
+  assert.deepEqual([10, 16, 20, 24, 30].map((size) => trackAtSize(track.horizontal, size)), [-20, -20, 0, 20, 20]);
+  assert.equal(trackAtSize(track.vertical, 24), -10);
+  const malformed = bytes.slice();
+  new DataView(malformed.buffer).setUint32(16, 0xfffffff0);
+  assert.deepEqual(readFontTracking(malformed)?.horizontal, []);
+  assert.equal(readFontTracking(bytes.subarray(0, 26)), null);
+});
+
+void test("HarfBuzz advances use the font tracking curve at the requested CSS size", () => {
+  const sfnt = trackingTable();
+  class FaceWithTracking extends hb.Face {
+    override referenceTable(tag: string): Uint8Array | undefined {
+      if (tag === "trak") return sfnt;
+      if (tag === "STAT") return Uint8Array.of(1);
+      return super.referenceTable(tag);
+    }
+  }
+  const face = builtinFont();
+  const shaper = new HarfBuzzShaper({ ...hb, Face: FaceWithTracking }, [face]);
+  const advances = (fontSizePx?: number) => shaper.shape("H\u200bi", [0], fontSizePx === undefined ? {} : { fontSizePx })
+    .map((glyph) => Math.round(glyph.advanceEm * face.unitsPerEm));
+  const base = advances();
+  assert.deepEqual(advances(16), base.map((advance) => advance === 0 ? 0 : advance - 20));
+  assert.deepEqual(advances(20), base);
+  assert.deepEqual(advances(24), base.map((advance) => advance === 0 ? 0 : advance + 20));
+  assert.deepEqual(advances(16), base.map((advance) => advance === 0 ? 0 : advance - 20));
+});
+
+void test("legacy horizontal pairs alter advances and respect font-kerning none", () => {
+  const data = new Uint8Array(24);
+  const view = new DataView(data.buffer);
+  const face = builtinFont();
+  view.setUint16(2, 1);
+  view.setUint16(6, 20);
+  view.setUint16(8, 1);
+  view.setUint16(10, 1);
+  view.setUint16(18, face.glyphIdForCodePoint(65));
+  view.setUint16(20, face.glyphIdForCodePoint(86));
+  view.setInt16(22, -40);
+  class FaceWithKerning extends hb.Face {
+    override referenceTable(tag: string): Uint8Array | undefined {
+      return tag === "kern" ? data : super.referenceTable(tag);
+    }
+  }
+  const shaper = new HarfBuzzShaper({ ...hb, Face: FaceWithKerning }, [face], { legacyKerning: true });
+  const base = shaper.shape("AV", [0], { direction: "ltr", features: [{ tag: "kern", value: 0 }] });
+  const kerned = shaper.shape("AV", [0], { direction: "ltr" });
+  const shifts = kerned.map((glyph, i) => Math.round((glyph.advanceEm - base[i]!.advanceEm) * face.unitsPerEm));
+  assert.deepEqual(shifts, [-20, -20]);
+  assert.equal(Math.round((kerned[1]!.xOffsetEm - base[1]!.xOffsetEm) * face.unitsPerEm), -20);
 });
 
 void test("explicit rtl direction emits the run in VISUAL order (reversed clusters)", () => {
@@ -181,6 +269,31 @@ void test("a face with no sfnt bytes is skipped in the face order", () => {
     glyphs.every((g) => g.faceIndex === 1),
     "shaping skipped the byte-less face and used the builtin face",
   );
+});
+
+void test("synthetic caps preserve case, source clusters, locale and scoped font selection", () => {
+  const characters = [..."aAiIİßS!バ"];
+  const face = parseTrueType(compileTrueType({
+    unitsPerEm: 1000, ascent: 800, descent: -200,
+    glyphs: Array.from({ length: characters.length + 1 }, () => ({ contours: [], advanceWidth: 600 })),
+    cmap: new Map(characters.map((character, index) => [character.codePointAt(0)!, index + 1])),
+  }));
+  const registry = new FontRegistry();
+  const full = registry.register(face);
+  const latinLower = registry.register(face, { unicodeRanges: [[0x61, 0x7a], [0xdf, 0xdf]] });
+  const shaper = new HarfBuzzShaper(hb, registry.faces);
+  const text = "aißA!バ";
+  const options = { caps: { variant: "small-caps", synthesize: true }, language: "tr" } as const;
+  const glyphs = shaper.shape(text, [latinLower, full], options);
+  assert.deepEqual(glyphs.map((g) => [g.glyphId, g.faceIndex, g.cluster, g.sizeScale ?? 1]), [
+    [2, latinLower, 0, 0.7], [5, latinLower, 1, 0.7], [7, latinLower, 2, 0.7], [7, latinLower, 2, 0.7],
+    [2, full, 3, 1], [8, full, 4, 1], [9, full, 5, 1],
+  ]);
+  assert.equal(glyphs[0]!.advanceEm, 0.42);
+  assert.deepEqual(shaper.shape("aA!", [full], { ...options, caps: { variant: "all-petite-caps", synthesize: true } })
+    .map((g) => g.sizeScale ?? 1), [0.7, 0.7, 1]);
+  assert.deepEqual(shaper.shape(text, [full], { ...options, caps: { variant: "small-caps", synthesize: false } })
+    .map((g) => g.cluster), [0, 1, 2, 3, 4, 5]);
 });
 
 // ---------------------------------------------------------------------------
@@ -298,3 +411,27 @@ void test(
     assert.equal(off, 2, "variant-ligatures:none splits it into f + i");
   },
 );
+
+void test("horizontal variable font tables preserve advances and lazy full outlines", t => {
+  const path = "/System/Library/Fonts/SFNS.ttf";
+  if (!existsSync(path)) return t.skip();
+  const bytes = readFontFile(path);
+  if (!horizontalTables(bytes)) return t.skip();
+  const original = readFileSync(path);
+  const full = parseTrueType(original), compact = parseTrueType(bytes);
+  const reference = new HarfBuzzShaper(hb, [full]);
+  const actual = new HarfBuzzShaper(hb, [compact]);
+  const slim = harfBuzzFaceFor(hb, bytes, 0, true);
+  assert.equal(slim.referenceTable("gvar"), undefined);
+  for (const weight of [300, 400, 700]) {
+    const variations = [{ tag: "wght", value: weight }, { tag: "opsz", value: 24 }];
+    assert.deepEqual(variationMetrics(compact, variations), variationMetrics(full, variations));
+    const options = { variations, fontSizePx: 24 };
+    const line = "AV office 0123456789 – Ready";
+    assert.deepEqual(actual.shapeHorizontal(line, 0, options), reference.shapeHorizontal(line, 0, options));
+  }
+  const vertical = { direction: "ttb" as const, variations: [{ tag: "wght", value: 700 }] };
+  assert.deepEqual(actual.shape("Abc", [0], vertical), reference.shape("Abc", [0], vertical));
+  assert.ok(harfBuzzFaceFor(hb, bytes, 0).referenceTable("gvar")?.length);
+  assert.ok(original.equals(bytes));
+});

@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { compileTrueType, compileTrueTypeCollection, type CompileFont } from "./compile.js";
 import { readSfntFaceInfo, readSfntFaceInfoFromFile } from "./names.js";
 import { parseTrueType } from "./truetype.js";
+import { readCollectionMember } from "./collection.js";
 
 function face(names?: { family: string; subfamily?: string }, os2?: CompileFont["os2"]): CompileFont {
   return {
@@ -83,4 +84,22 @@ void test("readSfntFaceInfoFromFile reads a probed file without glyph data", (t)
 void test("a fontless name table yields a null family, not a crash", () => {
   const [info] = readSfntFaceInfo(compileTrueType(face()));
   assert.equal(info?.family, null);
+});
+
+void test("compact collection reads preserve each face's names and glyph metrics", t => {
+  const dir = mkdtempSync(join(tmpdir(), "font-members-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "Families.ttc");
+  const bytes = new Uint8Array(600 * 1024);
+  bytes.set(compileTrueTypeCollection(Array.from({ length: 4 }, (_, index) => face({ family: "Family " + index }))));
+  writeFileSync(path, bytes);
+  for (const index of [0, 3, 1]) {
+    const member = readCollectionMember(path, index);
+    assert.ok(member && member.length < 32768);
+    assert.equal(readSfntFaceInfo(member)[0]?.family, "Family " + index);
+    const extracted = parseTrueType(member);
+    assert.equal(extracted.glyphIdForCodePoint(0x61), 1);
+    assert.deepEqual(extracted.metricsOf(1), parseTrueType(bytes, index).metricsOf(1));
+  }
+  assert.equal(readCollectionMember(path, 4), undefined);
 });

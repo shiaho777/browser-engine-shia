@@ -27,11 +27,18 @@ import type {
   GLSLGlobal,
   GLSLProgram,
   GLSLStmt,
+  GLSLStructDef,
 } from "./glsl.js";
 
 // ---------------------------------------------------------------------------
 // Runtime values
 // ---------------------------------------------------------------------------
+
+/** A GLSL struct instance — named, with copied field storage. */
+export interface StructValue {
+  readonly struct: string;
+  readonly fields: Record<string, GLValue>;
+}
 
 export type GLValue =
   | number
@@ -40,7 +47,20 @@ export type GLValue =
   | { b: boolean[] }
   | { m: number[]; dim: number }
   | { sampler: number }
+  | StructValue
   | GLValue[];
+
+function isStruct(v: GLValue | undefined): v is StructValue {
+  return typeof v === "object" && v !== null && "struct" in v && "fields" in v;
+}
+
+function cloneStruct(v: StructValue): StructValue {
+  const fields: Record<string, GLValue> = {};
+  for (const [k, x] of Object.entries(v.fields)) {
+    fields[k] = isStruct(x) ? cloneStruct(x) : Array.isArray(x) ? x.slice() : x;
+  }
+  return { struct: v.struct, fields };
+}
 
 export interface Cell {
   get(): GLValue;
@@ -78,6 +98,10 @@ export interface ShaderEnv {
   write(name: string, v: GLValue): void;
   /** `texture2D`/`textureCube` sampling — returns an RGBA vec4 in 0..1. */
   sample?(unit: GLValue, uv: number[]): number[];
+  /** Fragment-only screen-space derivative of a varying's current value. */
+  deriv?(value: GLValue, axis: "x" | "y"): GLValue;
+  /** Derive a named varying (optionally swizzled) directly. */
+  derivVar?(name: string, swizzle: string | null, axis: "x" | "y"): GLValue;
 }
 
 /** Max loop iterations — a degenerate `while(true)` must not hang the host. */
@@ -313,9 +337,20 @@ const BUILTINS: Record<string, Builtin> = {
     const v = a[0] as GLValue;
     return isBvec(v) ? { b: v.b.map((x) => !x) } : !v;
   },
-  dFdx: () => 0, // derivative ops: honest 0 (single-quad shading boundary).
-  dFdy: () => 0,
-  fwidth: () => 0,
+  dFdx: (a, env) => (env.deriv !== undefined ? env.deriv(a[0] as GLValue, "x") : 0),
+  dFdy: (a, env) => (env.deriv !== undefined ? env.deriv(a[0] as GLValue, "y") : 0),
+  fwidth: (a, env) => {
+    if (env.deriv === undefined) return 0;
+    const v = a[0] as GLValue;
+    const dx = env.deriv(v, "x");
+    const dy = env.deriv(v, "y");
+    if (Array.isArray(v)) {
+      const ax = Array.isArray(dx) ? dx : [Number(dx)];
+      const ay = Array.isArray(dy) ? dy : [Number(dy)];
+      return v.map((_, i) => Math.abs(Number(ax[i] ?? 0)) + Math.abs(Number(ay[i] ?? 0)));
+    }
+    return Math.abs(Number(dx)) + Math.abs(Number(dy));
+  },
 };
 
 // `mix(x, y, t)` = x*(1-t) + y*t, component-wise with t broadcast:
@@ -379,6 +414,7 @@ export class GlslRunner {
   readonly #program: GLSLProgram;
   readonly #functions: Map<string, GLSLFunction>;
   readonly #globals: Map<string, GLSLGlobal>;
+  readonly #structs: Map<string, GLSLStructDef>;
   readonly #env: ShaderEnv;
   #depth = 0;
 
@@ -387,6 +423,7 @@ export class GlslRunner {
     this.#env = env;
     this.#functions = new Map();
     this.#globals = new Map();
+    this.#structs = new Map(program.structs.map((s) => [s.name, s]));
     for (const f of program.functions) {
       // overloads share a name — last wins (shallow; documented).
       this.#functions.set(f.name, f);
@@ -446,6 +483,7 @@ export class GlslRunner {
 
   #zeroFor(g: GLSLGlobal): GLValue {
     const t = g.type;
+    if (this.#structs.has(t)) return this.#defaultFor(t);
     if (t === "bool") return false;
     if (t === "sampler2D" || t === "samplerCube") return { sampler: 0 };
     if (t.startsWith("bvec")) return { b: new Array<boolean>(Number(t.slice(4))).fill(false) };
@@ -582,6 +620,12 @@ export class GlslRunner {
   }
 
   #defaultFor(t: GLSLGlobal["type"]): GLValue {
+    const def = this.#structs.get(t);
+    if (def !== undefined) {
+      const fields: Record<string, GLValue> = {};
+      for (const f of def.fields) fields[f.name] = this.#defaultFor(f.type);
+      return { struct: def.name, fields };
+    }
     if (t === "bool") return false;
     if (t === "sampler2D" || t === "samplerCube") return { sampler: 0 };
     if (t.startsWith("bvec")) return { b: new Array<boolean>(Number(t.slice(4))).fill(false) };
@@ -591,6 +635,10 @@ export class GlslRunner {
   }
 
   #coerceToType(v: GLValue, t: GLSLGlobal["type"]): GLValue {
+    const def = this.#structs.get(t);
+    if (def !== undefined) {
+      return isStruct(v) && v.struct === t ? cloneStruct(v) : this.#defaultFor(t);
+    }
     if (t === "bool") return this.#truthy(v);
     if (t.startsWith("bvec")) {
       const n = Number(t.slice(4));
@@ -717,6 +765,16 @@ export class GlslRunner {
   }
 
   #member(e: Extract<GLSLExpr, { kind: "member" }>, scopes: Scope[]): Cell {
+    const base = this.#eval(e.obj, scopes);
+    if (isStruct(base)) {
+      // Struct field — read/write through the instance's field table.
+      return {
+        get: () => base.fields[e.swizzle] ?? 0,
+        set: (nv) => {
+          base.fields[e.swizzle] = nv;
+        },
+      };
+    }
     const target = this.#lvalue(e.obj, scopes);
     const comps = e.swizzle;
     const at = (v: GLValue): number[] => {
@@ -874,8 +932,7 @@ export class GlslRunner {
     return f(num(l), num(r));
   }
 
-  #equal(a: GLValue, b: GLValue): boolean {
-    if (isMat(a) && isMat(b)) return a.dim === b.dim && a.m.every((x, i) => x === b.m[i]);
+  #equal(a: GLValue, b: GLValue): boolean {    if (isMat(a) && isMat(b)) return a.dim === b.dim && a.m.every((x, i) => x === b.m[i]);
     if (isVec(a) && isVec(b)) return a.length === b.length && a.every((x, i) => x === b[i]);
     if (isBvec(a) && isBvec(b)) return a.b.every((x, i) => x === b.b[i]);
     if (isSampler(a) && isSampler(b)) return a.sampler === b.sampler;
@@ -887,8 +944,40 @@ export class GlslRunner {
     return false;
   }
 
+  #derivativeOf(e: GLSLExpr, scopes: Scope[], axis: "x" | "y"): GLValue {
+    if (this.#env.derivVar !== undefined) {
+      if (e.kind === "ident") return this.#env.derivVar(e.name, null, axis);
+      if (e.kind === "member" && e.obj.kind === "ident") {
+        return this.#env.derivVar(e.obj.name, e.swizzle, axis);
+      }
+    }
+    return this.#env.deriv?.(this.#eval(e, scopes), axis) ?? 0;
+  }
+
   #callExprDispatch(e: Extract<GLSLExpr, { kind: "call" }>, scopes: Scope[]): GLValue {
     const name = e.callee;
+    const structDef = this.#structs.get(name);
+    if (structDef !== undefined) {
+      const args = e.args.map((a) => this.#eval(a, scopes));
+      const fields: Record<string, GLValue> = {};
+      structDef.fields.forEach((f, i) => {
+        const arg = args[i];
+        fields[f.name] = arg === undefined ? this.#defaultFor(f.type) : this.#coerceToType(arg, f.type);
+      });
+      return { struct: name, fields };
+    }
+    if (name === "dFdx" || name === "dFdy" || name === "fwidth") {
+      const arg = e.args[0];
+      if (arg === undefined) return 0;
+      const dx = this.#derivativeOf(arg, scopes, "x");
+      if (name === "dFdx") return dx;
+      const dy = this.#derivativeOf(arg, scopes, "y");
+      if (name === "dFdy") return dy;
+      if (Array.isArray(dx) && Array.isArray(dy)) {
+        return dx.map((v, i) => Math.abs(Number(v)) + Math.abs(Number(dy[i] ?? 0)));
+      }
+      return Math.abs(Number(dx)) + Math.abs(Number(dy));
+    }
     if (CONSTRUCTOR_RE.test(name)) {
       const args = e.args.map((a) => this.#eval(a, scopes));
       return construct(name, args);

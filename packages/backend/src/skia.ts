@@ -11,47 +11,13 @@
  * {@link Surface} — identical to {@link ScreenshotBackend}; no upstream IR
  * handle exists here (`local/no-cross-stage-import` keeps it physical).
  *
- * ## Command coverage
- *
- * All nine {@link PaintCmd} ops are rendered by real Skia calls — including
- * `line`, which neither existing backend draws (the GPU-path translator drops
- * it silently; the CPU oracle rejects it). Non-styled borders keep the
- * oracle's four-edge-fill semantics; dashed/dotted/double edge fidelity is
- * follow-up work.
- *
- *   - `rect`/`border` → `drawRect` / `drawRRect` (real AA corner radii)
- *   - `text` → `drawGlyphs`: DisplayList glyphs carry REAL `(faceIndex, gid)`
- *     pairs produced by the pipeline shaper (RFC 0002); `faceIndex` indexes the
- *     injected face table whose `FontFace.data` bytes become Skia typefaces —
- *     Skia's FreeType scaler rasterizes the very font file the shaper shaped
- *     against. `fontWeight ≥ 500` sets `Font.setEmbolden` (the same fake-bold
- *     band the coverage oracle applies).
- *   - `line` → `drawLine` (stroke paint)
- *   - `image` → `MakeImage` + `drawImageRect` (`fastSample` — the oracle's
- *     nearest-cell semantics)
- *   - `push-clip`/`pop-clip` → save/restore + `clipRect`/`clipRRect` (AA)
- *   - `push-layer`/`pop-layer` → offscreen raster `Surface` per layer; pop
- *     composites the snapshot under the layer's affine transform (row-major
- *     Skia `Matrix`) with a `Paint` carrying `alphaf` opacity and a real
- *     `ImageFilter` chain (`blur` → `MakeBlur`; colour filters →
- *     `ColorFilter.MakeMatrix` → `MakeColorFilter`, W3C filter-effects
- *     matrices, composed via `MakeCompose`).
- *
- * ## Documented semantic improvements over the CPU oracle
- *
- *   - Ancestor clips clip a composited layer (Skia applies the parent clip to
- *     the layer blit; the oracle's raw pixel composite did not) — the CSS
- *     behaviour.
- *   - `line` renders (new coverage, not a divergence).
- *   - Text edges and transformed layer resampling use Skia's AA/sampling —
- *     legitimately different pixel coverage than the scanline reference; the
- *     differential suite pins that with a stated tolerance.
- *
  * WASM objects (`Paint`/`Font`/`Image`/`ImageFilter`/offscreen `Surface`s) are
- * `.delete()`d after use; init is async exactly once at
- * {@link createSkiaBackend} so `render` stays synchronous per the contract.
+ * `.delete()`d after use.
  */
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { runInNewContext } from "node:vm";
 
 import type {
   Canvas,
@@ -59,42 +25,88 @@ import type {
   CanvasKitInitOptions,
   ColorFilter,
   Font,
+  Image as SkImage,
   ImageFilter,
-  Surface as SkiaSurface,
+  Paint,
   Typeface,
 } from "canvaskit-wasm";
 
-import type { BorderSide, Color, DisplayList, Edges, Matrix, PaintCmd, Rect } from "@browser-engine/ir";
-import { builtinFont } from "@browser-engine/font";
-import type { FontFace } from "@browser-engine/font";
+import type { BorderSide, Color, DecodedImage, DisplayList, Edges, Glyph, ImageMaskCommand, Matrix, PaintCmd, Rect } from "@browser-engine/ir";
+import { createGradientSampler, invertMatrix, projectRect, px, type GradientCommand } from "@browser-engine/ir";
+import { builtinFont, faceTableRasterSource, hbFontInstance, variationItalic, variationWeight } from "@browser-engine/font";
+import type { FontFace, GlyphRasterSource } from "@browser-engine/font";
 
 import type { PaintBackend } from "./screenshot.js";
 import { needsSyntheticBold, needsSyntheticItalic } from "./embolden.js";
-import { gradientColor, gradientT, radialT } from "./gradient.js";
+import { rotateGlyphRaster, rotatedGlyphOrigin } from "./glyph-rotation.js";
+import { borderTriangles } from "./border-triangle.js";
+import { cropDecoded, minifyImage } from "./image-crop.js";
+import { imageTileSampler } from "./image-tile.js";
 import { clampAlpha, type Surface } from "./surface.js";
 
 /** Locate the packaged `canvaskit.wasm` binary for Emscripten's loader. */
 const require_ = createRequire(import.meta.url);
-const WASM_PATH = require_.resolve("canvaskit-wasm/bin/canvaskit.wasm");
-
-/**
- * `canvaskit-wasm` is a CommonJS module whose default export is the init
- * function; the repo builds strict NodeNext without `esModuleInterop`, so it is
- * loaded through `createRequire` rather than a default import.
- */
-const CanvasKitInit = require_("canvaskit-wasm") as (
-  options?: CanvasKitInitOptions,
-) => Promise<CanvasKit>;
-
 let initPromise: Promise<CanvasKit> | undefined;
 let resolvedCk: CanvasKit | undefined;
+let onDemand = false;
+
+export function deferCanvasKitInitialization(): boolean {
+  if (initPromise === undefined) onDemand = true;
+  return onDemand;
+}
+
+export function canvasKitDeferred(): boolean {
+  return onDemand && resolvedCk === undefined;
+}
+
+function initializeForDrawing(): CanvasKit {
+  const entry = require_.resolve("canvaskit-wasm");
+  const wasm = require_.resolve("canvaskit-wasm/bin/canvaskit.wasm");
+  const result: { kit?: CanvasKit; failure?: unknown } = {};
+  const scope = {
+    __dirname: dirname(entry), __filename: entry,
+    process: { versions: { node: process.versions.node }, argv: [] },
+    require(name: string) {
+      if (name === "fs") return { readFileSync: () => readFileSync(wasm) };
+      if (name === "path") return require_("node:path");
+      throw new Error("Unexpected CanvasKit dependency " + name);
+    },
+    result, console, performance, URL, TextEncoder, TextDecoder, setTimeout, clearTimeout,
+    ArrayBuffer, DataView, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
+    Uint8Array, Uint8ClampedArray, Uint16Array, Uint32Array,
+  };
+  runInNewContext(`
+    WebAssembly.instantiate = (bytes, imports) => {
+      const module = new WebAssembly.Module(bytes);
+      return { module, instance: new WebAssembly.Instance(module, imports) };
+    };
+    ${readFileSync(entry, "utf8")}
+    CanvasKitInit().then(kit => result.kit = kit, error => result.failure = error);
+  `, scope, { filename: entry, microtaskMode: "afterEvaluate" });
+  if (!result.kit) throw result.failure ?? new Error("CanvasKit initialization did not finish");
+  return result.kit;
+}
+
+export function canvasKitForDrawing(): CanvasKit | undefined {
+  if (onDemand && !initPromise) {
+    resolvedCk = initializeForDrawing();
+    initPromise = Promise.resolve(resolvedCk);
+  }
+  return resolvedCk;
+}
 
 /**
  * Load + instantiate the CanvasKit WASM module once per process. Shared by the
  * paint backend and the image-codec surface (`codecs.ts`).
  */
 export function loadCanvasKit(): Promise<CanvasKit> {
+  if (onDemand && !initPromise) {
+    try { canvasKitForDrawing(); }
+    catch { onDemand = false; }
+  }
   if (initPromise === undefined) {
+    const WASM_PATH = require_.resolve("canvaskit-wasm/bin/canvaskit.wasm");
+    const CanvasKitInit = require_("canvaskit-wasm") as (options?: CanvasKitInitOptions) => Promise<CanvasKit>;
     initPromise = CanvasKitInit({
       locateFile: (file: string) => (file === "canvaskit.wasm" ? WASM_PATH : file),
     }).then((ck) => {
@@ -134,38 +146,47 @@ export interface SkiaBackendOptions {
   readonly ascentEm?: number;
 }
 
-/** A `push-clip` held on some canvas (which canvas is recorded for restore). */
 interface ClipEntry {
   readonly kind: "clip";
-  readonly canvas: Canvas;
+  readonly saveCount: number;
 }
 
-/** A `push-layer` offscreen surface awaiting composite at `pop-layer`. */
 interface LayerEntry {
   readonly kind: "layer";
-  readonly surface: SkiaSurface;
-  readonly canvas: Canvas;
-  readonly opacity: number;
-  /** The layer affine transform applied at composite, or `null` (identity). */
-  readonly transform: Matrix | null;
-  readonly filter: string | undefined;
+  readonly saveCount: number;
+  readonly maskedFilter: boolean;
+  readonly mask?: ImageMaskCommand;
 }
 
 type StackEntry = ClipEntry | LayerEntry;
 
-/** The identity 2D affine transform. */
-const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
+function inverseCanvasMatrix(canvas: Canvas): Matrix | null {
+  const [a, c, e, b, d, f] = canvas.getTotalMatrix();
+  return invertMatrix([a!, b!, c!, d!, e!, f!]);
+}
 
-function isIdentity(m: Matrix): boolean {
-  for (let i = 0; i < 6; i += 1) {
-    if (Math.abs((m[i] as number) - (IDENTITY[i] as number)) > 1e-9) return false;
-  }
-  return true;
+function localClipBounds(canvas: Canvas): Rect | null {
+  const inverse = inverseCanvasMatrix(canvas);
+  const [left, top, right, bottom] = canvas.getDeviceClipBounds();
+  if (inverse === null || right! <= left! || bottom! <= top!) return null;
+  return projectRect({ x: px(left!), y: px(top!), width: px(right! - left!), height: px(bottom! - top!) }, 0, 0, inverse);
 }
 
 /** Our `[a,b,c,d,e,f]` affine → Skia's row-major 3×3 `Matrix`. */
 function toSkiaMatrix(m: Matrix): number[] {
   return [m[0], m[2], m[4], m[1], m[3], m[5], 0, 0, 1];
+}
+
+function blendMode(ck: CanvasKit, mode: string | undefined): Parameters<Paint["setBlendMode"]>[0] | undefined {
+  switch (mode) {
+    case "multiply": return ck.BlendMode.Multiply;
+    case "screen": return ck.BlendMode.Screen;
+    case "overlay": return ck.BlendMode.Overlay;
+    case "darken": return ck.BlendMode.Darken;
+    case "lighten": return ck.BlendMode.Lighten;
+    case "difference": return ck.BlendMode.Difference;
+    default: return undefined;
+  }
 }
 
 function toColor4f(ck: CanvasKit, c: Color): Float32Array {
@@ -190,6 +211,7 @@ export class SkiaBackend implements PaintBackend {
   readonly #faces: readonly FontFace[];
   /** Baseline ascent in ems (mirrors the raster source's `ascentEm`). */
   readonly #ascentEm: number;
+  readonly #glyphSource: GlyphRasterSource | undefined;
   /** Lazily-built Skia typeface per face (`null` = undecodable for Skia). */
   readonly #typefaces = new Map<FontFace, Typeface | null>();
 
@@ -201,6 +223,7 @@ export class SkiaBackend implements PaintBackend {
     this.#ck = ck;
     this.#faces = faces;
     this.#ascentEm = ascentEm;
+    this.#glyphSource = faces.length === 0 ? undefined : faceTableRasterSource(faces);
   }
 
   /** Skia typeface for `face`, built once from its raw bytes (or `null`). */
@@ -257,107 +280,94 @@ export class SkiaBackend implements PaintBackend {
       }
 
       const stack: StackEntry[] = [];
-      const currentCanvas = (): Canvas => {
-        for (let i = stack.length - 1; i >= 0; i -= 1) {
-          const e = stack[i] as StackEntry;
-          if (e.kind === "layer") return e.canvas;
-        }
-        return base;
-      };
-
-      const closeLayer = (entry: LayerEntry): void => {
-        // Drain clips that were pushed inside this layer (they live on the
-        // layer's canvas), then composite the layer snapshot onto the parent
-        // canvas under the layer's transform/opacity/filter — the oracle's
-        // bitmap-transform composite semantics, executed by Skia sampling.
-        while (stack.length > 0 && stack[stack.length - 1] !== entry) {
-          const top = stack.pop() as StackEntry;
-          if (top.kind === "clip") top.canvas.restore();
-        }
-        stack.pop();
-        const img = entry.surface.makeImageSnapshot();
-        const parent = currentCanvas();
-        const paint = new ck.Paint();
-        let filter: ImageFilter | null = null;
+      const closeEntry = (entry: StackEntry): void => {
         try {
-          paint.setAlphaf(clampAlpha(entry.opacity));
-          if (entry.filter !== undefined) {
-            filter = this.#imageFilter(entry.filter);
-            if (filter !== null) paint.setImageFilter(filter);
+          if (entry.kind === "layer" && entry.mask !== undefined) {
+            if (entry.maskedFilter) base.restore();
+            const mask = entry.mask;
+            const area = mask.unclipped ? localClipBounds(base) : mask.area;
+            if (area !== null) {
+              const paint = new ck.Paint();
+              try {
+                paint.setBlendMode(ck.BlendMode.DstIn);
+                base.saveLayer(paint);
+                this.#drawTile(base, { ...mask, area });
+              } finally {
+                paint.delete();
+              }
+            }
           }
-          parent.save();
-          if (entry.transform !== null) parent.concat(toSkiaMatrix(entry.transform));
-          parent.drawImageOptions(img, 0, 0, ck.FilterMode.Linear, ck.MipmapMode.None, paint);
-          parent.restore();
         } finally {
-          paint.delete();
-          filter?.delete();
-          img.delete();
-          entry.surface.delete();
+          base.restoreToCount(entry.saveCount);
         }
       };
 
       for (const cmd of list.commands) {
         switch (cmd.op) {
           case "push-clip": {
-            const cv = currentCanvas();
-            cv.save();
+            stack.push({ kind: "clip", saveCount: base.save() });
             const radius = cmd.radius !== undefined ? Number(cmd.radius) : 0;
             if (radius > 0) {
-              cv.clipRRect(toRRect(ck, cmd.rect, radius), ck.ClipOp.Intersect, true);
+              base.clipRRect(toRRect(ck, cmd.rect, radius), ck.ClipOp.Intersect, true);
             } else {
-              cv.clipRect(toRect(cmd.rect), ck.ClipOp.Intersect, true);
+              base.clipRect(toRect(cmd.rect), ck.ClipOp.Intersect, true);
             }
-            stack.push({ kind: "clip", canvas: cv });
+            if (cmd.exclude !== undefined) {
+              base.clipRect(toRect(cmd.exclude), ck.ClipOp.Difference, true);
+            }
             break;
           }
           case "pop-clip": {
-            for (let i = stack.length - 1; i >= 0; i -= 1) {
-              const e = stack[i] as StackEntry;
-              if (e.kind === "clip") {
-                e.canvas.restore();
-                stack.splice(i, 1);
-                break;
-              }
+            const entry = stack.at(-1);
+            if (entry?.kind === "clip") {
+              stack.pop();
+              closeEntry(entry);
             }
             break;
           }
           case "push-layer": {
-            const offscreen = ck.MakeSurface(w, h);
-            if (offscreen === null) {
-              throw new Error("SkiaBackend: MakeSurface for compositing layer returned null");
+            const saveCount = base.save();
+            const opacity = clampAlpha(cmd.opacity);
+            if (opacity === 0 || invertMatrix(cmd.transform) === null) {
+              base.clipRect([0, 0, 0, 0], ck.ClipOp.Intersect, false);
+              stack.push({ kind: "layer", saveCount, maskedFilter: false });
+              break;
             }
-            const cv = offscreen.getCanvas();
-            cv.clear(ck.Color4f(0, 0, 0, 0));
-            stack.push({
-              kind: "layer",
-              surface: offscreen,
-              canvas: cv,
-              opacity: clampAlpha(cmd.opacity),
-              transform: isIdentity(cmd.transform) ? null : cmd.transform,
-              filter: cmd.filter !== undefined && cmd.filter !== "none" ? cmd.filter : undefined,
-            });
+            base.concat(toSkiaMatrix(cmd.transform));
+            const paint = new ck.Paint();
+            const filter = cmd.filter === undefined || cmd.filter === "none" ? null : this.#imageFilter(cmd.filter);
+            const maskedFilter = filter !== null && cmd.mask !== undefined;
+            try {
+              paint.setAlphaf(opacity);
+              const blend = blendMode(ck, cmd.blend);
+              if (blend !== undefined) paint.setBlendMode(blend);
+              if (filter !== null && !maskedFilter) paint.setImageFilter(filter);
+              base.saveLayer(paint);
+              if (maskedFilter) {
+                paint.setAlphaf(1);
+                paint.setBlendMode(ck.BlendMode.SrcOver);
+                paint.setImageFilter(filter);
+                base.saveLayer(paint);
+              }
+            } finally {
+              paint.delete();
+              filter?.delete();
+            }
+            stack.push({ kind: "layer", saveCount, maskedFilter, ...(cmd.mask === undefined ? {} : { mask: cmd.mask }) });
             break;
           }
           case "pop-layer": {
-            const entry = stack[stack.length - 1];
-            if (entry !== undefined && entry.kind === "layer") closeLayer(entry);
+            if (!stack.some(entry => entry.kind === "layer")) break;
+            while (stack.at(-1)?.kind === "clip") closeEntry(stack.pop()!);
+            const entry = stack.pop();
+            if (entry !== undefined) closeEntry(entry);
             break;
           }
           default:
-            this.#draw(currentCanvas(), cmd);
+            this.#draw(base, cmd);
         }
       }
-      // Composite any unbalanced open layers (same defensive close as the oracle).
-      while (stack.length > 0) {
-        const entry = stack[stack.length - 1] as StackEntry;
-        if (entry.kind !== "layer") {
-          entry.canvas.restore();
-          stack.pop();
-          continue;
-        }
-        closeLayer(entry);
-      }
+      while (stack.length > 0) closeEntry(stack.pop()!);
 
       const out = base.readPixels(0, 0, {
         width: w,
@@ -382,7 +392,7 @@ export class SkiaBackend implements PaintBackend {
         this.#fillRect(cv, cmd.rect, cmd.fill, cmd.radius !== undefined ? Number(cmd.radius) : 0);
         return;
       case "border":
-        this.#fillBorder(cv, cmd.rect, cmd.edges);
+        this.#fillBorder(cv, cmd.rect, cmd.edges, cmd.radius !== undefined ? Number(cmd.radius) : 0);
         return;
       case "text":
         this.#drawText(cv, cmd);
@@ -397,10 +407,9 @@ export class SkiaBackend implements PaintBackend {
         this.#drawTile(cv, cmd);
         return;
       case "linear-gradient":
-        this.#drawLinearGradient(cv, cmd);
-        return;
       case "radial-gradient":
-        this.#drawRadialGradient(cv, cmd);
+      case "conic-gradient":
+        this.#drawGradient(cv, cmd);
         return;
       case "push-clip":
       case "pop-clip":
@@ -410,56 +419,46 @@ export class SkiaBackend implements PaintBackend {
     }
   }
 
-  #drawLinearGradient(cv: Canvas, cmd: Extract<PaintCmd, { op: "linear-gradient" }>): void {
-    const x0 = Number(cmd.rect.x);
-    const y0 = Number(cmd.rect.y);
-    const w = Number(cmd.rect.width);
-    const h = Number(cmd.rect.height);
-    if (!(w > 0) || !(h > 0) || cmd.stops.length === 0) return;
-    const rad = (cmd.angle * Math.PI) / 180;
-    const horizontal = Math.abs(Math.sin(rad)) >= Math.abs(Math.cos(rad));
-    const count = Math.max(1, Math.ceil(horizontal ? w : h));
-    for (let i = 0; i < count; i += 1) {
-      const strip = horizontal
-        ? { x: x0 + i, y: y0, width: 1, height: h }
-        : { x: x0, y: y0 + i, width: w, height: 1 };
-      const t = gradientT(
-        strip.x + strip.width / 2,
-        strip.y + strip.height / 2,
-        x0,
-        y0,
-        w,
-        h,
-        cmd.angle,
-      );
-      this.#fillRect(
-        cv,
-        { x: strip.x as Rect["x"], y: strip.y as Rect["y"], width: strip.width as Rect["width"], height: strip.height as Rect["height"] },
-        gradientColor(cmd.stops, t),
-        0,
-      );
-    }
+  #drawGradient(cv: Canvas, cmd: GradientCommand): void {
+    const area = cmd.pattern?.area ?? cmd.rect;
+    const radius = cmd.pattern?.radius ?? 0;
+    this.#drawSampled(cv, area, radius, createGradientSampler(cmd));
   }
 
-  #drawRadialGradient(cv: Canvas, cmd: Extract<PaintCmd, { op: "radial-gradient" }>): void {
-    const x0 = Number(cmd.rect.x);
-    const y0 = Number(cmd.rect.y);
-    const w = Number(cmd.rect.width);
-    const h = Number(cmd.rect.height);
-    if (!(w > 0) || !(h > 0) || cmd.stops.length === 0) return;
-    const cols = Math.max(1, Math.ceil(w));
-    const rows = Math.max(1, Math.ceil(h));
-    for (let row = 0; row < rows; row += 1) {
-      for (let col = 0; col < cols; col += 1) {
-        const cellX = x0 + col;
-        const cellY = y0 + row;
-        this.#fillRect(
-          cv,
-          { x: cellX as Rect["x"], y: cellY as Rect["y"], width: 1 as Rect["width"], height: 1 as Rect["height"] },
-          gradientColor(cmd.stops, radialT(cellX + 0.5, cellY + 0.5, x0, y0, w, h)),
-          0,
-        );
+  #drawSampled(cv: Canvas, area: Rect, radius: number, sample: (x: number, y: number) => Color): void {
+    const ck = this.#ck;
+    const inverse = inverseCanvasMatrix(cv);
+    if (inverse === null) return;
+    const [a, b, c, d, e, f] = inverse;
+    cv.save();
+    try {
+      if (radius > 0) cv.clipRRect(toRRect(ck, area, radius), ck.ClipOp.Intersect, true);
+      else cv.clipRect(toRect(area), ck.ClipOp.Intersect, true);
+      const [left = 0, top = 0, right = 0, bottom = 0] = cv.getDeviceClipBounds();
+      const width = right - left;
+      const height = bottom - top;
+      if (width <= 0 || height <= 0) return;
+      const pixels = new Uint8ClampedArray(width * height * 4);
+      let offset = 0;
+      for (let y = top; y < bottom; y += 1) {
+        const rowX = c * (y + 0.5) + e;
+        const rowY = d * (y + 0.5) + f;
+        for (let x = left; x < right; x += 1) {
+          const color = sample(a * (x + 0.5) + rowX, b * (x + 0.5) + rowY);
+          pixels[offset++] = color.r;
+          pixels[offset++] = color.g;
+          pixels[offset++] = color.b;
+          pixels[offset++] = color.a * 255;
+        }
       }
+      cv.concat(toSkiaMatrix(inverse));
+      this.#drawImage(cv, {
+        op: "image",
+        rect: { x: px(left), y: px(top), width: px(width), height: px(height) },
+        src: { width, height, pixels }, sampling: "nearest",
+      });
+    } finally {
+      cv.restore();
     }
   }
 
@@ -480,11 +479,51 @@ export class SkiaBackend implements PaintBackend {
   }
 
   /** Four solid edge fills — the oracle's border semantics. */
-  #fillBorder(cv: Canvas, rect: Rect, edges: Edges<BorderSide>): void {
+  #fillBorder(cv: Canvas, rect: Rect, edges: Edges<BorderSide>, radius = 0): void {
     const x0 = Number(rect.x);
     const y0 = Number(rect.y);
     const x1 = x0 + Number(rect.width);
     const y1 = y0 + Number(rect.height);
+    const triangles = radius === 0 ? borderTriangles(x0, y0, x1, y1, edges) : undefined;
+    if (triangles !== undefined) {
+      for (const { ax, ay, bx, by, cx, cy, side } of triangles) {
+        const paint = new this.#ck.Paint();
+        const builder = new this.#ck.PathBuilder();
+        builder.moveTo(ax, ay).lineTo(bx, by).lineTo(cx, cy).close();
+        const path = builder.detach();
+        try {
+          paint.setColor(toColor4f(this.#ck, side.color));
+          paint.setAntiAlias(true);
+          cv.drawPath(path, paint);
+        } finally {
+          path.delete();
+          builder.delete();
+          paint.delete();
+        }
+      }
+      return;
+    }
+    let clipped = false;
+    if (radius > 0) {
+      // Rounded border ring: clip to the outer rrect minus the inner one.
+      const t = Number(edges.top.width);
+      const r = Number(edges.right.width);
+      const b = Number(edges.bottom.width);
+      const l = Number(edges.left.width);
+      cv.save();
+      clipped = true;
+      cv.clipRRect(toRRect(this.#ck, rect, radius), this.#ck.ClipOp.Intersect, true);
+      const innerR = Math.max(0, radius - Math.max(t, r, b, l));
+      if (innerR > 0) {
+        const inner: Rect = {
+          x: px(x0 + l),
+          y: px(y0 + t),
+          width: px(Math.max(0, x1 - x0 - l - r)),
+          height: px(Math.max(0, y1 - y0 - t - b)),
+        };
+        cv.clipRRect(toRRect(this.#ck, inner, innerR), this.#ck.ClipOp.Difference, true);
+      }
+    }
     const edge = (
       side: BorderSide,
       ex0: number,
@@ -511,6 +550,7 @@ export class SkiaBackend implements PaintBackend {
     edge(edges.bottom, x0, y1 - b, x1, y1);
     edge(edges.left, x0, y0, x0 + l, y1);
     edge(edges.right, x1 - r, y0, x1, y1);
+    if (clipped) cv.restore();
   }
 
   /**
@@ -518,8 +558,7 @@ export class SkiaBackend implements PaintBackend {
    * REAL `(faceIndex, glyphId)` pair — the shaper's output (RFC 0002). Glyphs
    * are grouped into per-face runs (one `Font`/`Typeface` each) and drawn at
    * `at` + offset + ascent — `offset` is the pen position HarfBuzz produced,
-   * already in CSS-pixel space. `fontWeight ≥ 500` sets `setEmbolden` — the
-   * same fake-bold band the coverage oracle applies.
+   * already in CSS-pixel space.
    */
   #drawText(cv: Canvas, cmd: Extract<PaintCmd, { op: "text" }>): void {
     const fontSize = Number(cmd.fontSize);
@@ -536,8 +575,9 @@ export class SkiaBackend implements PaintBackend {
       paint.setAntiAlias(true);
       const atX = Number(cmd.at.x);
       const atY = Number(cmd.at.y);
-      const ascentPx = this.#ascentEm * fontSize;
+      const ascentPx = (cmd.ascentEm ?? this.#ascentEm) * fontSize;
       let runFace: FontFace | null = null;
+      let runRotation: 90 | -90 | undefined;
       let gids: number[] = [];
       let positions: number[] = [];
       const flush = (): void => {
@@ -546,13 +586,24 @@ export class SkiaBackend implements PaintBackend {
         if (typeface !== null) {
           const font: Font = new ck.Font(typeface, fontSize);
           try {
+            font.setSubpixel(true);
             if (needsSyntheticBold(weight, runFace.weight, synthAllowed)) {
               font.setEmbolden(true);
             }
             if (needsSyntheticItalic(cmd.fontStyle, cmd.synthesizeStyle !== false, runFace.italic === true)) {
               font.setSkewX(-0.2);
             }
-            cv.drawGlyphs(gids, positions, 0, 0, font, paint);
+            if (runRotation === undefined) {
+              cv.drawGlyphs(gids, positions, 0, 0, font, paint);
+            } else {
+              cv.save();
+              try {
+                cv.rotate(runRotation, 0, 0);
+                cv.drawGlyphs(gids, positions, 0, 0, font, paint);
+              } finally {
+                cv.restore();
+              }
+            }
           } finally {
             font.delete();
           }
@@ -563,16 +614,85 @@ export class SkiaBackend implements PaintBackend {
       for (const glyph of cmd.glyphs) {
         const face = this.#faces[glyph.faceIndex];
         if (face === undefined) continue; // table slot missing — nothing to draw.
-        if (face !== runFace) {
+        const cellX = atX + Number(glyph.offset.x);
+        const cellY = atY + Number(glyph.offset.y);
+        if (face.hasColorGlyphs === true) {
+          const raster = this.#glyphSource?.raster(glyph.faceIndex, glyph.glyphId, fontSize, {
+            variations: glyph.variations, foreground: cmd.fill, palette: cmd.fontPalette,
+          });
+          if (raster?.rgba !== undefined) {
+            flush();
+            if (raster.width === 0 || raster.height === 0) continue;
+            const origin = glyph.rotation === undefined ? { x: cellX, y: cellY + ascentPx }
+              : rotatedGlyphOrigin(cellX, cellY, fontSize, ascentPx, glyph.advance, glyph.rotation);
+            const bitmap = glyph.rotation === undefined ? raster : rotateGlyphRaster(raster, glyph.rotation);
+            const { width, height, left, top } = bitmap;
+            this.#drawImage(cv, {
+              op: "image", src: { width, height, pixels: bitmap.rgba! },
+              rect: { x: px(Math.round(origin.x + left)), y: px(Math.round(origin.y - top)), width: px(width), height: px(height) },
+            }, cmd.fill.a);
+            continue;
+          }
+        }
+        if (glyph.variations !== undefined && glyph.variations.length > 0) {
+          flush();
+          const origin = glyph.rotation === undefined ? { x: cellX, y: cellY + ascentPx }
+            : rotatedGlyphOrigin(cellX, cellY, fontSize, ascentPx, glyph.advance, glyph.rotation);
+          this.#drawVariedGlyph(cv, paint, cmd, glyph, face, origin.x, origin.y);
+          continue;
+        }
+        if (face !== runFace || glyph.rotation !== runRotation) {
           flush();
           runFace = face;
+          runRotation = glyph.rotation;
         }
         gids.push(glyph.glyphId);
-        positions.push(atX + Number(glyph.offset.x), atY + ascentPx + Number(glyph.offset.y));
+        if (glyph.rotation === undefined) {
+          positions.push(cellX, cellY + ascentPx);
+        } else {
+          const origin = rotatedGlyphOrigin(cellX, cellY, fontSize, ascentPx, glyph.advance, glyph.rotation);
+          if (glyph.rotation === 90) positions.push(origin.y, -origin.x);
+          else positions.push(-origin.y, origin.x);
+        }
       }
       flush();
     } finally {
       paint.delete();
+    }
+  }
+
+  #drawVariedGlyph(
+    cv: Canvas, paint: Paint, command: Extract<PaintCmd, { op: "text" }>, glyph: Glyph, face: FontFace, x: number, y: number,
+  ): void {
+    const font = hbFontInstance(face, glyph.variations);
+    if (font === undefined) return;
+    const builder = new this.#ck.PathBuilder();
+    for (const { type, values } of font.glyphToJson(glyph.glyphId)) {
+      if (type === "M") builder.moveTo(values[0]!, values[1]!);
+      else if (type === "L") builder.lineTo(values[0]!, values[1]!);
+      else if (type === "Q") builder.quadTo(values[0]!, values[1]!, values[2]!, values[3]!);
+      else if (type === "C") builder.cubicTo(values[0]!, values[1]!, values[2]!, values[3]!, values[4]!, values[5]!);
+      else if (type === "Z") builder.close();
+    }
+    const path = builder.detach();
+    const scale = command.fontSize / face.unitsPerEm;
+    cv.save();
+    try {
+      cv.translate(x, y);
+      if (glyph.rotation !== undefined) cv.rotate(glyph.rotation, 0, 0);
+      cv.scale(scale, -scale);
+      if (needsSyntheticItalic(command.fontStyle, command.synthesizeStyle !== false, variationItalic(face, glyph.variations) === true)) {
+        cv.concat([1, 0.2, 0, 0, 1, 0, 0, 0, 1]);
+      }
+      cv.drawPath(path, paint);
+      if (needsSyntheticBold(command.fontWeight, variationWeight(face, glyph.variations), command.synthesizeBold !== false)) {
+        cv.translate(1 / scale, 0);
+        cv.drawPath(path, paint);
+      }
+    } finally {
+      cv.restore();
+      path.delete();
+      builder.delete();
     }
   }
 
@@ -590,33 +710,53 @@ export class SkiaBackend implements PaintBackend {
     }
   }
 
-  #drawImage(cv: Canvas, cmd: Extract<PaintCmd, { op: "image" }>): void {
-    const src = cmd.src;
+  #makeImage(src: DecodedImage, linear: boolean): SkImage | null {
+    const ck = this.#ck;
+    const rgba = new Uint8Array(src.pixels.buffer, src.pixels.byteOffset, src.pixels.byteLength);
+    let pixels = rgba;
+    if (linear) {
+      for (let offset = 0; offset < rgba.length; offset += 4) {
+        const alpha = rgba[offset + 3]!;
+        if (alpha === 255) continue;
+        if (pixels === rgba) pixels = rgba.slice();
+        pixels[offset] = Math.round(rgba[offset]! * alpha / 255);
+        pixels[offset + 1] = Math.round(rgba[offset + 1]! * alpha / 255);
+        pixels[offset + 2] = Math.round(rgba[offset + 2]! * alpha / 255);
+      }
+    }
+    return ck.MakeImage({
+      width: src.width, height: src.height, colorType: ck.ColorType.RGBA_8888,
+      alphaType: linear ? ck.AlphaType.Premul : ck.AlphaType.Unpremul, colorSpace: ck.ColorSpace.SRGB,
+    }, pixels, src.width * 4);
+  }
+
+  #drawImage(cv: Canvas, cmd: Extract<PaintCmd, { op: "image" }>, opacity = 1): void {
+    const linear = cmd.sampling === "linear";
+    const crop = linear ? undefined : cmd.srcRect;
+    const [a, c, , b, d] = cv.getTotalMatrix();
+    const src = linear ? minifyImage(cropDecoded(cmd.src, cmd.srcRect),
+      cmd.rect.width * Math.hypot(a!, b!), cmd.rect.height * Math.hypot(c!, d!)) : cmd.src;
     if (src.width <= 0 || src.height <= 0) return;
     const ck = this.#ck;
-    const img = ck.MakeImage(
-      { width: src.width, height: src.height, colorType: ck.ColorType.RGBA_8888, alphaType: ck.AlphaType.Unpremul, colorSpace: ck.ColorSpace.SRGB },
-      new Uint8Array(src.pixels.buffer, src.pixels.byteOffset, src.pixels.byteLength),
-      src.width * 4,
-    );
+    const img = this.#makeImage(src, linear);
     if (img === null) {
       throw new Error(`SkiaBackend: MakeImage failed for ${src.width}x${src.height} image`);
     }
     const paint = new ck.Paint();
     try {
       paint.setAntiAlias(true);
+      paint.setAlphaf(opacity);
       const radius = cmd.radius !== undefined ? Number(cmd.radius) : 0;
       if (radius > 0) {
         cv.save();
         cv.clipRRect(toRRect(ck, cmd.rect, radius), ck.ClipOp.Intersect, true);
       }
-      cv.drawImageRect(
-        img,
-        [0, 0, src.width, src.height],
-        toRect(cmd.rect),
-        paint,
-        true, // fastSample: nearest — the oracle's blit semantics.
-      );
+      const sx = crop !== undefined ? Number(crop.x) : 0;
+      const sy = crop !== undefined ? Number(crop.y) : 0;
+      const sw = crop !== undefined ? Number(crop.width) : src.width;
+      const sh = crop !== undefined ? Number(crop.height) : src.height;
+      cv.drawImageRectOptions(img, [sx, sy, sx + sw, sy + sh], toRect(cmd.rect),
+        linear ? ck.FilterMode.Linear : ck.FilterMode.Nearest, ck.MipmapMode.None, paint);
       if (radius > 0) cv.restore();
     } finally {
       paint.delete();
@@ -630,25 +770,30 @@ export class SkiaBackend implements PaintBackend {
    * `radius` is set). Same blit semantics as the coverage oracle's blitTiled.
    */
   #drawTile(cv: Canvas, cmd: Extract<PaintCmd, { op: "tile" }>): void {
-    const src = cmd.src;
     const tw = Number(cmd.tile.width);
     const th = Number(cmd.tile.height);
+    const src = cmd.sampling === "linear" ? minifyImage(cmd.src, tw, th) : cmd.src;
     if (src.width <= 0 || src.height <= 0 || tw <= 0 || th <= 0) return;
+    const radius = Number(cmd.radius ?? 0);
+    const [a, c, e, b, d, f] = cv.getTotalMatrix();
+    if (a !== 1 || b !== 0 || c !== 0 || d !== 1 || !Number.isInteger(e) || !Number.isInteger(f)) {
+      this.#drawSampled(cv, cmd.area, radius, imageTileSampler(cmd));
+      return;
+    }
+    const visible = localClipBounds(cv);
+    if (visible === null) return;
+    const ax = Math.max(cmd.area.x, visible.x);
+    const ay = Math.max(cmd.area.y, visible.y);
+    const ax1 = Math.min(cmd.area.x + cmd.area.width, visible.x + visible.width);
+    const ay1 = Math.min(cmd.area.y + cmd.area.height, visible.y + visible.height);
+    if (ax1 <= ax || ay1 <= ay) return;
     const ck = this.#ck;
-    const img = ck.MakeImage(
-      { width: src.width, height: src.height, colorType: ck.ColorType.RGBA_8888, alphaType: ck.AlphaType.Unpremul, colorSpace: ck.ColorSpace.SRGB },
-      new Uint8Array(src.pixels.buffer, src.pixels.byteOffset, src.pixels.byteLength),
-      src.width * 4,
-    );
+    const linear = cmd.sampling === "linear";
+    const img = this.#makeImage(src, linear);
     if (img === null) return;
     const paint = new ck.Paint();
     try {
       paint.setAntiAlias(true);
-      const ax = Number(cmd.area.x);
-      const ay = Number(cmd.area.y);
-      const ax1 = ax + Number(cmd.area.width);
-      const ay1 = ay + Number(cmd.area.height);
-      const radius = cmd.radius !== undefined ? Number(cmd.radius) : 0;
       cv.save();
       if (radius > 0) {
         cv.clipRRect(toRRect(ck, cmd.area, radius), ck.ClipOp.Intersect, true);
@@ -659,18 +804,19 @@ export class SkiaBackend implements PaintBackend {
       const oy = Number(cmd.origin.y);
       const stepX = Math.max(1, Number(cmd.step.x));
       const stepY = Math.max(1, Number(cmd.step.y));
-      const ix0 = cmd.repeatX ? Math.floor((ax - ox) / stepX) : 0;
-      const ix1 = cmd.repeatX ? Math.floor((ax1 - 1 - ox) / stepX) : 0;
-      const iy0 = cmd.repeatY ? Math.floor((ay - oy) / stepY) : 0;
-      const iy1 = cmd.repeatY ? Math.floor((ay1 - 1 - oy) / stepY) : 0;
+      const ix0 = cmd.repeatX ? Math.floor((ax - ox - tw) / stepX) + 1 : 0;
+      const ix1 = cmd.repeatX ? Math.ceil((ax1 - ox) / stepX) - 1 : 0;
+      const iy0 = cmd.repeatY ? Math.floor((ay - oy - th) / stepY) + 1 : 0;
+      const iy1 = cmd.repeatY ? Math.ceil((ay1 - oy) / stepY) - 1 : 0;
       for (let iy = iy0; iy <= iy1; iy += 1) {
         for (let ix = ix0; ix <= ix1; ix += 1) {
-          cv.drawImageRect(
+          cv.drawImageRectOptions(
             img,
             [0, 0, src.width, src.height],
             ck.XYWHRect(ox + ix * stepX, oy + iy * stepY, tw, th),
+            linear ? ck.FilterMode.Linear : ck.FilterMode.Nearest,
+            ck.MipmapMode.None,
             paint,
-            true,
           );
         }
       }

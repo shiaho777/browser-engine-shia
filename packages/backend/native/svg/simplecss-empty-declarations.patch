@@ -1,0 +1,13 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -444,6 +444,10 @@
+ 
+ fn consume_declaration<'a>(s: &mut Stream<'a>) -> Result<Declaration<'a>, Error> {
+     s.skip_spaces_and_comments()?;
++    while s.curr_byte() == Ok(b';') {
++        s.advance(1);
++        s.skip_spaces_and_comments()?;
++    }
+ 
+     // Parse name.
+ 

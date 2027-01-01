@@ -6,7 +6,9 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/index.js",
+    "./raster": "./dist/raster.js",
+    "./webgl": "./dist/webgl.js"
   },
   "scripts": {
     "build": "tsc --build",
@@ -14,5 +16,13 @@
   },
   "dependencies": {
     "@browser-engine/ir": "0.0.0"
+  },
+  "peerDependencies": {
+    "@kmamal/gl": "9.1.0"
+  },
+  "peerDependenciesMeta": {
+    "@kmamal/gl": {
+      "optional": true
+    }
   }
 }

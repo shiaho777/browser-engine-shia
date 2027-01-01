@@ -6,6 +6,7 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./png": "./dist/png.js",
     ".": "./dist/index.js"
   },
   "scripts": {

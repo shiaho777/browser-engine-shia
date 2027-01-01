@@ -36,35 +36,14 @@
  * Han / …) so a complex-script shaper is invoked per homogeneous run — the
  * standard "itemize, then shape each item" pipeline HarfBuzz expects.
  *
- * Honest bounds (kept deliberately): Bidi_Class lookup is range-table based,
- * not the full UCD (unlisted scripts default to ON, mirrored glyph
- * substitution is left to the font); the bracket-pair table covers the ASCII
- * pairs `()[]{}`; L1 (per-line trailing-whitespace level reset) is not run —
- * line breaking feeds the algorithm whole paragraphs.
- *
- * This module is part of the *layout* stage and imports ONLY the frozen IR — it
- * reaches across no stage boundary (`local/no-cross-stage-import`).
+ * This module is part of the *layout* stage and imports ONLY the frozen IR plus
+ * this stage's generated UCD tables — it reaches across no stage boundary
+ * (`local/no-cross-stage-import`).
  */
 
-/** A character's UAX #9 bidi class. */
-export type BidiClass =
-  | "L" // strong left-to-right
-  | "R" // strong right-to-left (Hebrew, Samaritan, …)
-  | "AL" // strong right-to-left Arabic (Arabic, Syriac, Thaana, …)
-  | "EN" // European number
-  | "ES" // European number separator (+ −)
-  | "ET" // European number terminator ($ % ° currency signs)
-  | "AN" // Arabic number
-  | "CS" // common number separator (, . : /)
-  | "NSM" // nonspacing mark
-  | "BN" // boundary neutral (format chars, controls)
-  | "B" // paragraph separator
-  | "S" // segment separator (tab)
-  | "WS" // whitespace
-  | "ON" // other neutral
-  | "LRE" | "RLE" | "PDF" // explicit embeddings
-  | "LRO" | "RLO" // explicit overrides
-  | "LRI" | "RLI" | "FSI" | "PDI"; // isolates
+import { bidiClass, BIDI_BRACKET_PAIRS, type BidiClass } from "@browser-engine/ir";
+
+export { bidiClass, type BidiClass };
 
 /** The base direction of a paragraph. */
 export type Direction = "ltr" | "rtl";
@@ -94,148 +73,13 @@ export interface BidiRun {
   readonly text: string;
 }
 
-// ---------------------------------------------------------------------------
-// Character classification (UAX #9 Bidi_Class, range-table approximation).
-// ---------------------------------------------------------------------------
-
-/** Whether `cp` (a code point) falls inside any `[from,to]` range. */
-function inRanges(cp: number, ranges: readonly (readonly [number, number])[]): boolean {
-  for (const [a, b] of ranges) {
-    if (cp >= a && cp <= b) return true;
-  }
-  return false;
+function isJoiningControl(character: string): boolean {
+  return character === "\u200c" || character === "\u200d";
 }
 
-/** Combining marks (Bidi_Class NSM). */
-const NSM_RANGES: readonly (readonly [number, number])[] = [
-  [0x0300, 0x036f], [0x0483, 0x0489], [0x0591, 0x05bd], [0x05bf, 0x05bf],
-  [0x05c1, 0x05c2], [0x05c4, 0x05c5], [0x05c7, 0x05c7], [0x0610, 0x061a],
-  [0x064b, 0x065f], [0x0670, 0x0670], [0x06d6, 0x06dc], [0x06df, 0x06e4],
-  [0x06e7, 0x06e8], [0x06ea, 0x06ed], [0x20d0, 0x20f0], [0xfe00, 0xfe0f],
-  [0xfe20, 0xfe2f], [0x0e31, 0x0e31], [0x0e34, 0x0e3a], [0x0e47, 0x0e4e],
-];
-
-/**
- * Boundary neutrals — zero-width/format characters dropped by rule X9.
- * U+00AD (SOFT HYPHEN), U+200B (ZERO WIDTH SPACE), U+2060/U+FEFF (word
- * joiners) are deliberately NOT here: all four carry UAX #14 semantics — shy
- * and ZWSP are conditional break opportunities, WJ forbids them — so they
- * flow through bidi as ON neutrals and the line-break stage consumes them
- * into unit boundaries (they still never reach the shaper).
- */
-const BN_POINTS: ReadonlySet<number> = new Set([
-  0x061c, 0x180e, 0x200c, 0x200d, 0x200e, 0x200f,
-  0x2061, 0x2062, 0x2063, 0x2064,
-]);
-
-/** Classify a single code point's UAX #9 bidi class (range-table subset). */
-export function bidiClass(ch: string): BidiClass {
-  const cp = ch.codePointAt(0) ?? 0;
-
-  // Explicit-format characters first — they drive the X rules.
-  switch (cp) {
-    case BIDI_CTRL.LRE: return "LRE";
-    case BIDI_CTRL.RLE: return "RLE";
-    case BIDI_CTRL.PDF: return "PDF";
-    case BIDI_CTRL.LRO: return "LRO";
-    case BIDI_CTRL.RLO: return "RLO";
-    case BIDI_CTRL.LRI: return "LRI";
-    case BIDI_CTRL.RLI: return "RLI";
-    case BIDI_CTRL.FSI: return "FSI";
-    case BIDI_CTRL.PDI: return "PDI";
-    default: break;
-  }
-
-  // Paragraph separators (B) — hard paragraph boundaries.
-  if (cp === 0x000a || cp === 0x000b || cp === 0x000c || cp === 0x000d ||
-      cp === 0x0085 || cp === 0x2028 || cp === 0x2029) {
-    return "B";
-  }
-  // Segment separator (S): tab.
-  if (cp === 0x0009) return "S";
-  // Whitespace.
-  if (cp === 0x0020 || cp === 0x00a0 || cp === 0x1680 ||
-      (cp >= 0x2000 && cp <= 0x200a) || cp === 0x202f || cp === 0x205f || cp === 0x3000) {
-    return "WS";
-  }
-  // Boundary neutrals.
-  if (BN_POINTS.has(cp) || (cp >= 0xfff9 && cp <= 0xfffb)) return "BN";
-
-  // European numbers.
-  if ((cp >= 0x0030 && cp <= 0x0039) || cp === 0x00b2 || cp === 0x00b3 || cp === 0x00b9 ||
-      (cp >= 0x2070 && cp <= 0x2079) || (cp >= 0x2080 && cp <= 0x2089) ||
-      (cp >= 0xff10 && cp <= 0xff19)) {
-    return "EN";
-  }
-  // European number separators/terminators.
-  if (cp === 0x002b || cp === 0x2212 || cp === 0xff0b) return "ES";
-  if (
-    cp === 0x0024 || cp === 0x0025 || cp === 0x0040 || (cp >= 0x00a2 && cp <= 0x00a5) ||
-    cp === 0x058f || cp === 0x060b || cp === 0x09f2 || cp === 0x09f3 || cp === 0x0e3f ||
-    cp === 0x17db || (cp >= 0x20a0 && cp <= 0x20bf) || cp === 0xfe69 || cp === 0xff04 ||
-    cp === 0xff05 || cp === 0xffe0 || cp === 0xffe1 || cp === 0xffe5 || cp === 0xffe6
-  ) {
-    return "ET";
-  }
-  // Common number separators.
-  if (
-    cp === 0x002c || cp === 0x002e || cp === 0x002f || cp === 0x003a || cp === 0x00b7 ||
-    cp === 0x060c || cp === 0x066b || cp === 0x066c || cp === 0xff0c || cp === 0xff0e ||
-    cp === 0xff0f || cp === 0xff1a
-  ) {
-    return "CS";
-  }
-  // Arabic-Indic digits.
-  if ((cp >= 0x0660 && cp <= 0x0669) || (cp >= 0x06f0 && cp <= 0x06f9)) return "AN";
-  // Arabic number signs (U+0600–0605 have Bidi_Class ET per the UCD).
-  if (cp >= 0x0600 && cp <= 0x0605) return "ET";
-
-  // Strong RTL (R): Hebrew + Samaritan + Hebrew presentation forms + RTL
-  // alphabetic plane-1 scripts (Phoenician/Imperial Aramaic/Lydian …).
-  if (
-    (cp >= 0x0590 && cp <= 0x05ff) || (cp >= 0xfb1d && cp <= 0xfb4f) ||
-    (cp >= 0x0800 && cp <= 0x083f) || (cp >= 0x10800 && cp <= 0x10fff)
-  ) {
-    return "R";
-  }
-  // Strong Arabic (AL): Arabic, Arabic Supplement/Extended, Syriac, Thaana,
-  // NKo, Mandaic + presentation forms.
-  if (
-    (cp >= 0x0600 && cp <= 0x06ff) || (cp >= 0x0750 && cp <= 0x077f) ||
-    (cp >= 0x07c0 && cp <= 0x07ff) || (cp >= 0x0840 && cp <= 0x085f) ||
-    (cp >= 0x08a0 && cp <= 0x08ff) || (cp >= 0xfb50 && cp <= 0xfdff) ||
-    (cp >= 0xfe70 && cp <= 0xfeff)
-  ) {
-    return "AL";
-  }
-  // Syriac + Thaana.
-  if ((cp >= 0x0700 && cp <= 0x074f) || (cp >= 0x0780 && cp <= 0x07bf)) return "AL";
-
-  // Nonspacing marks.
-  if (inRanges(cp, NSM_RANGES)) return "NSM";
-
-  // Strong LTR (L): Latin, Greek, Cyrillic, Indic, Thai, CJK, Hangul and the
-  // main alphabetic blocks (pragmatic coverage of the L-script space).
-  if (
-    (cp >= 0x0041 && cp <= 0x005a) || (cp >= 0x0061 && cp <= 0x007a) ||
-    (cp >= 0x00c0 && cp <= 0x02af) || (cp >= 0x02b0 && cp <= 0x02ff) ||
-    (cp >= 0x0370 && cp <= 0x058f) || // Greek, Cyrillic, Armenian
-    (cp >= 0x0900 && cp <= 0x0d7f) || // Indic blocks
-    (cp >= 0x0e00 && cp <= 0x0e7f) || // Thai, Lao
-    (cp >= 0x10a0 && cp <= 0x10ff) || // Georgian
-    (cp >= 0x1100 && cp <= 0x11ff) || // Hangul jamo
-    (cp >= 0x1e00 && cp <= 0x1eff) || // Latin extended additional
-    (cp >= 0x2e80 && cp <= 0x9fff) || // CJK
-    (cp >= 0xa000 && cp <= 0xa4ff) || // Yi
-    (cp >= 0xac00 && cp <= 0xd7af) || // Hangul syllables
-    (cp >= 0xf900 && cp <= 0xfaff) || // CJK compat ideographs
-    (cp >= 0xff21 && cp <= 0xff3a) || (cp >= 0xff41 && cp <= 0xff5a)
-  ) {
-    return "L";
-  }
-
-  // Everything else (punctuation, symbols, emoji, unlisted scripts) is neutral.
-  return "ON";
+function isLayoutControl(character: string): boolean {
+  return isJoiningControl(character) || character === "\u00ad" || character === "\u200b" ||
+    character === "\u2060" || character === "\ufeff";
 }
 
 /** Whether a bidi class is a strong right-to-left type (R or AL). */
@@ -260,15 +104,26 @@ function strongOf(cls: BidiClass): "L" | "R" | null {
  * base is LTR. An explicit `override` short-circuits the heuristic.
  */
 export function baseDirection(text: string, override?: Direction): Direction {
-  if (override !== undefined) {
-    return override;
-  }
+  return override ?? firstStrongDirection(text) ?? "ltr";
+}
+
+function firstStrongDirection(text: string): Direction | undefined {
+  let isolateDepth = 0;
   for (const ch of text) {
     const cls = bidiClass(ch);
+    if (isIsolateInitiator(cls)) {
+      isolateDepth += 1;
+      continue;
+    }
+    if (cls === "PDI") {
+      isolateDepth = Math.max(0, isolateDepth - 1);
+      continue;
+    }
+    if (isolateDepth !== 0) continue;
     if (cls === "L") return "ltr";
     if (isRtlStrong(cls)) return "rtl";
   }
-  return "ltr";
+  return undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -296,21 +151,53 @@ function bumpLevel(cur: number, even: boolean): number {
  * scan forward to the matching PDI counting only depth-1 content (nested
  * isolates' interiors are skipped); default "L" when none is found.
  */
-function isolateInnerDirection(classes: readonly BidiClass[], fsiIndex: number): "L" | "R" {
-  let depth = 1;
-  for (let i = fsiIndex + 1; i < classes.length; i += 1) {
-    const c = classes[i]!;
-    if (c === "LRI" || c === "RLI" || c === "FSI") {
-      depth += 1;
-    } else if (c === "PDI") {
-      depth -= 1;
-      if (depth === 0) break;
-    } else if (depth === 1) {
-      if (c === "L") return "L";
-      if (isRtlStrong(c)) return "R";
+function isolateInnerDirection(
+  classes: readonly BidiClass[],
+  fsiIndex: number,
+  matching: ReadonlyMap<number, number>,
+): "L" | "R" {
+  const end = matching.get(fsiIndex) ?? classes.length;
+  for (let i = fsiIndex + 1; i < end; i += 1) {
+    const type = classes[i]!;
+    if (isIsolateInitiator(type)) {
+      i = matching.get(i) ?? end;
+      continue;
     }
+    if (type === "L") return "L";
+    if (isRtlStrong(type)) return "R";
   }
   return "L";
+}
+
+function isIsolateInitiator(type: BidiClass): boolean {
+  return type === "LRI" || type === "RLI" || type === "FSI";
+}
+
+function isIsolateControl(type: BidiClass): boolean {
+  return isIsolateInitiator(type) || type === "PDI";
+}
+
+function isolateMarker(character: string): LogicalPart["isolate"] {
+  const code = character.charCodeAt(0);
+  if (code === BIDI_CTRL.PDI) return "close";
+  return code >= BIDI_CTRL.LRI && code <= BIDI_CTRL.FSI ? "open" : undefined;
+}
+
+function matchingIsolates(classes: readonly BidiClass[]): Map<number, number> {
+  const initiators: number[] = [];
+  const matching = new Map<number, number>();
+  for (const [index, type] of classes.entries()) {
+    if (isIsolateInitiator(type)) {
+      initiators.push(index);
+    } else if (type === "PDI") {
+      const initiator = initiators.pop();
+      if (initiator !== undefined) {
+        matching.set(initiator, index);
+        matching.set(index, initiator);
+      }
+    }
+  }
+  return matching;
 }
 
 interface ResolvedParagraph {
@@ -321,11 +208,15 @@ interface ResolvedParagraph {
 }
 
 /**
- * The canonical pair-matching brackets we resolve in N0 (BidiBrackets subset:
- * the three ASCII pairs — the documented honest bound).
+ * Pair-matching brackets from the UCD's BidiBrackets.txt (rule BD16) — every
+ * code point with `Bidi_Paired_Bracket_Type=Open/Close`, not an ASCII subset.
  */
-const BRACKET_OPEN = new Map<string, string>([["(", ")"], ["[", "]"], ["{", "}"]]);
-const BRACKET_CLOSE = new Map<string, string>([[")", "("], ["]", "["], ["}", "{"]]);
+const BRACKET_OPEN = new Map<number, number>();
+const BRACKET_CLOSE = new Set<number>();
+for (const [open, close] of BIDI_BRACKET_PAIRS) {
+  BRACKET_OPEN.set(open, close);
+  BRACKET_CLOSE.add(close);
+}
 
 /**
  * Resolve embedding levels for ONE paragraph (`classes`/`chars` are parallel
@@ -342,10 +233,19 @@ function resolveParagraph(
   const types: BidiClass[] = classes.slice();
   const levels = new Array<number>(n).fill(baseLevel);
   const removed = new Array<boolean>(n).fill(false);
+  const matches = matchingIsolates(classes);
 
   // ---- X rules: embeddings, overrides, isolates on a status stack ---------
   const stack: StatusFrame[] = [{ level: baseLevel, override: "neutral", isolate: false }];
   const top = (): StatusFrame => stack[stack.length - 1]!;
+  let overflowIsolates = 0;
+  let overflowEmbeddings = 0;
+  let validIsolates = 0;
+  const assign = (index: number): void => {
+    const { level, override } = top();
+    levels[index] = level;
+    if (override !== "neutral") types[index] = override;
+  };
   for (let i = 0; i < n; i += 1) {
     const cls = classes[i]!;
     switch (cls) {
@@ -356,37 +256,41 @@ function resolveParagraph(
         removed[i] = true;
         const even = cls === "LRE" || cls === "LRO";
         const newLevel = bumpLevel(top().level, even);
-        if (newLevel <= MAX_DEPTH) {
+        if (newLevel <= MAX_DEPTH && overflowIsolates === 0 && overflowEmbeddings === 0) {
           const override = cls === "LRO" ? "L" : cls === "RLO" ? "R" : "neutral";
           stack.push({ level: newLevel, override, isolate: false });
-        }
+        } else if (overflowIsolates === 0) overflowEmbeddings += 1;
         break;
       }
       case "LRI":
       case "RLI":
       case "FSI": {
-        removed[i] = true;
-        const dir = cls === "LRI" ? "L" : cls === "RLI" ? "R" : isolateInnerDirection(classes, i);
+        assign(i);
+        const dir = cls === "LRI" ? "L" : cls === "RLI" ? "R" : isolateInnerDirection(classes, i, matches);
         const newLevel = bumpLevel(top().level, dir === "L");
-        if (newLevel <= MAX_DEPTH) {
+        if (newLevel <= MAX_DEPTH && overflowIsolates === 0 && overflowEmbeddings === 0) {
           stack.push({ level: newLevel, override: "neutral", isolate: true });
-        }
+          validIsolates += 1;
+        } else overflowIsolates += 1;
         break;
       }
       case "PDI": {
-        removed[i] = true;
-        // Pop everything up to and including the nearest isolate entry.
-        for (let k = stack.length - 1; k >= 1; k -= 1) {
-          if (stack[k]!.isolate) {
-            stack.length = k;
-            break;
-          }
+        if (overflowIsolates > 0) {
+          overflowIsolates -= 1;
+        } else if (validIsolates > 0) {
+          overflowEmbeddings = 0;
+          while (!top().isolate) stack.pop();
+          stack.pop();
+          validIsolates -= 1;
         }
+        assign(i);
         break;
       }
       case "PDF": {
         removed[i] = true;
-        if (!top().isolate && stack.length > 1) {
+        if (overflowIsolates > 0) break;
+        if (overflowEmbeddings > 0) overflowEmbeddings -= 1;
+        else if (!top().isolate && stack.length > 1) {
           stack.pop();
         }
         break;
@@ -398,11 +302,7 @@ function resolveParagraph(
         break;
       }
       default: {
-        levels[i] = top().level;
-        const ov = top().override;
-        if (ov !== "neutral" && (cls === "L" || cls === "R" || cls === "AL")) {
-          types[i] = ov;
-        }
+        assign(i);
         break;
       }
     }
@@ -416,13 +316,76 @@ function resolveParagraph(
   if (kept.length === 0) {
     return { levels, removed };
   }
-  const sos: "L" | "R" = baseLevel === 1 ? "R" : "L";
+  const runs: { start: number; end: number }[] = [];
+  const firstIndexToRun = new Map<number, number>();
+  let start = 0;
+  for (let end = 1; end <= kept.length; end += 1) {
+    if (end === kept.length || levels[kept[end]!] !== levels[kept[start]!]) {
+      firstIndexToRun.set(kept[start]!, runs.length);
+      runs.push({ start, end });
+      start = end;
+    }
+  }
+  const joinedRuns = new Map<number, number>();
+  const continuations = new Set<number>();
+  for (const [runIndex, run] of runs.entries()) {
+    const index = kept[run.end - 1]!;
+    const match = matches.get(index);
+    if (!isIsolateInitiator(classes[index]!) || match === undefined) continue;
+    const next = firstIndexToRun.get(match);
+    if (next !== undefined) {
+      joinedRuns.set(runIndex, next);
+      continuations.add(next);
+    }
+  }
+  for (const [runIndex, run] of runs.entries()) {
+    if (continuations.has(runIndex)) continue;
+    const sequence = kept.slice(run.start, run.end);
+    let end = run.end;
+    let next = joinedRuns.get(runIndex);
+    while (next !== undefined) {
+      const continued = runs[next]!;
+      for (let i = continued.start; i < continued.end; i += 1) sequence.push(kept[i]!);
+      end = continued.end;
+      next = joinedRuns.get(next);
+    }
+    const embedding = levels[kept[run.start]!]!;
+    const previous = run.start === 0 ? baseLevel : levels[kept[run.start - 1]!]!;
+    const unmatchedIsolate = isIsolateInitiator(classes[kept[end - 1]!]!);
+    const following = unmatchedIsolate || end === kept.length ? baseLevel : levels[kept[end]!]!;
+    resolveSequence(chars, classes, types, sequence, embedding,
+      Math.max(embedding, previous) % 2 ? "R" : "L",
+      Math.max(embedding, following) % 2 ? "R" : "L");
+  }
+  for (const i of kept) {
+    const type = types[i]!;
+    const level = levels[i]!;
+    if (level % 2 === 0) {
+      if (type === "R") levels[i] = level + 1;
+      else if (type === "AN" || type === "EN") levels[i] = level + 2;
+    } else if (type === "L" || type === "EN" || type === "AN") {
+      levels[i] = level + 1;
+    }
+  }
+  return { levels, removed };
+}
+
+function resolveSequence(
+  chars: readonly string[],
+  classes: readonly BidiClass[],
+  types: BidiClass[],
+  kept: readonly number[],
+  embedding: number,
+  sos: "L" | "R",
+  eos: "L" | "R",
+): void {
 
   // ---- W1: NSM takes the preceding character's class ----------------------
   for (let k = 0; k < kept.length; k += 1) {
     const i = kept[k]!;
     if (types[i] === "NSM") {
-      types[i] = k === 0 ? sos : types[kept[k - 1]!]!;
+      const previous = k === 0 ? sos : types[kept[k - 1]!]!;
+      types[i] = isIsolateControl(previous) ? "ON" : previous;
     }
   }
 
@@ -437,6 +400,10 @@ function resolveParagraph(
         lastStrong = t;
       }
     }
+  }
+
+  for (const i of kept) {
+    if (types[i] === "AL") types[i] = "R";
   }
 
   // ---- W4: single ES/CS between matching digits ----------------------------
@@ -480,119 +447,96 @@ function resolveParagraph(
       const t = types[i]!;
       if (t === "EN" && lastStrong === "L") {
         types[i] = "L";
-      } else if (t === "L" || t === "R" || t === "AL" || t === "AN") {
+      } else if (t === "L" || t === "R") {
         lastStrong = t === "L" ? "L" : "R";
       }
     }
   }
 
-  // ---- N0: paired brackets --------------------------------------------------
-  {
-    const openStack: number[] = [];
-    const found: [number, number][] = [];
-    for (const i of kept) {
-      const ch = chars[i]!;
-      if (types[i] !== "ON") continue;
-      if (BRACKET_OPEN.has(ch)) {
-        openStack.push(i);
-      } else if (BRACKET_CLOSE.has(ch)) {
-        // Pop back to the matching opener of the right kind.
-        for (let k = openStack.length - 1; k >= 0; k -= 1) {
-          const o = openStack[k]!;
-          if (BRACKET_OPEN.get(chars[o]!) === ch) {
-            found.push([o, i]);
-            openStack.length = k;
-            break;
-          }
-        }
-      }
+  const embeddingType = embedding % 2 === 0 ? "L" : "R";
+  resolveBrackets(chars, classes, types, kept, embeddingType, sos);
+  let previous = sos;
+  let start = 0;
+  while (start < kept.length) {
+    const strong = strongOf(types[kept[start]!]!);
+    if (strong !== null) {
+      previous = strong;
+      start += 1;
+      continue;
     }
-    for (const [o, c] of found) {
-      const emb: "L" | "R" = levels[o]! % 2 === 1 ? "R" : "L";
-      let innerEmb = false;
-      let innerOpp = false;
-      for (const i of kept) {
-        if (i <= o || i >= c) continue;
-        const s = strongOf(types[i]!);
-        if (s === emb) innerEmb = true;
-        else if (s !== null) innerOpp = true;
-      }
-      let dir: "L" | "R" | null = null;
-      if (innerEmb) {
-        dir = emb;
-      } else if (innerOpp) {
-        // Resolve by the surrounding strongs (the N1 context rule).
-        let prev: "L" | "R" = sos;
-        for (let k = 0; k < kept.length && kept[k]! < o; k += 1) {
-          const s = strongOf(types[kept[k]!]!);
-          if (s !== null) prev = s;
-        }
-        let next: "L" | "R" = sos;
-        for (let k = kept.length - 1; k >= 0 && kept[k]! > c; k -= 1) {
-          const s = strongOf(types[kept[k]!]!);
-          if (s !== null) next = s;
-        }
-        dir = prev === next ? prev : emb;
-      }
-      if (dir !== null) {
-        types[o] = dir;
-        types[c] = dir;
+    let end = start + 1;
+    let following: "L" | "R" | null = null;
+    while (end < kept.length && (following = strongOf(types[kept[end]!]!)) === null) end += 1;
+    following ??= eos;
+    const resolved = previous === following ? previous : embeddingType;
+    for (let i = start; i < end; i += 1) types[kept[i]!] = resolved;
+    start = end;
+  }
+}
+
+function canonicalBracket(code: number): number {
+  if (code === 0x2329) return 0x3008;
+  if (code === 0x232a) return 0x3009;
+  return code;
+}
+
+function resolveBrackets(
+  chars: readonly string[],
+  classes: readonly BidiClass[],
+  types: BidiClass[],
+  indices: readonly number[],
+  embedding: "L" | "R",
+  sos: "L" | "R",
+): void {
+  const open: { position: number; close: number }[] = [];
+  const pairs: [number, number][] = [];
+  for (const [position, index] of indices.entries()) {
+    if (types[index] !== "ON") continue;
+    const code = canonicalBracket(chars[index]!.codePointAt(0)!);
+    const close = BRACKET_OPEN.get(code);
+    if (close !== undefined) {
+      if (open.length === 63) return;
+      open.push({ position, close: canonicalBracket(close) });
+    } else if (BRACKET_CLOSE.has(code)) {
+      for (let j = open.length - 1; j >= 0; j -= 1) {
+        if (open[j]!.close !== code) continue;
+        pairs.push([open[j]!.position, position]);
+        open.length = j;
+        break;
       }
     }
   }
-
-  // ---- N1/N2: neutrals between equal strongs take that direction -----------
-  {
-    let k = 0;
-    while (k < kept.length) {
-      const i = kept[k]!;
-      const t = types[i]!;
-      const s = strongOf(t);
-      if (s !== null || t === "NSM") {
-        k += 1;
-        continue;
+  pairs.sort(([a], [b]) => a - b);
+  for (const [start, end] of pairs) {
+    let opposite: "L" | "R" | null = null;
+    let direction: "L" | "R" | null = null;
+    for (let i = start + 1; i < end; i += 1) {
+      const strong = strongOf(types[indices[i]!]!);
+      if (strong === embedding) {
+        direction = strong;
+        break;
       }
-      // Neutral run [k, end): WS, S, ON and anything not resolved strong.
-      let end = k;
-      while (end + 1 < kept.length) {
-        const tt = types[kept[end + 1]!]!;
-        if (strongOf(tt) !== null) break;
-        end += 1;
-      }
-      let prev: "L" | "R" = sos;
-      for (let j = k - 1; j >= 0; j -= 1) {
-        const ss = strongOf(types[kept[j]!]!);
-        if (ss !== null) {
-          prev = ss;
+      if (strong !== null) opposite = strong;
+    }
+    if (direction === null && opposite !== null) {
+      let preceding = sos;
+      for (let i = start - 1; i >= 0; i -= 1) {
+        const strong = strongOf(types[indices[i]!]!);
+        if (strong !== null) {
+          preceding = strong;
           break;
         }
       }
-      let next: "L" | "R" = sos;
-      for (let j = end + 1; j < kept.length; j += 1) {
-        const ss = strongOf(types[kept[j]!]!);
-        if (ss !== null) {
-          next = ss;
-          break;
-        }
+      direction = preceding === opposite ? opposite : embedding;
+    }
+    if (direction === null) continue;
+    for (const position of [start, end]) {
+      types[indices[position]!] = direction;
+      for (let i = position + 1; i < indices.length && classes[indices[i]!] === "NSM"; i += 1) {
+        types[indices[i]!] = direction;
       }
-      const resolved = prev === next ? prev : (levels[i]! % 2 === 1 ? "R" : "L");
-      for (let j = k; j <= end; j += 1) types[kept[j]!] = resolved;
-      k = end + 1;
     }
   }
-
-  // ---- I1/I2: implicit levels ----------------------------------------------
-  for (const i of kept) {
-    const t = types[i]!;
-    const lev = levels[i]!;
-    if (lev % 2 === 0) {
-      if (t === "R") levels[i] = lev + 1;
-      else if (t === "AN" || t === "EN") levels[i] = lev + 2;
-    } else {
-      if (t === "L" || t === "EN" || t === "AN") levels[i] = lev + 1;
-    }
-  }
-  return { levels, removed };
 }
 
 /**
@@ -622,6 +566,35 @@ function paragraphSpans(classes: readonly BidiClass[]): {
   return { spans, breaks };
 }
 
+function isLineWhitespace(type: BidiClass): boolean {
+  return type === "WS" || isIsolateControl(type);
+}
+
+function resetLineLevels(
+  classes: readonly BidiClass[],
+  levels: number[],
+  removed: readonly boolean[],
+  baseLevel: number,
+  start: number,
+  end: number,
+): void {
+  let whitespaceStart = end;
+  for (let i = end - 1; i >= start; i -= 1) {
+    const type = classes[i]!;
+    if (type === "S" || type === "B") {
+      levels[i] = baseLevel;
+      whitespaceStart = i;
+    } else if (isLineWhitespace(type)) {
+      if (whitespaceStart === i + 1) {
+        levels[i] = baseLevel;
+        whitespaceStart = i;
+      }
+    } else if (removed[i] && whitespaceStart === i + 1) {
+      whitespaceStart = i;
+    }
+  }
+}
+
 /**
  * Resolve a per-character embedding level for `text` under base direction
  * `base` (UAX #9: X + W + N + I over each paragraph; explicit-format chars
@@ -636,24 +609,29 @@ interface ResolvedText {
   readonly levels: number[];
   /** X9/X10-removed characters (format controls + BN). */
   readonly removed: boolean[];
-  /** Paragraph-separator (B-class) indices — hard break positions. */
-  readonly breaks: readonly number[];
   /** Per-paragraph base level actually used (index = span order). */
   readonly paraBases: readonly number[];
   readonly spans: readonly ParagraphSpan[];
 }
 
 /** Shared resolver: classify, split paragraphs, resolve each. */
-function resolveText(text: string, override?: Direction): ResolvedText {
+function resolveText(text: string, override?: Direction, plaintextFallback?: Direction): ResolvedText {
   const chars = [...text];
   const classes = chars.map(bidiClass);
+  if (override !== "rtl" && (override === "ltr" || plaintextFallback !== "rtl" || classes.includes("L")) &&
+      classes.every(type => type === "L" || type === "EN" || type === "WS" || type === "ON" ||
+        type === "ES" || type === "ET" || type === "CS")) {
+    return { levels: new Array<number>(chars.length).fill(0), removed: new Array<boolean>(chars.length).fill(false),
+      paraBases: [0], spans: [{ start: 0, end: chars.length }] };
+  }
   const { spans, breaks } = paragraphSpans(classes);
   const levels = new Array<number>(chars.length).fill(0);
   const removed = new Array<boolean>(chars.length).fill(false);
   const paraBases: number[] = [];
   for (const span of spans) {
     const slice = chars.slice(span.start, span.end).join("");
-    const base = baseDirection(slice, override);
+    const base = override ?? firstStrongDirection(slice) ?? plaintextFallback ?? "ltr";
+    if (plaintextFallback !== undefined) plaintextFallback = base;
     const baseLevel = base === "rtl" ? 1 : 0;
     paraBases.push(baseLevel);
     const sub = resolveParagraph(
@@ -665,6 +643,15 @@ function resolveText(text: string, override?: Direction): ResolvedText {
       levels[span.start + i] = sub.levels[i]!;
       removed[span.start + i] = sub.removed[i]!;
     }
+    let lineStart = span.start;
+    for (let i = span.start; i < span.end; i += 1) {
+      if (chars[i] === "\u2028") {
+        levels[i] = baseLevel;
+        resetLineLevels(classes, levels, removed, baseLevel, lineStart, i);
+        lineStart = i + 1;
+      }
+    }
+    resetLineLevels(classes, levels, removed, baseLevel, lineStart, span.end);
   }
   // B characters render at their paragraph's base level and are neither
   // removed nor part of a directional run.
@@ -672,7 +659,27 @@ function resolveText(text: string, override?: Direction): ResolvedText {
     const idx = breaks[k]!;
     levels[idx] = paraBases[Math.min(k, paraBases.length - 1)]!;
   }
-  return { levels, removed, breaks, paraBases, spans };
+  return { levels, removed, paraBases, spans };
+}
+
+function levelsForLayout(chars: readonly string[], resolved: ResolvedText): readonly number[] {
+  if (!chars.some(isLayoutControl)) return resolved.levels;
+  const levels = resolved.levels.slice();
+  for (const { start, end } of resolved.spans) {
+    let preceding: number | undefined;
+    const leading: number[] = [];
+    for (let i = start; i < end; i += 1) {
+      if (!resolved.removed[i]) {
+        preceding = levels[i]!;
+        for (const control of leading) levels[control] = preceding;
+        leading.length = 0;
+      } else if (isLayoutControl(chars[i]!)) {
+        if (preceding === undefined) leading.push(i);
+        else levels[i] = preceding;
+      }
+    }
+  }
+  return levels;
 }
 
 // ---------------------------------------------------------------------------
@@ -692,6 +699,28 @@ function reverseRange<T>(arr: T[], from: number, to: number): void {
   }
 }
 
+export function reorderLine<T extends { readonly level: number }>(items: T[]): void {
+  let maxLevel = 0;
+  let minOdd = Number.POSITIVE_INFINITY;
+  for (const { level } of items) {
+    maxLevel = Math.max(maxLevel, level);
+    if (level % 2 === 1) minOdd = Math.min(minOdd, level);
+  }
+  for (let level = maxLevel; level >= minOdd; level -= 1) {
+    let start = 0;
+    while (start < items.length) {
+      if (items[start]!.level < level) {
+        start += 1;
+        continue;
+      }
+      let end = start + 1;
+      while (end < items.length && items[end]!.level >= level) end += 1;
+      reverseRange(items, start, end - 1);
+      start = end;
+    }
+  }
+}
+
 /**
  * Reorder `text` from LOGICAL into VISUAL order (UAX #9 rule L2): from the
  * highest level down to the lowest odd level, reverse every contiguous run at
@@ -702,37 +731,25 @@ function reverseRange<T>(arr: T[], from: number, to: number): void {
  */
 export function reorderVisual(text: string, override?: Direction): string {
   const chars = [...text];
-  if (chars.length === 0) {
-    return "";
-  }
-  const { levels, removed } = resolveText(text, override);
-  const keptIdx: number[] = [];
-  for (let i = 0; i < chars.length; i += 1) {
-    if (!removed[i]) keptIdx.push(i);
-  }
-  const maxLevel = keptIdx.reduce((m, i) => Math.max(m, levels[i]!), 0);
-  let minOdd = Number.POSITIVE_INFINITY;
-  for (const i of keptIdx) {
-    if (levels[i]! % 2 === 1) minOdd = Math.min(minOdd, levels[i]!);
-  }
-  const order = keptIdx.slice();
-  const lvl = keptIdx.map((i) => levels[i]!);
-  if (Number.isFinite(minOdd)) {
-    for (let level = maxLevel; level >= minOdd; level -= 1) {
-      let i = 0;
-      while (i < order.length) {
-        if (lvl[i]! >= level) {
-          let j = i;
-          while (j < order.length && lvl[j]! >= level) j += 1;
-          reverseRange(order, i, j - 1);
-          i = j;
-        } else {
-          i += 1;
-        }
+  const { levels, removed, spans } = resolveText(text, override);
+  const paragraphs: string[] = [];
+  for (const { start, end } of spans) {
+    const line: { text: string; level: number }[] = [];
+    const flush = (separator: string): void => {
+      reorderLine(line);
+      paragraphs.push(line.map(({ text }) => text).join("") + separator);
+      line.length = 0;
+    };
+    for (let i = start; i < end; i += 1) {
+      if (chars[i] === "\u2028") flush("\u2028");
+      else if (!removed[i]) {
+        const character = chars[i]!;
+        line.push({ text: isolateMarker(character) === undefined ? character : "", level: levels[i]! });
       }
     }
+    flush(chars[end] ?? "");
   }
-  return order.map((i) => chars[i]!).join("");
+  return paragraphs.join("");
 }
 
 // ---------------------------------------------------------------------------
@@ -747,11 +764,12 @@ export function reorderVisual(text: string, override?: Direction): string {
  * cover the source contiguously, but contribute no text.
  */
 export function bidiRuns(text: string, override?: Direction): readonly BidiRun[] {
+  if (text.length === 0) return [];
+  if (override !== "rtl" && /^[\x20-\x7e]+$/.test(text)) return [{ start: 0, end: text.length, level: 0, text }];
   const chars = [...text];
-  if (chars.length === 0) {
-    return [];
-  }
-  const { levels, removed } = resolveText(text, override);
+  const resolved = resolveText(text, override);
+  const { removed } = resolved;
+  const levels = levelsForLayout(chars, resolved);
 
   const runs: BidiRun[] = [];
   let start = 0;
@@ -763,7 +781,7 @@ export function bidiRuns(text: string, override?: Direction): readonly BidiRun[]
         level: levels[start]!,
         text: chars
           .slice(start, i)
-          .filter((_, k) => !removed[start + k])
+          .filter((character, k) => (!removed[start + k] || isJoiningControl(character)) && isolateMarker(character) === undefined)
           .join(""),
       });
       start = i;
@@ -780,29 +798,9 @@ export function bidiRuns(text: string, override?: Direction): readonly BidiRun[]
  * sequence (RFC 0002); runs with even levels are already left-to-right.
  */
 export function bidiVisualRuns(text: string, override?: Direction): readonly BidiRun[] {
-  const runs = bidiRuns(text, override);
-  if (runs.length <= 1) return runs;
-  const order = runs.slice();
-  const maxLevel = runs.reduce((m, r) => Math.max(m, r.level), 0);
-  let minOdd = Number.POSITIVE_INFINITY;
-  for (const r of runs) {
-    if (r.level % 2 === 1) minOdd = Math.min(minOdd, r.level);
-  }
-  if (!Number.isFinite(minOdd)) return runs;
-  for (let level = maxLevel; level >= minOdd; level -= 1) {
-    let i = 0;
-    while (i < order.length) {
-      if (order[i]!.level >= level) {
-        let j = i;
-        while (j < order.length && order[j]!.level >= level) j += 1;
-        order.splice(i, j - i, ...order.slice(i, j).reverse());
-        i = j;
-      } else {
-        i += 1;
-      }
-    }
-  }
-  return order;
+  const runs = bidiRuns(text, override).slice();
+  reorderLine(runs);
+  return runs;
 }
 
 // ---------------------------------------------------------------------------
@@ -844,98 +842,118 @@ export function visualOrderParts(
   pieces: readonly BidiPiece[],
   baseOverride?: Direction,
 ): readonly VisualPart[] {
-  const text = pieces.map((p) => p.text).join("");
-  const chars = [...text];
-  if (chars.length === 0) return [];
-  const owners = new Array<number>(chars.length).fill(0);
-  {
-    let at = 0;
-    for (let p = 0; p < pieces.length; p += 1) {
-      const len = [...pieces[p]!.text].length;
-      owners.fill(p, at, at + len);
-      at += len;
-    }
-  }
-  const classes = chars.map(bidiClass);
-  const { spans, breaks } = paragraphSpans(classes);
-  const breakSet = new Set(breaks);
-
   const out: VisualPart[] = [];
-  for (const span of spans) {
-    const slice = chars.slice(span.start, span.end).join("");
-    const base = baseDirection(slice, baseOverride);
-    const baseLevel = base === "rtl" ? 1 : 0;
-    const sub = resolveParagraph(
-      chars.slice(span.start, span.end),
-      classes.slice(span.start, span.end),
-      baseLevel,
-    );
-
-    // Stream-order kept indices of this paragraph.
-    const kept: number[] = [];
-    for (let i = 0; i < sub.levels.length; i += 1) {
-      if (!sub.removed[i]) kept.push(span.start + i);
+  let runs: { level: number; parts: VisualPart[] }[] = [];
+  const flush = (): void => {
+    reorderLine(runs);
+    for (const run of runs) out.push(...run.parts);
+    runs = [];
+  };
+  for (const part of logicalOrderParts(pieces, baseOverride)) {
+    const { owner, level, text, hardBreak, isolate } = part;
+    if (hardBreak) {
+      flush();
+      out.push({ owner, level, text, hardBreak });
+      continue;
     }
-    if (kept.length > 0) {
-      // Level runs (logical order).
-      const runs: { level: number; idx: number[] }[] = [];
-      let rStart = 0;
-      for (let i = 1; i <= kept.length; i += 1) {
-        if (
-          i === kept.length ||
-          sub.levels[kept[i]! - span.start] !== sub.levels[kept[rStart]! - span.start]
-        ) {
-          runs.push({ level: sub.levels[kept[rStart]! - span.start]!, idx: kept.slice(rStart, i) });
-          rStart = i;
-        }
-      }
-      // L2 reorder of the runs.
-      const order = runs.slice();
-      const maxLevel = runs.reduce((m, r) => Math.max(m, r.level), 0);
-      let minOdd = Number.POSITIVE_INFINITY;
-      for (const r of runs) {
-        if (r.level % 2 === 1) minOdd = Math.min(minOdd, r.level);
-      }
-      if (Number.isFinite(minOdd)) {
-        for (let level = maxLevel; level >= minOdd; level -= 1) {
-          let i = 0;
-          while (i < order.length) {
-            if (order[i]!.level >= level) {
-              let j = i;
-              while (j < order.length && order[j]!.level >= level) j += 1;
-              order.splice(i, j - i, ...order.slice(i, j).reverse());
-              i = j;
-            } else {
-              i += 1;
-            }
-          }
-        }
-      }
-      // Emit per-owner fragments within each run (visual order).
-      for (const run of order) {
-        let s = 0;
-        for (let i = 1; i <= run.idx.length; i += 1) {
-          if (i === run.idx.length || owners[run.idx[i]!] !== owners[run.idx[s]!]) {
-            out.push({
-              owner: owners[run.idx[s]!]!,
-              level: run.level,
-              text: run.idx
-                .slice(s, i)
-                .map((ci) => chars[ci]!)
-                .join(""),
-            });
-            s = i;
-          }
-        }
-      }
-    }
-    // A B-class character directly after this span emits a hard break.
-    const bIdx = span.end;
-    if (bIdx < chars.length && breakSet.has(bIdx)) {
-      out.push({ owner: owners[bIdx]!, level: baseLevel, text: "", hardBreak: true });
+    const last = runs.at(-1);
+    if (last?.level === level) {
+      if (isolate === undefined) last.parts.push({ owner, level, text });
+    } else {
+      runs.push({ level, parts: isolate === undefined ? [{ owner, level, text }] : [] });
     }
   }
+  flush();
   return out;
+}
+
+export interface LogicalPart extends VisualPart {
+  readonly baseLevel: number;
+  readonly isolate?: "open" | "close";
+}
+
+export function simpleLtrText(text: string): boolean {
+  return /^[\x20-\x7e\u00c0-\u02af\u2010-\u2027\u3000-\u303f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3\uff01-\uff60\ufffc]*$/.test(text);
+}
+
+export function logicalOrderParts(
+  pieces: readonly BidiPiece[],
+  baseOverride?: Direction,
+  plaintextFallback?: Direction,
+): readonly LogicalPart[] {
+  if (baseOverride !== "rtl" && (baseOverride === "ltr" || plaintextFallback !== "rtl") &&
+      pieces.every(piece => simpleLtrText(piece.text) || /^[\t\n\r\x20-\x7e]*$/.test(piece.text))) {
+    const plain: LogicalPart[] = [];
+    for (let owner = 0; owner < pieces.length; owner++) {
+      const text = pieces[owner]!.text;
+      if (!text.length) continue;
+      if (!/[\r\n]/.test(text)) {
+        plain.push({ owner, level: 0, baseLevel: 0, text });
+        continue;
+      }
+      let start = 0;
+      for (let end = 0; end < text.length; end++) {
+        const code = text.charCodeAt(end);
+        if (code !== 10 && code !== 13) continue;
+        if (end > start) plain.push({ owner, level: 0, baseLevel: 0, text: text.slice(start, end) });
+        plain.push({ owner, level: 0, baseLevel: 0, text: "", hardBreak: true });
+        start = end + 1;
+      }
+      if (start < text.length) plain.push({ owner, level: 0, baseLevel: 0, text: text.slice(start) });
+    }
+    return plain;
+  }
+  const text = pieces.map(({ text }) => text).join("");
+  if (text === "") return [];
+  const chars = [...text];
+  const resolved = resolveText(text, baseOverride, plaintextFallback);
+  const { removed, spans, paraBases } = resolved;
+  const levels = levelsForLayout(chars, resolved);
+  const owners = new Array<number>(chars.length);
+  let at = 0;
+  for (const [owner, piece] of pieces.entries()) {
+    const end = at + [...piece.text].length;
+    owners.fill(owner, at, end);
+    at = end;
+  }
+
+  const parts: LogicalPart[] = [];
+  for (const [paragraph, span] of spans.entries()) {
+    const baseLevel = paraBases[paragraph]!;
+    let owner = -1;
+    let level = baseLevel;
+    let content = "";
+    for (let i = span.start; i < span.end; i += 1) {
+      if (removed[i] && !isLayoutControl(chars[i]!)) continue;
+      const nextOwner = owners[i]!;
+      const nextLevel = levels[i]!;
+      if (chars[i] === "\u2028") {
+        if (content !== "") parts.push({ owner, level, text: content, baseLevel });
+        parts.push({ owner: nextOwner, level: baseLevel, text: "", hardBreak: true, baseLevel });
+        content = "";
+        continue;
+      }
+      const isolate = isolateMarker(chars[i]!);
+      if (isolate !== undefined) {
+        if (content !== "") parts.push({ owner, level, text: content, baseLevel });
+        parts.push({ owner: nextOwner, level: nextLevel, text: "", baseLevel, isolate });
+        content = "";
+        continue;
+      }
+      if (owner !== nextOwner || level !== nextLevel) {
+        if (content !== "") parts.push({ owner, level, text: content, baseLevel });
+        owner = nextOwner;
+        level = nextLevel;
+        content = "";
+      }
+      content += chars[i]!;
+    }
+    if (content !== "") parts.push({ owner, level, text: content, baseLevel });
+    if (span.end < chars.length) {
+      parts.push({ owner: owners[span.end]!, level: baseLevel, text: "", hardBreak: true, baseLevel });
+    }
+  }
+  return parts;
 }
 
 // ---------------------------------------------------------------------------
@@ -943,7 +961,7 @@ export function visualOrderParts(
 // ---------------------------------------------------------------------------
 
 /** A recognised script for itemization (a pragmatic subset). */
-export type Script = "latin" | "arabic" | "hebrew" | "han" | "common";
+export type Script = "latin" | "arabic" | "hebrew" | "han" | "bopomofo" | "common";
 
 /** One contiguous run of a single script, in logical order. */
 export interface ScriptRun {
@@ -955,7 +973,10 @@ export interface ScriptRun {
 
 /** Classify a code point's script (pragmatic subset; `common` for shared chars). */
 export function scriptOf(ch: string): Script {
-  const cp = ch.codePointAt(0) ?? 0;
+  return scriptForCodePoint(ch.codePointAt(0) ?? 0);
+}
+
+function scriptForCodePoint(cp: number): Script {
   if (
     (cp >= 0x0600 && cp <= 0x06ff) ||
     (cp >= 0x0750 && cp <= 0x077f) ||
@@ -965,6 +986,7 @@ export function scriptOf(ch: string): Script {
     return "arabic";
   }
   if (cp >= 0x0590 && cp <= 0x05ff) return "hebrew";
+  if ((cp >= 0x3100 && cp <= 0x312f) || (cp >= 0x31a0 && cp <= 0x31bf)) return "bopomofo";
   if (cp >= 0x2e80 && cp <= 0x9fff) return "han";
   if (
     (cp >= 0x0041 && cp <= 0x005a) ||
@@ -1023,6 +1045,7 @@ const OT_SCRIPT_TAG: Record<Script, string> = {
   arabic: "Arab",
   hebrew: "Hebr",
   han: "Hani",
+  bopomofo: "Bopo",
   common: "Zyyy",
 };
 
@@ -1032,6 +1055,16 @@ const OT_SCRIPT_TAG: Record<Script, string> = {
  * this to the shaper alongside the run's direction (RFC 0002).
  */
 export function runScriptTag(text: string): string {
-  const s = firstNonCommon([...text]);
-  return OT_SCRIPT_TAG[s ?? "common"];
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 128) {
+      if ((code | 32) >= 97 && (code | 32) <= 122) return OT_SCRIPT_TAG.latin;
+      continue;
+    }
+    const point = text.codePointAt(i)!;
+    const script = scriptForCodePoint(point);
+    if (script !== "common") return OT_SCRIPT_TAG[script];
+    if (point > 0xffff) i++;
+  }
+  return OT_SCRIPT_TAG.common;
 }
