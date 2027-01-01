@@ -986,6 +986,21 @@ export function compileStyleReader(dom: DomTree, index: RuleIndex, viewport: Vie
         }
       }
       if (parent && staticElements && node.parent !== dom.root && node.shadow === undefined && isHtmlElement(node)) {
+        const rows = siblingStyles.get(cache);
+        if (rows && rows.parent === node.parent && rows.tag === node.tag && rows.inherited === parent &&
+            rows.index === index && rows.options === options && rows.layers === layers && rows.viewport === viewport &&
+            rows.epoch === options.styleEpoch?.(node.parent) && rows.siblings === dom.nodes.get(node.parent)?.children &&
+            !hasPseudoCandidates(index, node)) {
+          const key = index.rowKey(node);
+          const variant = key !== null && rows.variants.get(key);
+          if (variant && variant.pattern) {
+            const hit = variant.styles[variant.pattern(node)];
+            if (hit) {
+              cache.set(id, hit);
+              return hit;
+            }
+          }
+        }
         const group = repeatedStyles.get(cache);
         if (group && group.index === index && group.options === options && group.layers === layers &&
             group.width === viewport.width && group.height === viewport.height &&

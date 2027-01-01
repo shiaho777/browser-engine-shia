@@ -649,21 +649,32 @@ export function siblingMatchPattern(index: RuleIndex, dom: DomTree, element: Dom
     }
   }
   if (!tests.length) return () => 0;
-  if (tests.length === 1) {
-    const test = tests[0]!;
-    if ((test.axis === "child" || test.axis === "last-child") && element.parent !== null) {
-      const children = dom.nodes.get(element.parent)?.children;
-      const ranks = children && siblingRanks(dom, children);
-      if (ranks) {
-        const last = test.axis === "last-child";
-        return (node, position) => {
-          const pos = position !== undefined && ranks.elements[position] === node.id ? position : ranks.position.get(node.id);
-          return pos === undefined ? 0 : Number(nthAt(test, last ? ranks.elements.length - pos : pos + 1));
-        };
+  if (element.parent !== null && tests.every(test => test.axis === "child" || test.axis === "last-child")) {
+    const children = dom.nodes.get(element.parent)?.children;
+    const ranks = children && siblingRanks(dom, children);
+    if (ranks) {
+      const count = ranks.elements.length;
+      const single = tests.length === 1 ? tests[0] : undefined;
+      let period = 1;
+      for (const { a, b } of tests) {
+        if (a <= 0 || b > a || period * a > 128) { period = 0; break; }
+        period *= a;
       }
+      const mask = (pos: number) => {
+        let bits = 0;
+        for (const test of tests) bits = (bits << 1) | Number(nthAt(test, test.axis === "last-child" ? count - pos : pos + 1));
+        return bits;
+      };
+      const cycle = !single && period && count >= period * 2 ? Uint8Array.from({ length: period }, (_, pos) => mask(pos)) : undefined;
+      return (node, position) => {
+        const pos = position !== undefined && ranks.elements[position] === node.id ? position : ranks.position.get(node.id);
+        if (pos === undefined) return 0;
+        if (single) return Number(nthAt(single, single.axis === "last-child" ? count - pos : pos + 1));
+        return cycle ? cycle[pos % period]! : mask(pos);
+      };
     }
-    return node => Number(matchesNth(test, node, dom));
   }
+  if (tests.length === 1) return node => Number(matchesNth(tests[0]!, node, dom));
   return node => {
     let bits = 0;
     for (const test of tests) bits = (bits << 1) | Number(matchesNth(test, node, dom));
