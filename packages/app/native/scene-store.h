@@ -2,6 +2,8 @@
 #include <SDL3/SDL.h>
 #ifdef __APPLE__
 #include <CoreVideo/CoreVideo.h>
+#include <sys/types.h>
+CVPixelBufferRef shia_import_frame(int fd, off_t offset, size_t width, size_t height);
 #endif
 
 typedef struct {
@@ -20,18 +22,44 @@ static bool scene_software(SDL_Renderer *renderer) {
 
 static void scene_drop(SceneStore *store) {
   if (!store) return;
+#ifdef __APPLE__
+  const bool mapped = store->cpu && store->metal;
+#endif
   SDL_DestroySurface(store->cpu);
 #ifdef __APPLE__
-  if (store->metal) CVPixelBufferRelease(store->metal);
+  if (store->metal) {
+    if (mapped) CVPixelBufferUnlockBaseAddress(store->metal, 0);
+    CVPixelBufferRelease(store->metal);
+  }
 #endif
   SDL_free(store);
 }
 
 static bool scene_attach(SceneStore *store, SDL_Renderer *renderer, SDL_Texture **texture) {
-  if (store->cpu) return scene_software(renderer);
+  if (store->cpu && scene_software(renderer)) return true;
 #ifdef __APPLE__
+  if (!store->metal) return false;
+  if (scene_software(renderer)) {
+    if (CVPixelBufferLockBaseAddress(store->metal, 0) != kCVReturnSuccess) return false;
+    void *base = CVPixelBufferGetBaseAddress(store->metal);
+    const size_t pitch = CVPixelBufferGetBytesPerRow(store->metal);
+    SDL_Surface *surface = base && pitch <= SDL_MAX_SINT32 ?
+      SDL_CreateSurfaceFrom(store->width, store->height, store->format, base, (int)pitch) : NULL;
+    if (!surface || !SDL_SetSurfaceBlendMode(surface, SDL_BLENDMODE_NONE)) {
+      SDL_DestroySurface(surface);
+      CVPixelBufferUnlockBaseAddress(store->metal, 0);
+      return false;
+    }
+    store->cpu = surface;
+    return true;
+  }
   const char *name = SDL_GetRendererName(renderer);
-  if (!name || SDL_strcmp(name, "metal") || !store->metal) return false;
+  if (!name || SDL_strcmp(name, "metal")) return false;
+  if (store->cpu) {
+    SDL_DestroySurface(store->cpu);
+    store->cpu = NULL;
+    CVPixelBufferUnlockBaseAddress(store->metal, 0);
+  }
   const SDL_PropertiesID props = SDL_CreateProperties();
   if (!props) return false;
   const bool ready = SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, store->format) &&
@@ -73,17 +101,15 @@ static SceneStore *scene_create(SDL_Renderer *renderer, int width, int height, S
         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
       CFRelease(empty);
       if (options) {
-        for (int i = 0; i < 2; ++i) {
-          store->format = i ? SDL_PIXELFORMAT_BGRA32 : SDL_PIXELFORMAT_RGBA32;
-          const OSType type = i ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_32RGBA;
-          if (CVPixelBufferCreate(NULL, width, height, type, options, &store->metal) == kCVReturnSuccess &&
-              CVPixelBufferGetIOSurface(store->metal) && CVPixelBufferGetBytesPerRow(store->metal) >= (size_t)width * 4 &&
-              scene_attach(store, renderer, texture)) {
-            CFRelease(options);
-            return store;
+        if (CVPixelBufferCreate(NULL, width, height, kCVPixelFormatType_32BGRA, options, &store->metal) == kCVReturnSuccess &&
+            CVPixelBufferGetIOSurface(store->metal) && CVPixelBufferGetBytesPerRow(store->metal) >= (size_t)width * 4) {
+          for (int i = 0; i < 2; ++i) {
+            store->format = i ? SDL_PIXELFORMAT_BGRA32 : SDL_PIXELFORMAT_RGBA32;
+            if (scene_attach(store, renderer, texture)) {
+              CFRelease(options);
+              return store;
+            }
           }
-          if (store->metal) CVPixelBufferRelease(store->metal);
-          store->metal = NULL;
         }
         CFRelease(options);
       }
@@ -112,7 +138,7 @@ static Uint8 *scene_lock(SceneStore *store, size_t *pitch) {
 
 static void scene_unlock(SceneStore *store) {
 #ifdef __APPLE__
-  if (store->metal) CVPixelBufferUnlockBaseAddress(store->metal, 0);
+  if (store->metal && !store->cpu) CVPixelBufferUnlockBaseAddress(store->metal, 0);
 #else
   (void)store;
 #endif
