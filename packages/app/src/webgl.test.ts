@@ -6,7 +6,10 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 
+import { loadCanvasKit } from "@browser-engine/backend";
+import { createNativeWebGLDevice, nativeWebGLMode } from "@browser-engine/gpu";
 import { decodePng } from "@browser-engine/test-harness";
 
 import { loadPage } from "./page.js";
@@ -105,4 +108,121 @@ void test("varyings + depth test reach the page PNG (gradient, nearer wins)", as
   assert.ok(page !== null);
   const p = pixelAt(page.pngBytes, VIEWPORT.width, 16, 26);
   assert.ok(p[1] > 150 && p[0] < 60, `near green should win, got ${p.join(",")}`);
+});
+
+void test("hardware WebGL renders an HTTP page and exports its drawing buffers", async (t) => {
+  const device = createNativeWebGLDevice(4, 4);
+  if (device === null) {
+    if (nativeWebGLMode() === "hardware") assert.fail("hardware WebGL was requested but no driver was available");
+    t.skip("No optional ANGLE hardware driver");
+    return;
+  }
+  t.diagnostic(device.renderer);
+  device.dispose();
+  await loadCanvasKit();
+
+  const html = `<!doctype html><title>pending</title>
+    <style>body{margin:0}canvas{display:block}#copy{position:absolute;top:24px;left:0}</style>
+    <canvas id="gpu" width="32" height="12"></canvas><canvas id="copy" width="4" height="4"></canvas>
+    <script>
+      const c = document.getElementById("gpu");
+      const gl = c.getContext("webgl", { preserveDrawingBuffer: true, failIfMajorPerformanceCaveat: true });
+      function check(result, message) { if (!result) { document.title = message; throw new Error(message); } }
+      check(gl instanceof WebGLRenderingContext, "context");
+      check(c.getContext("experimental-webgl") === gl && c.getContext("2d") === null, "mode");
+      check(gl.getExtension("STACKGL_destroy_context") === null &&
+            gl.getSupportedExtensions().every(name => !name.startsWith("STACKGL_")), "native extensions");
+      c.setAttribute("height", "16");
+      check(gl.drawingBufferWidth === 32 && gl.drawingBufferHeight === 16, "resize");
+      gl.clearColor(0, 0, 1, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      const shader = (type, source) => {
+        const value = gl.createShader(type);
+        check(Object.getOwnPropertyNames(value).length === 0, "opaque shader handle");
+        gl.shaderSource(value, source);
+        gl.compileShader(value);
+        check(gl.getShaderParameter(value, gl.COMPILE_STATUS), gl.getShaderInfoLog(value));
+        return value;
+      };
+      const program = gl.createProgram();
+      const vertex = shader(gl.VERTEX_SHADER, "void main(){gl_Position=vec4(0.,0.,0.,1.);gl_PointSize=32.;}");
+      gl.attachShader(program, vertex);
+      gl.attachShader(program, shader(gl.FRAGMENT_SHADER, "precision mediump float;void main(){gl_FragColor=vec4(1.,0.,0.,1.);}"));
+      gl.linkProgram(program);
+      check(gl.getProgramParameter(program, gl.LINK_STATUS), "link");
+      check(gl.getAttachedShaders(program).length === 2, "attached shaders");
+      gl.useProgram(program);
+      gl.viewport(0, 0, 32, 16);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(0, 0, 32, 8);
+      gl.drawArrays(gl.POINTS, 0, 1);
+      gl.disable(gl.SCISSOR_TEST);
+      const pixel = new Uint8Array(4);
+      gl.readPixels(16, 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      check(pixel.join() === "255,0,0,255", "shader output");
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      const output = document.getElementById("copy").getContext("2d");
+      const source = output.createImageData(1, 1);
+      source.data.set([13, 29, 47, 255]);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      const fb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      check(gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE, "texture framebuffer");
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      check(pixel.join() === "13,29,47,255", "DOM-source upload");
+      check(c.toDataURL().startsWith("data:image/png;base64,iVBORw0KGgo"), "PNG export");
+      check(gl.getParameter(gl.FRAMEBUFFER_BINDING) === fb && gl.getError() === gl.NO_ERROR, "readback restores framebuffer");
+      const rgb = output.createImageData(2, 1);
+      rgb.data.set([11, 22, 33, 1, 41, 59, 79, 2]);
+      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, rgb);
+      const sampler = gl.createProgram();
+      gl.attachShader(sampler, vertex);
+      gl.attachShader(sampler, shader(gl.FRAGMENT_SHADER,
+        "precision mediump float;uniform sampler2D image;void main(){gl_FragColor=texture2D(image,vec2(.75,.5));}"));
+      gl.linkProgram(sampler);
+      gl.useProgram(sampler);
+      gl.viewport(0, 0, 1, 1);
+      gl.drawArrays(gl.POINTS, 0, 1);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      check(pixel.join() === "41,59,79,255", "aligned RGB upload");
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 1, 0, gl.RGB, gl.UNSIGNED_BYTE, source);
+      gl.drawArrays(gl.POINTS, 0, 1);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      check(pixel.join() === "13,29,47,255", "texture sub-upload");
+      const off = new OffscreenCanvas(4, 4);
+      const offgl = off.getContext("webgl", { failIfMajorPerformanceCaveat: true });
+      offgl.clearColor(0, 1, 0, 1);
+      offgl.clear(offgl.COLOR_BUFFER_BIT);
+      output.drawImage(off.transferToImageBitmap(), 0, 0);
+      check(output.getImageData(0, 0, 1, 1).data.join() === "0,255,0,255", "bitmap copy");
+      offgl.readPixels(0, 0, 1, 1, offgl.RGBA, offgl.UNSIGNED_BYTE, pixel);
+      check(pixel.join() === "0,0,0,0", "transferred drawing buffer");
+      document.title = "hardware WebGL verified";
+    </script>`;
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(html);
+  });
+  await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", resolve); });
+  try {
+    const address = server.address();
+    assert.ok(address !== null && typeof address === "object");
+    const page = await loadPage(`http://127.0.0.1:${address.port}/hardware`, { viewport: VIEWPORT, runScripts: true, keepAlive: true });
+    assert.ok(page !== null);
+    try {
+      assert.equal(page.title, "hardware WebGL verified", page.frame.scriptError ?? undefined);
+      assert.deepEqual(pixelAt(page.pngBytes, VIEWPORT.width, 16, 2), [0, 0, 255, 255]);
+      assert.deepEqual(pixelAt(page.pngBytes, VIEWPORT.width, 16, 13), [255, 0, 0, 255]);
+      assert.deepEqual(pixelAt(page.pngBytes, VIEWPORT.width, 2, 26), [0, 255, 0, 255]);
+    } finally {
+      page.runtime?.disposeWorkers?.();
+    }
+  } finally {
+    await new Promise<void>((resolve, reject) => { server.close((error) => { if (error) reject(error); else resolve(); }); });
+  }
 });

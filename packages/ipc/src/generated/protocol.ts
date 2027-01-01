@@ -29,7 +29,7 @@ export class Writer {
 
   #need(n: number): void {
     if (this.#len + n <= this.#buf.byteLength) return;
-    let cap = this.#buf.byteLength * 2;
+    let cap = Math.max(256, this.#buf.byteLength * 2);
     while (cap < this.#len + n) cap *= 2;
     const next = new ArrayBuffer(cap);
     new Uint8Array(next).set(this.#u8.subarray(0, this.#len));
@@ -99,7 +99,8 @@ export class Writer {
   }
 
   /** Detach the written prefix as its own transferable buffer. */
-  finish(): ArrayBuffer {
+  finish(consume = false): ArrayBuffer {
+    if (consume && this.#len === this.#buf.byteLength) return this.#buf;
     return this.#buf.slice(0, this.#len);
   }
 }
@@ -176,10 +177,10 @@ export class Reader {
     return new TextDecoder().decode(this.#u8.subarray(at, at + len));
   }
 
-  bytes(): Uint8Array {
+  bytes(borrow = false): Uint8Array {
     const len = this.u32();
     const at = this.#take(len);
-    return this.#u8.slice(at, at + len);
+    return borrow ? this.#u8.subarray(at, at + len) : this.#u8.slice(at, at + len);
   }
 }
 
@@ -211,6 +212,137 @@ export function readDownloadState(r: Reader): DownloadState {
     return v;
 }
 
+export const KEYPHASE_VALUES = ["press", "down", "up"] as const;
+export type KeyPhase = (typeof KEYPHASE_VALUES)[number];
+
+export function writeKeyPhase(w: Writer, v: KeyPhase): void {
+    w.u8(KEYPHASE_VALUES.indexOf(v));
+}
+
+export function readKeyPhase(r: Reader): KeyPhase {
+    const i = r.u8();
+    const v = KEYPHASE_VALUES[i];
+    if (v === undefined) throw new Error(`ipc: bad KeyPhase tag ${i}`);
+    return v;
+}
+
+export const COMPOSITIONPHASE_VALUES = ["start", "update", "commit", "cancel"] as const;
+export type CompositionPhase = (typeof COMPOSITIONPHASE_VALUES)[number];
+
+export function writeCompositionPhase(w: Writer, v: CompositionPhase): void {
+    w.u8(COMPOSITIONPHASE_VALUES.indexOf(v));
+}
+
+export function readCompositionPhase(r: Reader): CompositionPhase {
+    const i = r.u8();
+    const v = COMPOSITIONPHASE_VALUES[i];
+    if (v === undefined) throw new Error(`ipc: bad CompositionPhase tag ${i}`);
+    return v;
+}
+
+export const POINTERPHASE_VALUES = ["down", "up", "cancel"] as const;
+export type PointerPhase = (typeof POINTERPHASE_VALUES)[number];
+
+export function writePointerPhase(w: Writer, v: PointerPhase): void {
+    w.u8(POINTERPHASE_VALUES.indexOf(v));
+}
+
+export function readPointerPhase(r: Reader): PointerPhase {
+    const i = r.u8();
+    const v = POINTERPHASE_VALUES[i];
+    if (v === undefined) throw new Error(`ipc: bad PointerPhase tag ${i}`);
+    return v;
+}
+
+export const TOUCHPHASE_VALUES = ["down", "move", "up", "cancel"] as const;
+export type TouchPhase = (typeof TOUCHPHASE_VALUES)[number];
+
+export function writeTouchPhase(w: Writer, v: TouchPhase): void {
+    w.u8(TOUCHPHASE_VALUES.indexOf(v));
+}
+
+export function readTouchPhase(r: Reader): TouchPhase {
+    const i = r.u8();
+    const v = TOUCHPHASE_VALUES[i];
+    if (v === undefined) throw new Error(`ipc: bad TouchPhase tag ${i}`);
+    return v;
+}
+
+export const CLIPBOARDACTION_VALUES = ["copy", "paste", "cut"] as const;
+export type ClipboardAction = (typeof CLIPBOARDACTION_VALUES)[number];
+
+export function writeClipboardAction(w: Writer, v: ClipboardAction): void {
+    w.u8(CLIPBOARDACTION_VALUES.indexOf(v));
+}
+
+export function readClipboardAction(r: Reader): ClipboardAction {
+    const i = r.u8();
+    const v = CLIPBOARDACTION_VALUES[i];
+    if (v === undefined) throw new Error(`ipc: bad ClipboardAction tag ${i}`);
+    return v;
+}
+
+export const AUDIOSTREAMEND_VALUES = ["unconfirmed", "known", "reached"] as const;
+export type AudioStreamEnd = (typeof AUDIOSTREAMEND_VALUES)[number];
+
+export function writeAudioStreamEnd(w: Writer, v: AudioStreamEnd): void {
+    w.u8(AUDIOSTREAMEND_VALUES.indexOf(v));
+}
+
+export function readAudioStreamEnd(r: Reader): AudioStreamEnd {
+    const i = r.u8();
+    const v = AUDIOSTREAMEND_VALUES[i];
+    if (v === undefined) throw new Error(`ipc: bad AudioStreamEnd tag ${i}`);
+    return v;
+}
+
+export interface AudioPlayback {
+  readonly key: string;
+  readonly revision: number;
+  readonly time: number;
+  readonly bufferedEnd: number;
+  readonly rate: number;
+  readonly volume: number;
+  readonly playing: boolean;
+  readonly video: boolean;
+  readonly streamEnd: AudioStreamEnd;
+}
+
+export function writeAudioPlayback(w: Writer, v: AudioPlayback): void {
+    w.str(v.key);
+    w.u32(v.revision);
+    w.f64(v.time);
+    w.f64(v.bufferedEnd);
+    w.f64(v.rate);
+    w.f64(v.volume);
+    w.bool(v.playing);
+    w.bool(v.video);
+    writeAudioStreamEnd(w, v.streamEnd);
+}
+
+export function readAudioPlayback(r: Reader): AudioPlayback {
+    const key = r.str();
+    const revision = r.u32();
+    const time = r.f64();
+    const bufferedEnd = r.f64();
+    const rate = r.f64();
+    const volume = r.f64();
+    const playing = r.bool();
+    const video = r.bool();
+    const streamEnd = readAudioStreamEnd(r);
+  return {
+      key,
+      revision,
+      time,
+      bufferedEnd,
+      rate,
+      volume,
+      playing,
+      video,
+      streamEnd,
+  };
+}
+
 export interface Viewport {
   readonly width: number;
   readonly height: number;
@@ -234,6 +366,33 @@ export function readViewport(r: Reader): Viewport {
   };
 }
 
+export interface SelectChoice {
+  readonly id: string;
+  readonly label: string;
+  readonly disabled: boolean;
+  readonly selected: boolean;
+}
+
+export function writeSelectChoice(w: Writer, v: SelectChoice): void {
+    w.str(v.id);
+    w.str(v.label);
+    w.bool(v.disabled);
+    w.bool(v.selected);
+}
+
+export function readSelectChoice(r: Reader): SelectChoice {
+    const id = r.str();
+    const label = r.str();
+    const disabled = r.bool();
+    const selected = r.bool();
+  return {
+      id,
+      label,
+      disabled,
+      selected,
+  };
+}
+
 export interface EditableHit {
   readonly nodeId: string;
   readonly tag: string;
@@ -243,6 +402,9 @@ export interface EditableHit {
   readonly width: number;
   readonly height: number;
   readonly multiline: boolean;
+  readonly password: boolean;
+  readonly dir: string;
+  readonly choices: readonly SelectChoice[] | null;
 }
 
 export function writeEditableHit(w: Writer, v: EditableHit): void {
@@ -254,6 +416,17 @@ export function writeEditableHit(w: Writer, v: EditableHit): void {
     w.f64(v.width);
     w.f64(v.height);
     w.bool(v.multiline);
+    w.bool(v.password);
+    w.str(v.dir);
+    if (v.choices === null || v.choices === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.u32(v.choices.length);
+      for (const item of v.choices) {
+      writeSelectChoice(w, item);
+      }
+    }
 }
 
 export function readEditableHit(r: Reader): EditableHit {
@@ -265,6 +438,9 @@ export function readEditableHit(r: Reader): EditableHit {
     const width = r.f64();
     const height = r.f64();
     const multiline = r.bool();
+    const password = r.bool();
+    const dir = r.str();
+    const choices = (r.u8() === 1 ? (() => { const n = r.u32(); const a: SelectChoice[] = []; for (let i = 0; i < n; i += 1) a.push(readSelectChoice(r)); return a; })() : null);
   return {
       nodeId,
       tag,
@@ -274,6 +450,9 @@ export function readEditableHit(r: Reader): EditableHit {
       width,
       height,
       multiline,
+      password,
+      dir,
+      choices,
   };
 }
 
@@ -336,6 +515,65 @@ export function readHitInfo(r: Reader): HitInfo {
   };
 }
 
+export interface TextInputArea {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export function writeTextInputArea(w: Writer, v: TextInputArea): void {
+    w.f64(v.x);
+    w.f64(v.y);
+    w.f64(v.width);
+    w.f64(v.height);
+}
+
+export function readTextInputArea(r: Reader): TextInputArea {
+    const x = r.f64();
+    const y = r.f64();
+    const width = r.f64();
+    const height = r.f64();
+  return {
+      x,
+      y,
+      width,
+      height,
+  };
+}
+
+export interface TextEditorState {
+  readonly nodeId: string;
+  readonly value: string;
+  readonly multiline: boolean;
+  readonly area: TextInputArea | null;
+}
+
+export function writeTextEditorState(w: Writer, v: TextEditorState): void {
+    w.str(v.nodeId);
+    w.str(v.value);
+    w.bool(v.multiline);
+    if (v.area === null || v.area === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      writeTextInputArea(w, v.area);
+    }
+}
+
+export function readTextEditorState(r: Reader): TextEditorState {
+    const nodeId = r.str();
+    const value = r.str();
+    const multiline = r.bool();
+    const area = (r.u8() === 1 ? readTextInputArea(r) : null);
+  return {
+      nodeId,
+      value,
+      multiline,
+      area,
+  };
+}
+
 export interface NavState {
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
@@ -345,8 +583,10 @@ export interface NavState {
   readonly pendingNewTabs: readonly NewTabRequest[];
   readonly pendingDownloads: readonly DownloadEvent[];
   readonly closeRequested: boolean;
-  readonly pendingPostMessages: readonly PendingPostMessage[];
   readonly focusRequests: readonly number[];
+  readonly openerTabId: number | null;
+  readonly openerDisowned: boolean;
+  readonly auxiliaryCloseRequests: readonly string[];
   readonly coep: string;
   readonly coop: string;
   readonly crossOriginIsolated: boolean;
@@ -368,13 +608,20 @@ export function writeNavState(w: Writer, v: NavState): void {
       writeDownloadEvent(w, item);
     }
     w.bool(v.closeRequested);
-    w.u32(v.pendingPostMessages.length);
-    for (const item of v.pendingPostMessages) {
-      writePendingPostMessage(w, item);
-    }
     w.u32(v.focusRequests.length);
     for (const item of v.focusRequests) {
       w.i32(item);
+    }
+    if (v.openerTabId === null || v.openerTabId === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.i32(v.openerTabId);
+    }
+    w.bool(v.openerDisowned);
+    w.u32(v.auxiliaryCloseRequests.length);
+    for (const item of v.auxiliaryCloseRequests) {
+      w.str(item);
     }
     w.str(v.coep);
     w.str(v.coop);
@@ -391,8 +638,10 @@ export function readNavState(r: Reader): NavState {
     const pendingNewTabs = (() => { const n = r.u32(); const a: NewTabRequest[] = []; for (let i = 0; i < n; i += 1) a.push(readNewTabRequest(r)); return a; })();
     const pendingDownloads = (() => { const n = r.u32(); const a: DownloadEvent[] = []; for (let i = 0; i < n; i += 1) a.push(readDownloadEvent(r)); return a; })();
     const closeRequested = r.bool();
-    const pendingPostMessages = (() => { const n = r.u32(); const a: PendingPostMessage[] = []; for (let i = 0; i < n; i += 1) a.push(readPendingPostMessage(r)); return a; })();
     const focusRequests = (() => { const n = r.u32(); const a: number[] = []; for (let i = 0; i < n; i += 1) a.push(r.i32()); return a; })();
+    const openerTabId = (r.u8() === 1 ? r.i32() : null);
+    const openerDisowned = r.bool();
+    const auxiliaryCloseRequests = (() => { const n = r.u32(); const a: string[] = []; for (let i = 0; i < n; i += 1) a.push(r.str()); return a; })();
     const coep = r.str();
     const coop = r.str();
     const crossOriginIsolated = r.bool();
@@ -406,8 +655,10 @@ export function readNavState(r: Reader): NavState {
       pendingNewTabs,
       pendingDownloads,
       closeRequested,
-      pendingPostMessages,
       focusRequests,
+      openerTabId,
+      openerDisowned,
+      auxiliaryCloseRequests,
       coep,
       coop,
       crossOriginIsolated,
@@ -417,19 +668,78 @@ export function readNavState(r: Reader): NavState {
 
 export interface NewTabRequest {
   readonly url: string;
+  readonly initiator: string | null;
+  readonly initiatorAddressSpace: string | null;
+  readonly navigationFromDocument: boolean;
+  readonly method: string | null;
+  readonly body: string | null;
+  readonly contentType: string | null;
+  readonly opaqueInitiator: boolean;
+  readonly suppressAttachment: boolean;
+  readonly formActionPolicy: string | null;
+  readonly sandboxTokens: string | null;
   readonly referrerPolicy: string | null;
   readonly popup: boolean;
   readonly width: number | null;
   readonly height: number | null;
   readonly name: string | null;
   readonly scriptOpened: boolean;
+  readonly windowReferenceId: string | null;
   readonly noopener: boolean;
   readonly openerOrigin: string | null;
   readonly openerCoop: string | null;
+  readonly openerUrl: string | null;
+  readonly openerCoopReportOnly: string | null;
+  readonly openerReportingEndpoint: string | null;
 }
 
 export function writeNewTabRequest(w: Writer, v: NewTabRequest): void {
     w.str(v.url);
+    if (v.initiator === null || v.initiator === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.initiator);
+    }
+    if (v.initiatorAddressSpace === null || v.initiatorAddressSpace === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.initiatorAddressSpace);
+    }
+    w.bool(v.navigationFromDocument);
+    if (v.method === null || v.method === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.method);
+    }
+    if (v.body === null || v.body === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.body);
+    }
+    if (v.contentType === null || v.contentType === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.contentType);
+    }
+    w.bool(v.opaqueInitiator);
+    w.bool(v.suppressAttachment);
+    if (v.formActionPolicy === null || v.formActionPolicy === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.formActionPolicy);
+    }
+    if (v.sandboxTokens === null || v.sandboxTokens === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.sandboxTokens);
+    }
     if (v.referrerPolicy === null || v.referrerPolicy === undefined) {
       w.u8(0);
     } else {
@@ -456,6 +766,12 @@ export function writeNewTabRequest(w: Writer, v: NewTabRequest): void {
       w.str(v.name);
     }
     w.bool(v.scriptOpened);
+    if (v.windowReferenceId === null || v.windowReferenceId === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.windowReferenceId);
+    }
     w.bool(v.noopener);
     if (v.openerOrigin === null || v.openerOrigin === undefined) {
       w.u8(0);
@@ -469,66 +785,76 @@ export function writeNewTabRequest(w: Writer, v: NewTabRequest): void {
       w.u8(1);
       w.str(v.openerCoop);
     }
+    if (v.openerUrl === null || v.openerUrl === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.openerUrl);
+    }
+    if (v.openerCoopReportOnly === null || v.openerCoopReportOnly === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.openerCoopReportOnly);
+    }
+    if (v.openerReportingEndpoint === null || v.openerReportingEndpoint === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.openerReportingEndpoint);
+    }
 }
 
 export function readNewTabRequest(r: Reader): NewTabRequest {
     const url = r.str();
+    const initiator = (r.u8() === 1 ? r.str() : null);
+    const initiatorAddressSpace = (r.u8() === 1 ? r.str() : null);
+    const navigationFromDocument = r.bool();
+    const method = (r.u8() === 1 ? r.str() : null);
+    const body = (r.u8() === 1 ? r.str() : null);
+    const contentType = (r.u8() === 1 ? r.str() : null);
+    const opaqueInitiator = r.bool();
+    const suppressAttachment = r.bool();
+    const formActionPolicy = (r.u8() === 1 ? r.str() : null);
+    const sandboxTokens = (r.u8() === 1 ? r.str() : null);
     const referrerPolicy = (r.u8() === 1 ? r.str() : null);
     const popup = r.bool();
     const width = (r.u8() === 1 ? r.u32() : null);
     const height = (r.u8() === 1 ? r.u32() : null);
     const name = (r.u8() === 1 ? r.str() : null);
     const scriptOpened = r.bool();
+    const windowReferenceId = (r.u8() === 1 ? r.str() : null);
     const noopener = r.bool();
     const openerOrigin = (r.u8() === 1 ? r.str() : null);
     const openerCoop = (r.u8() === 1 ? r.str() : null);
+    const openerUrl = (r.u8() === 1 ? r.str() : null);
+    const openerCoopReportOnly = (r.u8() === 1 ? r.str() : null);
+    const openerReportingEndpoint = (r.u8() === 1 ? r.str() : null);
   return {
       url,
+      initiator,
+      initiatorAddressSpace,
+      navigationFromDocument,
+      method,
+      body,
+      contentType,
+      opaqueInitiator,
+      suppressAttachment,
+      formActionPolicy,
+      sandboxTokens,
       referrerPolicy,
       popup,
       width,
       height,
       name,
       scriptOpened,
+      windowReferenceId,
       noopener,
       openerOrigin,
       openerCoop,
-  };
-}
-
-export interface PendingPostMessage {
-  readonly targetTabId: number;
-  readonly fromTabId: number;
-  readonly fromUrl: string;
-  readonly dataJson: string;
-  readonly targetOrigin: string | null;
-}
-
-export function writePendingPostMessage(w: Writer, v: PendingPostMessage): void {
-    w.i32(v.targetTabId);
-    w.i32(v.fromTabId);
-    w.str(v.fromUrl);
-    w.str(v.dataJson);
-    if (v.targetOrigin === null || v.targetOrigin === undefined) {
-      w.u8(0);
-    } else {
-      w.u8(1);
-      w.str(v.targetOrigin);
-    }
-}
-
-export function readPendingPostMessage(r: Reader): PendingPostMessage {
-    const targetTabId = r.i32();
-    const fromTabId = r.i32();
-    const fromUrl = r.str();
-    const dataJson = r.str();
-    const targetOrigin = (r.u8() === 1 ? r.str() : null);
-  return {
-      targetTabId,
-      fromTabId,
-      fromUrl,
-      dataJson,
-      targetOrigin,
+      openerUrl,
+      openerCoopReportOnly,
+      openerReportingEndpoint,
   };
 }
 
@@ -668,12 +994,124 @@ export function readStorageAreaSnapshot(r: Reader): StorageAreaSnapshot {
   };
 }
 
+export interface JourneyNode {
+  readonly selector: string;
+  readonly text: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly display: string;
+  readonly fontFamily: string;
+  readonly fontSize: string;
+  readonly lineHeight: string;
+  readonly color: string;
+  readonly visibility: string;
+}
+
+export function writeJourneyNode(w: Writer, v: JourneyNode): void {
+    w.str(v.selector);
+    w.str(v.text);
+    w.f64(v.x);
+    w.f64(v.y);
+    w.f64(v.width);
+    w.f64(v.height);
+    w.str(v.display);
+    w.str(v.fontFamily);
+    w.str(v.fontSize);
+    w.str(v.lineHeight);
+    w.str(v.color);
+    w.str(v.visibility);
+}
+
+export function readJourneyNode(r: Reader): JourneyNode {
+    const selector = r.str();
+    const text = r.str();
+    const x = r.f64();
+    const y = r.f64();
+    const width = r.f64();
+    const height = r.f64();
+    const display = r.str();
+    const fontFamily = r.str();
+    const fontSize = r.str();
+    const lineHeight = r.str();
+    const color = r.str();
+    const visibility = r.str();
+  return {
+      selector,
+      text,
+      x,
+      y,
+      width,
+      height,
+      display,
+      fontFamily,
+      fontSize,
+      lineHeight,
+      color,
+      visibility,
+  };
+}
+
+export interface JourneySnapshot {
+  readonly url: string;
+  readonly title: string;
+  readonly scrollY: number;
+  readonly viewport: Viewport;
+  readonly nodes: readonly JourneyNode[];
+  readonly status: number | null;
+  readonly scriptError: string | null;
+}
+
+export function writeJourneySnapshot(w: Writer, v: JourneySnapshot): void {
+    w.str(v.url);
+    w.str(v.title);
+    w.f64(v.scrollY);
+    writeViewport(w, v.viewport);
+    w.u32(v.nodes.length);
+    for (const item of v.nodes) {
+      writeJourneyNode(w, item);
+    }
+    if (v.status === null || v.status === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.u16(v.status);
+    }
+    if (v.scriptError === null || v.scriptError === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.scriptError);
+    }
+}
+
+export function readJourneySnapshot(r: Reader): JourneySnapshot {
+    const url = r.str();
+    const title = r.str();
+    const scrollY = r.f64();
+    const viewport = readViewport(r);
+    const nodes = (() => { const n = r.u32(); const a: JourneyNode[] = []; for (let i = 0; i < n; i += 1) a.push(readJourneyNode(r)); return a; })();
+    const status = (r.u8() === 1 ? r.u16() : null);
+    const scriptError = (r.u8() === 1 ? r.str() : null);
+  return {
+      url,
+      title,
+      scrollY,
+      viewport,
+      nodes,
+      status,
+      scriptError,
+  };
+}
+
 export interface Frame {
   readonly url: string;
   readonly title: string;
   readonly width: number;
   readonly height: number;
-  readonly png: Uint8Array;
+  readonly png: Uint8Array | null;
+  readonly surfaceId: string | null;
   readonly durationMs: number;
   readonly frameRev: number;
   readonly scriptsRun: number;
@@ -689,6 +1127,9 @@ export interface Frame {
   readonly esmSupported: boolean;
   readonly scrollY: number;
   readonly contentHeight: number;
+  readonly imageFrameAt: number | null;
+  readonly taskAt: number | null;
+  readonly audio: readonly AudioPlayback[];
 }
 
 export function writeFrame(w: Writer, v: Frame): void {
@@ -696,7 +1137,18 @@ export function writeFrame(w: Writer, v: Frame): void {
     w.str(v.title);
     w.u32(v.width);
     w.u32(v.height);
-    w.bytes(v.png);
+    if (v.png === null || v.png === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.bytes(v.png);
+    }
+    if (v.surfaceId === null || v.surfaceId === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.surfaceId);
+    }
     w.f64(v.durationMs);
     w.u32(v.frameRev);
     w.u32(v.scriptsRun);
@@ -717,6 +1169,22 @@ export function writeFrame(w: Writer, v: Frame): void {
     w.bool(v.esmSupported);
     w.f64(v.scrollY);
     w.f64(v.contentHeight);
+    if (v.imageFrameAt === null || v.imageFrameAt === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.f64(v.imageFrameAt);
+    }
+    if (v.taskAt === null || v.taskAt === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.f64(v.taskAt);
+    }
+    w.u32(v.audio.length);
+    for (const item of v.audio) {
+      writeAudioPlayback(w, item);
+    }
 }
 
 export function readFrame(r: Reader): Frame {
@@ -724,7 +1192,8 @@ export function readFrame(r: Reader): Frame {
     const title = r.str();
     const width = r.u32();
     const height = r.u32();
-    const png = r.bytes();
+    const png = (r.u8() === 1 ? r.bytes() : null);
+    const surfaceId = (r.u8() === 1 ? r.str() : null);
     const durationMs = r.f64();
     const frameRev = r.u32();
     const scriptsRun = r.u32();
@@ -740,12 +1209,16 @@ export function readFrame(r: Reader): Frame {
     const esmSupported = r.bool();
     const scrollY = r.f64();
     const contentHeight = r.f64();
+    const imageFrameAt = (r.u8() === 1 ? r.f64() : null);
+    const taskAt = (r.u8() === 1 ? r.f64() : null);
+    const audio = (() => { const n = r.u32(); const a: AudioPlayback[] = []; for (let i = 0; i < n; i += 1) a.push(readAudioPlayback(r)); return a; })();
   return {
       url,
       title,
       width,
       height,
       png,
+      surfaceId,
       durationMs,
       frameRev,
       scriptsRun,
@@ -761,6 +1234,9 @@ export function readFrame(r: Reader): Frame {
       esmSupported,
       scrollY,
       contentHeight,
+      imageFrameAt,
+      taskAt,
+      audio,
   };
 }
 
@@ -775,26 +1251,42 @@ export const MessageTag = {
   scroll: 8,
   hitTest: 9,
   commitText: 10,
-  pump: 11,
-  getFrame: 12,
-  getNav: 13,
-  ping: 14,
-  exportSessionStorage: 15,
-  importSessionStorage: 16,
-  exportHistory: 17,
-  importHistory: 18,
-  deliverMessage: 19,
-  dispose: 20,
-  frameReply: 21,
-  hitInfoReply: 22,
-  pumpReply: 23,
-  frameBytesReply: 24,
-  navStateReply: 25,
-  clickReply: 26,
-  sessionStorageReply: 27,
-  historyReply: 28,
-  statusReply: 29,
+  commitSelect: 11,
+  pump: 12,
+  getFrame: 13,
+  getAudio: 14,
+  getNav: 15,
+  ping: 16,
+  exportSessionStorage: 17,
+  importSessionStorage: 18,
+  exportHistory: 19,
+  importHistory: 20,
+  dispose: 21,
+  frameReply: 22,
+  hitInfoReply: 23,
+  pumpReply: 24,
+  frameBytesReply: 25,
+  audioReply: 26,
+  navStateReply: 27,
+  clickReply: 28,
+  sessionStorageReply: 29,
+  historyReply: 30,
+  statusReply: 31,
   error: 0,
+  getSurface: 32,
+  surfaceReply: 33,
+  pressKey: 34,
+  keyReply: 35,
+  editComposition: 36,
+  movePointer: 37,
+  movePointerReply: 38,
+  insertText: 39,
+  pointerButton: 40,
+  clipboard: 41,
+  clipboardReply: 42,
+  finishCut: 43,
+  wheel: 44,
+  touchContact: 45,
 } as const;
 
 export interface LoadRequest {
@@ -804,6 +1296,15 @@ export interface LoadRequest {
   readonly keepAlive: boolean;
   readonly push: boolean;
   readonly referrerPolicy: string | null;
+  readonly initiator: string | null;
+  readonly method: string | null;
+  readonly initiatorAddressSpace: string | null;
+  readonly navigationFromDocument: boolean;
+  readonly body: string | null;
+  readonly contentType: string | null;
+  readonly opaqueInitiator: boolean;
+  readonly suppressAttachment: boolean;
+  readonly formActionPolicy: string | null;
 }
 
 export function writeLoad(w: Writer, v: LoadRequest): void {
@@ -817,6 +1318,45 @@ export function writeLoad(w: Writer, v: LoadRequest): void {
       w.u8(1);
       w.str(v.referrerPolicy);
     }
+    if (v.initiator === null || v.initiator === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.initiator);
+    }
+    if (v.method === null || v.method === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.method);
+    }
+    if (v.initiatorAddressSpace === null || v.initiatorAddressSpace === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.initiatorAddressSpace);
+    }
+    w.bool(v.navigationFromDocument);
+    if (v.body === null || v.body === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.body);
+    }
+    if (v.contentType === null || v.contentType === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.contentType);
+    }
+    w.bool(v.opaqueInitiator);
+    w.bool(v.suppressAttachment);
+    if (v.formActionPolicy === null || v.formActionPolicy === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.formActionPolicy);
+    }
 }
 
 export function readLoad(r: Reader): LoadRequest {
@@ -825,6 +1365,15 @@ export function readLoad(r: Reader): LoadRequest {
     const keepAlive = r.bool();
     const push = r.bool();
     const referrerPolicy = (r.u8() === 1 ? r.str() : null);
+    const initiator = (r.u8() === 1 ? r.str() : null);
+    const method = (r.u8() === 1 ? r.str() : null);
+    const initiatorAddressSpace = (r.u8() === 1 ? r.str() : null);
+    const navigationFromDocument = r.bool();
+    const body = (r.u8() === 1 ? r.str() : null);
+    const contentType = (r.u8() === 1 ? r.str() : null);
+    const opaqueInitiator = r.bool();
+    const suppressAttachment = r.bool();
+    const formActionPolicy = (r.u8() === 1 ? r.str() : null);
   return {
       kind: "load",
       url,
@@ -832,6 +1381,15 @@ export function readLoad(r: Reader): LoadRequest {
       keepAlive,
       push,
       referrerPolicy,
+      initiator,
+      method,
+      initiatorAddressSpace,
+      navigationFromDocument,
+      body,
+      contentType,
+      opaqueInitiator,
+      suppressAttachment,
+      formActionPolicy,
   };
 }
 
@@ -1065,28 +1623,66 @@ export function readCommitText(r: Reader): CommitTextRequest {
   };
 }
 
+export interface CommitSelectRequest {
+  readonly kind: "commitSelect";
+  readonly nodeId: string;
+  readonly optionId: string;
+}
+
+export function writeCommitSelect(w: Writer, v: CommitSelectRequest): void {
+    w.str(v.nodeId);
+    w.str(v.optionId);
+}
+
+export function readCommitSelect(r: Reader): CommitSelectRequest {
+    const nodeId = r.str();
+    const optionId = r.str();
+  return {
+      kind: "commitSelect",
+      nodeId,
+      optionId,
+  };
+}
+
 export interface PumpRequest {
   readonly kind: "pump";
   readonly count: number;
   readonly settleMs: number;
   readonly idleStop: boolean;
+  readonly splitVideo: boolean;
+  readonly skipUnchanged: boolean;
+  readonly surfaceBase: string | null;
 }
 
 export function writePump(w: Writer, v: PumpRequest): void {
     w.u32(v.count);
     w.u32(v.settleMs);
     w.bool(v.idleStop);
+    w.bool(v.splitVideo);
+    w.bool(v.skipUnchanged);
+    if (v.surfaceBase === null || v.surfaceBase === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.surfaceBase);
+    }
 }
 
 export function readPump(r: Reader): PumpRequest {
     const count = r.u32();
     const settleMs = r.u32();
     const idleStop = r.bool();
+    const splitVideo = r.bool();
+    const skipUnchanged = r.bool();
+    const surfaceBase = (r.u8() === 1 ? r.str() : null);
   return {
       kind: "pump",
       count,
       settleMs,
       idleStop,
+      splitVideo,
+      skipUnchanged,
+      surfaceBase,
   };
 }
 
@@ -1103,6 +1699,36 @@ export function readGetFrame(r: Reader): GetFrameRequest {
     void r;
   return {
       kind: "getFrame",
+  };
+}
+
+export interface GetAudioRequest {
+  readonly kind: "getAudio";
+  readonly key: string;
+  readonly start: number;
+  readonly revision: number | null;
+}
+
+export function writeGetAudio(w: Writer, v: GetAudioRequest): void {
+    w.str(v.key);
+    w.u32(v.start);
+    if (v.revision === null || v.revision === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.u32(v.revision);
+    }
+}
+
+export function readGetAudio(r: Reader): GetAudioRequest {
+    const key = r.str();
+    const start = r.u32();
+    const revision = (r.u8() === 1 ? r.u32() : null);
+  return {
+      kind: "getAudio",
+      key,
+      start,
+      revision,
   };
 }
 
@@ -1193,51 +1819,30 @@ export function readExportHistory(r: Reader): ExportHistoryRequest {
 export interface ImportHistoryRequest {
   readonly kind: "importHistory";
   readonly snapshot: HistorySnapshot;
+  readonly viewport: Viewport | null;
+  readonly deferLoad: boolean;
 }
 
 export function writeImportHistory(w: Writer, v: ImportHistoryRequest): void {
     writeHistorySnapshot(w, v.snapshot);
+    if (v.viewport === null || v.viewport === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      writeViewport(w, v.viewport);
+    }
+    w.bool(v.deferLoad);
 }
 
 export function readImportHistory(r: Reader): ImportHistoryRequest {
     const snapshot = readHistorySnapshot(r);
+    const viewport = (r.u8() === 1 ? readViewport(r) : null);
+    const deferLoad = r.bool();
   return {
       kind: "importHistory",
       snapshot,
-  };
-}
-
-export interface DeliverMessageRequest {
-  readonly kind: "deliverMessage";
-  readonly fromTabId: number;
-  readonly fromUrl: string;
-  readonly dataJson: string;
-  readonly targetOrigin: string | null;
-}
-
-export function writeDeliverMessage(w: Writer, v: DeliverMessageRequest): void {
-    w.i32(v.fromTabId);
-    w.str(v.fromUrl);
-    w.str(v.dataJson);
-    if (v.targetOrigin === null || v.targetOrigin === undefined) {
-      w.u8(0);
-    } else {
-      w.u8(1);
-      w.str(v.targetOrigin);
-    }
-}
-
-export function readDeliverMessage(r: Reader): DeliverMessageRequest {
-    const fromTabId = r.i32();
-    const fromUrl = r.str();
-    const dataJson = r.str();
-    const targetOrigin = (r.u8() === 1 ? r.str() : null);
-  return {
-      kind: "deliverMessage",
-      fromTabId,
-      fromUrl,
-      dataJson,
-      targetOrigin,
+      viewport,
+      deferLoad,
   };
 }
 
@@ -1305,7 +1910,9 @@ export interface PumpReply {
   readonly frames: number;
   readonly mutations: number;
   readonly frameRev: number;
+  readonly taskAt: number | null;
   readonly frame: Frame | null;
+  readonly surfaceRows: Uint8Array | null;
   readonly nav: NavState;
 }
 
@@ -1313,11 +1920,23 @@ export function writePumpReply(w: Writer, v: PumpReply): void {
     w.u32(v.frames);
     w.u32(v.mutations);
     w.u32(v.frameRev);
+    if (v.taskAt === null || v.taskAt === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.f64(v.taskAt);
+    }
     if (v.frame === null || v.frame === undefined) {
       w.u8(0);
     } else {
       w.u8(1);
       writeFrame(w, v.frame);
+    }
+    if (v.surfaceRows === null || v.surfaceRows === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.bytes(v.surfaceRows);
     }
     writeNavState(w, v.nav);
 }
@@ -1326,14 +1945,18 @@ export function readPumpReply(r: Reader): PumpReply {
     const frames = r.u32();
     const mutations = r.u32();
     const frameRev = r.u32();
+    const taskAt = (r.u8() === 1 ? r.f64() : null);
     const frame = (r.u8() === 1 ? readFrame(r) : null);
+    const surfaceRows = (r.u8() === 1 ? r.bytes() : null);
     const nav = readNavState(r);
   return {
       kind: "pumpReply",
       frames,
       mutations,
       frameRev,
+      taskAt,
       frame,
+      surfaceRows,
       nav,
   };
 }
@@ -1364,6 +1987,36 @@ export function readFrameBytesReply(r: Reader): FrameBytesReply {
   };
 }
 
+export interface AudioReply {
+  readonly kind: "audioReply";
+  readonly samples: Uint8Array | null;
+  readonly sampleRate: number;
+  readonly channels: number;
+}
+
+export function writeAudioReply(w: Writer, v: AudioReply): void {
+    if (v.samples === null || v.samples === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.bytes(v.samples);
+    }
+    w.u32(v.sampleRate);
+    w.u32(v.channels);
+}
+
+export function readAudioReply(r: Reader): AudioReply {
+    const samples = (r.u8() === 1 ? r.bytes() : null);
+    const sampleRate = r.u32();
+    const channels = r.u32();
+  return {
+      kind: "audioReply",
+      samples,
+      sampleRate,
+      channels,
+  };
+}
+
 export interface NavStateReply {
   readonly kind: "navStateReply";
   readonly nav: NavState;
@@ -1387,6 +2040,7 @@ export interface ClickReply {
   readonly navigated: boolean;
   readonly frame: Frame | null;
   readonly editable: EditableHit | null;
+  readonly editor: TextEditorState | null;
   readonly nav: NavState;
 }
 
@@ -1405,6 +2059,12 @@ export function writeClickReply(w: Writer, v: ClickReply): void {
       w.u8(1);
       writeEditableHit(w, v.editable);
     }
+    if (v.editor === null || v.editor === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      writeTextEditorState(w, v.editor);
+    }
     writeNavState(w, v.nav);
 }
 
@@ -1413,6 +2073,7 @@ export function readClickReply(r: Reader): ClickReply {
     const navigated = r.bool();
     const frame = (r.u8() === 1 ? readFrame(r) : null);
     const editable = (r.u8() === 1 ? readEditableHit(r) : null);
+    const editor = (r.u8() === 1 ? readTextEditorState(r) : null);
     const nav = readNavState(r);
   return {
       kind: "clickReply",
@@ -1420,6 +2081,7 @@ export function readClickReply(r: Reader): ClickReply {
       navigated,
       frame,
       editable,
+      editor,
       nav,
   };
 }
@@ -1499,8 +2161,480 @@ export function readError(r: Reader): Error {
   };
 }
 
-export type AppRequest = LoadRequest | LoadHtmlRequest | BackRequest | ForwardRequest | ReloadRequest | ClickAtRequest | SetViewportRequest | ScrollRequest | HitTestRequest | CommitTextRequest | PumpRequest | GetFrameRequest | GetNavRequest | PingRequest | ExportSessionStorageRequest | ImportSessionStorageRequest | ExportHistoryRequest | ImportHistoryRequest | DeliverMessageRequest | DisposeRequest;
-export type AppReply = FrameReply | HitInfoReply | PumpReply | FrameBytesReply | NavStateReply | ClickReply | SessionStorageReply | HistoryReply | StatusReply | Error;
+export interface GetSurfaceRequest {
+  readonly kind: "getSurface";
+  readonly journeySelectors: readonly string[] | null;
+  readonly base: string | null;
+}
+
+export function writeGetSurface(w: Writer, v: GetSurfaceRequest): void {
+    if (v.journeySelectors === null || v.journeySelectors === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.u32(v.journeySelectors.length);
+      for (const item of v.journeySelectors) {
+      w.str(item);
+      }
+    }
+    if (v.base === null || v.base === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.base);
+    }
+}
+
+export function readGetSurface(r: Reader): GetSurfaceRequest {
+    const journeySelectors = (r.u8() === 1 ? (() => { const n = r.u32(); const a: string[] = []; for (let i = 0; i < n; i += 1) a.push(r.str()); return a; })() : null);
+    const base = (r.u8() === 1 ? r.str() : null);
+  return {
+      kind: "getSurface",
+      journeySelectors,
+      base,
+  };
+}
+
+export interface SurfaceReply {
+  readonly kind: "surfaceReply";
+  readonly width: number;
+  readonly height: number;
+  readonly frameRev: number;
+  readonly pixels: Uint8Array | null;
+  readonly generation: string;
+  readonly patch: boolean;
+  readonly compression: number;
+  readonly journey: JourneySnapshot | null;
+}
+
+export function writeSurfaceReply(w: Writer, v: SurfaceReply): void {
+    w.u32(v.width);
+    w.u32(v.height);
+    w.u32(v.frameRev);
+    if (v.pixels === null || v.pixels === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.bytes(v.pixels);
+    }
+    w.str(v.generation);
+    w.bool(v.patch);
+    w.u8(v.compression);
+    if (v.journey === null || v.journey === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      writeJourneySnapshot(w, v.journey);
+    }
+}
+
+export function readSurfaceReply(r: Reader): SurfaceReply {
+    const width = r.u32();
+    const height = r.u32();
+    const frameRev = r.u32();
+    const pixels = (r.u8() === 1 ? r.bytes(true) : null);
+    const generation = r.str();
+    const patch = r.bool();
+    const compression = r.u8();
+    const journey = (r.u8() === 1 ? readJourneySnapshot(r) : null);
+  return {
+      kind: "surfaceReply",
+      width,
+      height,
+      frameRev,
+      pixels,
+      generation,
+      patch,
+      compression,
+      journey,
+  };
+}
+
+export interface PressKeyRequest {
+  readonly kind: "pressKey";
+  readonly key: string;
+  readonly code: string;
+  readonly phase: KeyPhase;
+  readonly repeat: boolean;
+  readonly shiftKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly altKey: boolean;
+  readonly metaKey: boolean;
+}
+
+export function writePressKey(w: Writer, v: PressKeyRequest): void {
+    w.str(v.key);
+    w.str(v.code);
+    writeKeyPhase(w, v.phase);
+    w.bool(v.repeat);
+    w.bool(v.shiftKey);
+    w.bool(v.ctrlKey);
+    w.bool(v.altKey);
+    w.bool(v.metaKey);
+}
+
+export function readPressKey(r: Reader): PressKeyRequest {
+    const key = r.str();
+    const code = r.str();
+    const phase = readKeyPhase(r);
+    const repeat = r.bool();
+    const shiftKey = r.bool();
+    const ctrlKey = r.bool();
+    const altKey = r.bool();
+    const metaKey = r.bool();
+  return {
+      kind: "pressKey",
+      key,
+      code,
+      phase,
+      repeat,
+      shiftKey,
+      ctrlKey,
+      altKey,
+      metaKey,
+  };
+}
+
+export interface KeyReply {
+  readonly kind: "keyReply";
+  readonly frame: Frame | null;
+  readonly nav: NavState;
+  readonly editor: TextEditorState | null;
+}
+
+export function writeKeyReply(w: Writer, v: KeyReply): void {
+    if (v.frame === null || v.frame === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      writeFrame(w, v.frame);
+    }
+    writeNavState(w, v.nav);
+    if (v.editor === null || v.editor === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      writeTextEditorState(w, v.editor);
+    }
+}
+
+export function readKeyReply(r: Reader): KeyReply {
+    const frame = (r.u8() === 1 ? readFrame(r) : null);
+    const nav = readNavState(r);
+    const editor = (r.u8() === 1 ? readTextEditorState(r) : null);
+  return {
+      kind: "keyReply",
+      frame,
+      nav,
+      editor,
+  };
+}
+
+export interface EditCompositionRequest {
+  readonly kind: "editComposition";
+  readonly phase: CompositionPhase;
+  readonly nodeId: string;
+  readonly text: string;
+  readonly start: number;
+  readonly length: number;
+}
+
+export function writeEditComposition(w: Writer, v: EditCompositionRequest): void {
+    writeCompositionPhase(w, v.phase);
+    w.str(v.nodeId);
+    w.str(v.text);
+    w.i32(v.start);
+    w.i32(v.length);
+}
+
+export function readEditComposition(r: Reader): EditCompositionRequest {
+    const phase = readCompositionPhase(r);
+    const nodeId = r.str();
+    const text = r.str();
+    const start = r.i32();
+    const length = r.i32();
+  return {
+      kind: "editComposition",
+      phase,
+      nodeId,
+      text,
+      start,
+      length,
+  };
+}
+
+export interface MovePointerRequest {
+  readonly kind: "movePointer";
+  readonly x: number;
+  readonly y: number;
+  readonly leave: boolean;
+}
+
+export function writeMovePointer(w: Writer, v: MovePointerRequest): void {
+    w.f64(v.x);
+    w.f64(v.y);
+    w.bool(v.leave);
+}
+
+export function readMovePointer(r: Reader): MovePointerRequest {
+    const x = r.f64();
+    const y = r.f64();
+    const leave = r.bool();
+  return {
+      kind: "movePointer",
+      x,
+      y,
+      leave,
+  };
+}
+
+export interface MovePointerReply {
+  readonly kind: "movePointerReply";
+  readonly hit: HitInfo;
+  readonly frame: Frame | null;
+  readonly nav: NavState;
+}
+
+export function writeMovePointerReply(w: Writer, v: MovePointerReply): void {
+    writeHitInfo(w, v.hit);
+    if (v.frame === null || v.frame === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      writeFrame(w, v.frame);
+    }
+    writeNavState(w, v.nav);
+}
+
+export function readMovePointerReply(r: Reader): MovePointerReply {
+    const hit = readHitInfo(r);
+    const frame = (r.u8() === 1 ? readFrame(r) : null);
+    const nav = readNavState(r);
+  return {
+      kind: "movePointerReply",
+      hit,
+      frame,
+      nav,
+  };
+}
+
+export interface InsertTextRequest {
+  readonly kind: "insertText";
+  readonly nodeId: string;
+  readonly text: string;
+}
+
+export function writeInsertText(w: Writer, v: InsertTextRequest): void {
+    w.str(v.nodeId);
+    w.str(v.text);
+}
+
+export function readInsertText(r: Reader): InsertTextRequest {
+    const nodeId = r.str();
+    const text = r.str();
+  return {
+      kind: "insertText",
+      nodeId,
+      text,
+  };
+}
+
+export interface PointerButtonRequest {
+  readonly kind: "pointerButton";
+  readonly x: number;
+  readonly y: number;
+  readonly phase: PointerPhase;
+  readonly button: number;
+}
+
+export function writePointerButton(w: Writer, v: PointerButtonRequest): void {
+    w.f64(v.x);
+    w.f64(v.y);
+    writePointerPhase(w, v.phase);
+    w.u8(v.button);
+}
+
+export function readPointerButton(r: Reader): PointerButtonRequest {
+    const x = r.f64();
+    const y = r.f64();
+    const phase = readPointerPhase(r);
+    const button = r.u8();
+  return {
+      kind: "pointerButton",
+      x,
+      y,
+      phase,
+      button,
+  };
+}
+
+export interface ClipboardRequest {
+  readonly kind: "clipboard";
+  readonly action: ClipboardAction;
+  readonly text: string;
+  readonly modifiers: number;
+}
+
+export function writeClipboard(w: Writer, v: ClipboardRequest): void {
+    writeClipboardAction(w, v.action);
+    w.str(v.text);
+    w.u8(v.modifiers);
+}
+
+export function readClipboard(r: Reader): ClipboardRequest {
+    const action = readClipboardAction(r);
+    const text = r.str();
+    const modifiers = r.u8();
+  return {
+      kind: "clipboard",
+      action,
+      text,
+      modifiers,
+  };
+}
+
+export interface ClipboardReply {
+  readonly kind: "clipboardReply";
+  readonly frame: Frame | null;
+  readonly nav: NavState;
+  readonly editor: TextEditorState | null;
+  readonly text: string | null;
+  readonly cutId: string | null;
+}
+
+export function writeClipboardReply(w: Writer, v: ClipboardReply): void {
+    if (v.frame === null || v.frame === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      writeFrame(w, v.frame);
+    }
+    writeNavState(w, v.nav);
+    if (v.editor === null || v.editor === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      writeTextEditorState(w, v.editor);
+    }
+    if (v.text === null || v.text === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.text);
+    }
+    if (v.cutId === null || v.cutId === undefined) {
+      w.u8(0);
+    } else {
+      w.u8(1);
+      w.str(v.cutId);
+    }
+}
+
+export function readClipboardReply(r: Reader): ClipboardReply {
+    const frame = (r.u8() === 1 ? readFrame(r) : null);
+    const nav = readNavState(r);
+    const editor = (r.u8() === 1 ? readTextEditorState(r) : null);
+    const text = (r.u8() === 1 ? r.str() : null);
+    const cutId = (r.u8() === 1 ? r.str() : null);
+  return {
+      kind: "clipboardReply",
+      frame,
+      nav,
+      editor,
+      text,
+      cutId,
+  };
+}
+
+export interface FinishCutRequest {
+  readonly kind: "finishCut";
+  readonly id: string;
+  readonly written: boolean;
+}
+
+export function writeFinishCut(w: Writer, v: FinishCutRequest): void {
+    w.str(v.id);
+    w.bool(v.written);
+}
+
+export function readFinishCut(r: Reader): FinishCutRequest {
+    const id = r.str();
+    const written = r.bool();
+  return {
+      kind: "finishCut",
+      id,
+      written,
+  };
+}
+
+export interface WheelRequest {
+  readonly kind: "wheel";
+  readonly x: number;
+  readonly y: number;
+  readonly dx: number;
+  readonly dy: number;
+  readonly modifiers: number;
+}
+
+export function writeWheel(w: Writer, v: WheelRequest): void {
+    w.f64(v.x);
+    w.f64(v.y);
+    w.f64(v.dx);
+    w.f64(v.dy);
+    w.u8(v.modifiers);
+}
+
+export function readWheel(r: Reader): WheelRequest {
+    const x = r.f64();
+    const y = r.f64();
+    const dx = r.f64();
+    const dy = r.f64();
+    const modifiers = r.u8();
+  return {
+      kind: "wheel",
+      x,
+      y,
+      dx,
+      dy,
+      modifiers,
+  };
+}
+
+export interface TouchContactRequest {
+  readonly kind: "touchContact";
+  readonly pointerId: number;
+  readonly x: number;
+  readonly y: number;
+  readonly phase: TouchPhase;
+  readonly pressure: number;
+}
+
+export function writeTouchContact(w: Writer, v: TouchContactRequest): void {
+    w.u32(v.pointerId);
+    w.f64(v.x);
+    w.f64(v.y);
+    writeTouchPhase(w, v.phase);
+    w.f64(v.pressure);
+}
+
+export function readTouchContact(r: Reader): TouchContactRequest {
+    const pointerId = r.u32();
+    const x = r.f64();
+    const y = r.f64();
+    const phase = readTouchPhase(r);
+    const pressure = r.f64();
+  return {
+      kind: "touchContact",
+      pointerId,
+      x,
+      y,
+      phase,
+      pressure,
+  };
+}
+
+export type AppRequest = LoadRequest | LoadHtmlRequest | BackRequest | ForwardRequest | ReloadRequest | ClickAtRequest | SetViewportRequest | ScrollRequest | HitTestRequest | CommitTextRequest | CommitSelectRequest | PumpRequest | GetFrameRequest | GetAudioRequest | GetNavRequest | PingRequest | ExportSessionStorageRequest | ImportSessionStorageRequest | ExportHistoryRequest | ImportHistoryRequest | DisposeRequest | GetSurfaceRequest | PressKeyRequest | EditCompositionRequest | MovePointerRequest | InsertTextRequest | PointerButtonRequest | ClipboardRequest | FinishCutRequest | WheelRequest | TouchContactRequest;
+export type AppReply = FrameReply | HitInfoReply | PumpReply | FrameBytesReply | AudioReply | NavStateReply | ClickReply | SessionStorageReply | HistoryReply | StatusReply | Error | SurfaceReply | KeyReply | MovePointerReply | ClipboardReply;
 
 /** Encode [u32 len][u64 requestId][u16 tag][payload]. */
 export function encodeRequest(requestId: number, msg: AppRequest): ArrayBuffer {
@@ -1520,16 +2654,27 @@ export function encodeRequest(requestId: number, msg: AppRequest): ArrayBuffer {
     case "scroll": writeScroll(w, msg); break;
     case "hitTest": writeHitTest(w, msg); break;
     case "commitText": writeCommitText(w, msg); break;
+    case "commitSelect": writeCommitSelect(w, msg); break;
     case "pump": writePump(w, msg); break;
     case "getFrame": writeGetFrame(w, msg); break;
+    case "getAudio": writeGetAudio(w, msg); break;
     case "getNav": writeGetNav(w, msg); break;
     case "ping": writePing(w, msg); break;
     case "exportSessionStorage": writeExportSessionStorage(w, msg); break;
     case "importSessionStorage": writeImportSessionStorage(w, msg); break;
     case "exportHistory": writeExportHistory(w, msg); break;
     case "importHistory": writeImportHistory(w, msg); break;
-    case "deliverMessage": writeDeliverMessage(w, msg); break;
     case "dispose": writeDispose(w, msg); break;
+    case "getSurface": writeGetSurface(w, msg); break;
+    case "pressKey": writePressKey(w, msg); break;
+    case "editComposition": writeEditComposition(w, msg); break;
+    case "movePointer": writeMovePointer(w, msg); break;
+    case "insertText": writeInsertText(w, msg); break;
+    case "pointerButton": writePointerButton(w, msg); break;
+    case "clipboard": writeClipboard(w, msg); break;
+    case "finishCut": writeFinishCut(w, msg); break;
+    case "wheel": writeWheel(w, msg); break;
+    case "touchContact": writeTouchContact(w, msg); break;
   }
   w.patchU32(0, w.length);
   return w.finish();
@@ -1553,16 +2698,27 @@ export function decodeRequest(buf: ArrayBuffer | Uint8Array): { requestId: numbe
     case 8: msg = readScroll(r); break;
     case 9: msg = readHitTest(r); break;
     case 10: msg = readCommitText(r); break;
-    case 11: msg = readPump(r); break;
-    case 12: msg = readGetFrame(r); break;
-    case 13: msg = readGetNav(r); break;
-    case 14: msg = readPing(r); break;
-    case 15: msg = readExportSessionStorage(r); break;
-    case 16: msg = readImportSessionStorage(r); break;
-    case 17: msg = readExportHistory(r); break;
-    case 18: msg = readImportHistory(r); break;
-    case 19: msg = readDeliverMessage(r); break;
-    case 20: msg = readDispose(r); break;
+    case 11: msg = readCommitSelect(r); break;
+    case 12: msg = readPump(r); break;
+    case 13: msg = readGetFrame(r); break;
+    case 14: msg = readGetAudio(r); break;
+    case 15: msg = readGetNav(r); break;
+    case 16: msg = readPing(r); break;
+    case 17: msg = readExportSessionStorage(r); break;
+    case 18: msg = readImportSessionStorage(r); break;
+    case 19: msg = readExportHistory(r); break;
+    case 20: msg = readImportHistory(r); break;
+    case 21: msg = readDispose(r); break;
+    case 32: msg = readGetSurface(r); break;
+    case 34: msg = readPressKey(r); break;
+    case 36: msg = readEditComposition(r); break;
+    case 37: msg = readMovePointer(r); break;
+    case 39: msg = readInsertText(r); break;
+    case 40: msg = readPointerButton(r); break;
+    case 41: msg = readClipboard(r); break;
+    case 43: msg = readFinishCut(r); break;
+    case 44: msg = readWheel(r); break;
+    case 45: msg = readTouchContact(r); break;
     default: throw new Error(`ipc: unknown request tag ${tag}`);
   }
   if (r.remaining !== 0) throw new Error(`ipc: trailing bytes in request tag ${tag}`);
@@ -1570,7 +2726,9 @@ export function decodeRequest(buf: ArrayBuffer | Uint8Array): { requestId: numbe
 }
 
 export function encodeReply(requestId: number, msg: AppReply): ArrayBuffer {
-  const w = new Writer();
+  const w = msg.kind === "surfaceReply" && msg.pixels && msg.journey === null
+    ? new Writer(38 + msg.pixels.byteLength + new TextEncoder().encode(msg.generation).length)
+    : new Writer();
   w.u32(0);
   w.u64(requestId);
   const tag: number = MessageTag[msg.kind as keyof typeof MessageTag];
@@ -1580,15 +2738,20 @@ export function encodeReply(requestId: number, msg: AppReply): ArrayBuffer {
     case "hitInfoReply": writeHitInfoReply(w, msg); break;
     case "pumpReply": writePumpReply(w, msg); break;
     case "frameBytesReply": writeFrameBytesReply(w, msg); break;
+    case "audioReply": writeAudioReply(w, msg); break;
     case "navStateReply": writeNavStateReply(w, msg); break;
     case "clickReply": writeClickReply(w, msg); break;
     case "sessionStorageReply": writeSessionStorageReply(w, msg); break;
     case "historyReply": writeHistoryReply(w, msg); break;
     case "statusReply": writeStatusReply(w, msg); break;
     case "error": writeError(w, msg); break;
+    case "surfaceReply": writeSurfaceReply(w, msg); break;
+    case "keyReply": writeKeyReply(w, msg); break;
+    case "movePointerReply": writeMovePointerReply(w, msg); break;
+    case "clipboardReply": writeClipboardReply(w, msg); break;
   }
   w.patchU32(0, w.length);
-  return w.finish();
+  return w.finish(true);
 }
 
 export function decodeReply(buf: ArrayBuffer | Uint8Array): { requestId: number; msg: AppReply } {
@@ -1599,16 +2762,21 @@ export function decodeReply(buf: ArrayBuffer | Uint8Array): { requestId: number;
   if (totalLen !== r.size) throw new Error(`ipc: frame length ${totalLen} != buffer ${r.size}`);
   let msg: AppReply;
   switch (tag) {
-    case 21: msg = readFrameReply(r); break;
-    case 22: msg = readHitInfoReply(r); break;
-    case 23: msg = readPumpReply(r); break;
-    case 24: msg = readFrameBytesReply(r); break;
-    case 25: msg = readNavStateReply(r); break;
-    case 26: msg = readClickReply(r); break;
-    case 27: msg = readSessionStorageReply(r); break;
-    case 28: msg = readHistoryReply(r); break;
-    case 29: msg = readStatusReply(r); break;
+    case 22: msg = readFrameReply(r); break;
+    case 23: msg = readHitInfoReply(r); break;
+    case 24: msg = readPumpReply(r); break;
+    case 25: msg = readFrameBytesReply(r); break;
+    case 26: msg = readAudioReply(r); break;
+    case 27: msg = readNavStateReply(r); break;
+    case 28: msg = readClickReply(r); break;
+    case 29: msg = readSessionStorageReply(r); break;
+    case 30: msg = readHistoryReply(r); break;
+    case 31: msg = readStatusReply(r); break;
     case 0: msg = readError(r); break;
+    case 33: msg = readSurfaceReply(r); break;
+    case 35: msg = readKeyReply(r); break;
+    case 38: msg = readMovePointerReply(r); break;
+    case 42: msg = readClipboardReply(r); break;
     default: throw new Error(`ipc: unknown reply tag ${tag}`);
   }
   if (r.remaining !== 0) throw new Error(`ipc: trailing bytes in reply tag ${tag}`);

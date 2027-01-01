@@ -1,14 +1,11 @@
-import type { DomTree, FragmentTree, NodeId, Rect } from "@browser-engine/ir";
-import { px } from "@browser-engine/ir";
+import type { ComputedStyle, DomTree, FragmentTree, NodeId, Rect } from "@browser-engine/ir";
+import { projectRect, px, textControlValueOf } from "@browser-engine/ir";
 import { advanceEmForCodePoint, type FontFace } from "@browser-engine/font";
-import { pipelineFaces } from "@browser-engine/cli";
+import { pipelineFaces } from "@browser-engine/cli/runtime";
+import { fragmentBorderBox, walkFragmentPositions } from "@browser-engine/layout";
+import type { EditFocus } from "@browser-engine/paint";
 
-export interface EditFocus {
-  readonly nodeId: NodeId;
-  readonly caret: number;
-  readonly selStart: number;
-  readonly selEnd: number;
-}
+export type { EditFocus } from "@browser-engine/paint";
 
 export interface RgbaSurface {
   readonly width: number;
@@ -75,9 +72,9 @@ function strokeRect(
 function elementText(dom: DomTree, element: NodeId): string {
   const node = dom.nodes.get(element);
   if (node === undefined) return "";
-  if (node.kind === "element" && node.tag === "input") {
-    return node.attrs?.get("value") ?? "";
-  }
+  if (node.tag === "input" || node.tag === "textarea") return textControlValueOf(dom, node);
+  const value = dom.control?.get(element)?.value;
+  if (value !== undefined) return value;
   const parts: string[] = [];
   const visit = (id: NodeId): void => {
     const n = dom.nodes.get(id);
@@ -104,52 +101,42 @@ function isDescendantOrSelf(dom: DomTree, node: NodeId, ancestor: NodeId): boole
 }
 
 function borderBoxOf(tree: FragmentTree, dom: DomTree, element: NodeId): Box | null {
-  let best: Box | null = null;
-  let bestArea = -1;
-  for (const fragment of tree.fragments.values()) {
-    if (!isDescendantOrSelf(dom, fragment.node, element) && fragment.node !== element) continue;
-    if (fragment.node !== element) continue;
-    const b = fragment.box.borderBox;
-    const box = {
-      x: Number(b.x),
-      y: Number(b.y),
-      width: Number(b.width),
-      height: Number(b.height),
-    };
-    const area = box.width * box.height;
-    if (area >= bestArea) {
-      best = box;
-      bestArea = area;
-    }
-  }
-  if (best !== null) return best;
-  for (const fragment of tree.fragments.values()) {
-    if (!isDescendantOrSelf(dom, fragment.node, element)) continue;
-    const b = fragment.box.borderBox;
-    return {
-      x: Number(b.x),
-      y: Number(b.y),
+  const exact = fragmentBorderBox(tree, element);
+  if (exact !== null) return exact;
+  let fallback: Box | null = null;
+  walkFragmentPositions(tree, (fragment, originX, originY, _id, matrix) => {
+    if (!isDescendantOrSelf(dom, fragment.node, element)) return;
+    const b = projectRect(fragment.box.borderBox, originX, originY, matrix);
+    fallback = {
+      x: b.x,
+      y: b.y,
       width: Math.max(40, Number(b.width)),
       height: Math.max(24, Number(b.height)),
     };
-  }
-  return null;
+    return true;
+  });
+  return fallback;
 }
 
-function contentOrigin(tree: FragmentTree, dom: DomTree, element: NodeId): { x: number; y: number; fontSize: number } | null {
-  for (const fragment of tree.fragments.values()) {
-    if (!isDescendantOrSelf(dom, fragment.node, element)) continue;
-    if (fragment.text === undefined || fragment.text.glyphs.length === 0) continue;
+interface FocusOrigin {
+  readonly x: number;
+  readonly y: number;
+  readonly fontSize: number;
+}
+
+function contentOrigin(tree: FragmentTree, dom: DomTree, element: NodeId, box: Box): FocusOrigin {
+  let origin: FocusOrigin | undefined;
+  walkFragmentPositions(tree, (fragment, originX, originY, _id, matrix) => {
     const c = fragment.box.contentBox;
-    return {
-      x: Number(c.x),
-      y: Number(c.y),
-      fontSize: Math.max(12, Number(fragment.text.fontSize)),
-    };
-  }
-  const box = borderBoxOf(tree, dom, element);
-  if (box === null) return null;
-  return { x: box.x + 8, y: box.y + 6, fontSize: 16 };
+    const fontScale = matrix === undefined ? 1 : Math.hypot(matrix[2], matrix[3]);
+    if (fragment.text === undefined || fragment.text.glyphs.length === 0 || !isDescendantOrSelf(dom, fragment.node, element)) return;
+    const { x, y } = projectRect(c, originX, originY, matrix);
+    if (origin === undefined || y < origin.y || (y === origin.y && x < origin.x)) {
+      origin = { x, y, fontSize: Math.max(12, Number(fragment.text.fontSize) * fontScale) };
+    }
+    return undefined;
+  });
+  return origin ?? { x: box.x + 8, y: box.y + 6, fontSize: 16 };
 }
 
 function measurePrefix(
@@ -199,10 +186,12 @@ export function focusOverlayBounds(
   tree: FragmentTree,
   dom: DomTree,
   focus: EditFocus,
+  scrollY = 0,
+  scrollX = 0,
 ): Rect | null {
   const box = borderBoxOf(tree, dom, focus.nodeId);
   if (box === null) return null;
-  return { x: px(box.x - 3), y: px(box.y - 3), width: px(box.width + 6), height: px(box.height + 6) };
+  return { x: px(box.x - scrollX - 3), y: px(box.y - scrollY - 3), width: px(box.width + 6), height: px(box.height + 6) };
 }
 
 export function paintFocusOverlay(
@@ -210,41 +199,48 @@ export function paintFocusOverlay(
   tree: FragmentTree,
   dom: DomTree,
   focus: EditFocus,
+  scrollY = 0,
+  pixelRatio = 1,
   faces: readonly FontFace[] = pipelineFaces,
+  scrollX = 0,
+  style?: ComputedStyle,
 ): void {
   const box = borderBoxOf(tree, dom, focus.nodeId);
   if (box === null) return;
-  strokeRect(surface, box, 2, 56, 189, 248, 0.95);
-  fillRect(surface, box.x, box.y, box.width, box.height, 56, 189, 248, 0.08);
+  const screen = { x: (box.x - scrollX) * pixelRatio, y: (box.y - scrollY) * pixelRatio, width: box.width * pixelRatio, height: box.height * pixelRatio };
+  strokeRect(surface, screen, 2 * pixelRatio, 56, 189, 248, 0.95);
+  fillRect(surface, screen.x, screen.y, screen.width, screen.height, 56, 189, 248, 0.08);
 
-  const origin = contentOrigin(tree, dom, focus.nodeId);
-  if (origin === null) return;
+  const origin = contentOrigin(tree, dom, focus.nodeId, box);
+  const originX = (origin.x - scrollX) * pixelRatio;
+  const originY = (origin.y - scrollY) * pixelRatio;
   const text = elementText(dom, focus.nodeId);
-  const fontSize = origin.fontSize;
+  const fontSize = origin.fontSize * pixelRatio;
   const lineHeight = fontSize * 1.25;
+  const clip = screen;
 
   const selA = clamp(focus.selStart, 0, text.length);
   const selB = clamp(focus.selEnd, 0, text.length);
   if (selA !== selB) {
     const start = measurePrefix(text, Math.min(selA, selB), fontSize, faces);
     const width = selectionWidth(text, selA, selB, fontSize, faces);
-    fillRect(
-      surface,
-      origin.x + start.x,
-      origin.y + start.line * lineHeight,
-      Math.max(2, width),
-      lineHeight,
-      56,
-      189,
-      248,
-      0.35,
-    );
+    const fromX = originX + start.x;
+    const fromY = originY + start.line * lineHeight;
+    const x = Math.max(clip.x, fromX);
+    const y = Math.max(clip.y, fromY);
+    const right = Math.min(clip.x + clip.width, fromX + Math.max(2 * pixelRatio, width));
+    const bottom = Math.min(clip.y + clip.height, fromY + lineHeight);
+    fillRect(surface, x, y, right - x, bottom - y, 56, 189, 248, 0.35);
   }
 
   const caret = measurePrefix(text, focus.caret, fontSize, faces);
-  const caretX = origin.x + caret.x;
-  const caretY = origin.y + caret.line * lineHeight;
-  fillRect(surface, caretX, caretY, 2, lineHeight, 248, 250, 252, 0.98);
+  const width = Math.min(2 * pixelRatio, clip.width);
+  const caretX = clamp(originX + caret.x, clip.x, clip.x + clip.width - width);
+  const startY = originY + caret.line * lineHeight;
+  const caretY = Math.max(clip.y, startY);
+  const height = Math.min(clip.y + clip.height, startY + lineHeight) - caretY;
+  const color = style?.color ?? { r: 248, g: 250, b: 252, a: 0.98 };
+  fillRect(surface, caretX, caretY, width, height, color.r, color.g, color.b, color.a);
 }
 
 export function normalizeFocus(

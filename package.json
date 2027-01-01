@@ -6,35 +6,41 @@
   "license": "MIT",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=20.19.0"
   },
   "workspaces": [
     "packages/*"
   ],
   "scripts": {
-    "build": "tsc --build",
+    "build": "tsc --build && node tools/build-platform-fonts.mjs && node tools/build-renderer-sandbox.mjs",
     "typecheck": "tsc --build --force",
     "clean": "tsc --build --clean",
     "lint": "eslint .",
     "test:eslint-rules": "node --test tools/eslint-rules/*.test.js",
     "test:constitution": "tsc --build && node --test tools/constitution-fixtures/constitution-guards.test.js",
     "test:open-source": "node --test tools/open-source-flywheel.test.js",
-    "test": "tsc --build && node --test packages/*/dist/*.test.js",
+    "test": "npm run build && node --test packages/*/dist/*.test.js",
     "benchmark": "npm run benchmark --workspace @browser-engine/benchmark",
     "evidence": "npm run wpt:subsets -- --trace && npm run benchmark",
-    "wpt": "tsc --build && node packages/cli/dist/index.js wpt",
-    "wpt:subsets": "tsc --build && node packages/cli/dist/index.js wpt-subsets",
+    "wpt": "npm run build && node packages/cli/dist/index.js wpt",
+    "wpt:subsets": "npm run build && node packages/cli/dist/index.js wpt-subsets",
+    "site-bilibili": "node --experimental-vm-modules tools/site-bilibili.mjs",
+    "site-bench": "npm run build && node tools/site-bench.mjs",
+    "wpt:official": "npm run build && node tools/wpt-official.mjs --wpt-root",
     "ci": "npm run typecheck && npm run lint && npm run test:eslint-rules && npm run test:constitution && npm run test:open-source && npm run test && npm run wpt:subsets",
-    "app": "tsc --build && node packages/app/dist/index.js",
-    "app:no-open": "tsc --build && node packages/app/dist/index.js --web --no-open",
-    "app:web": "tsc --build && node packages/app/dist/index.js --web",
-    "app:electron": "tsc --build && node packages/app/dist/index.js --electron",
-    "app:host": "tsc --build && node packages/app/dist/index.js --web --port 7788"
+    "app": "npm run build && node --experimental-vm-modules packages/app/dist/launch.js",
+    "app:native": "sh tools/start-native.sh",
+    "package:native": "node tools/package-native.mjs",
+    "app:no-open": "npm run build && node --experimental-vm-modules packages/app/dist/launch.js --no-open",
+    "app:web": "npm run build && node --experimental-vm-modules packages/app/dist/launch.js",
+    "app:host": "npm run build && node --experimental-vm-modules packages/app/dist/launch.js --port 7788"
   },
   "devDependencies": {
     "@types/node": "^22.10.7",
+    "esbuild": "0.28.2",
     "eslint": "^9.18.0",
     "fast-check": "4.8.0",
+    "globals": "^14.0.0",
     "typescript": "^5.7.3",
     "typescript-eslint": "^8.21.0"
   }

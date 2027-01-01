@@ -18,10 +18,13 @@ import {
 /** Minimal duplex endpoint — satisfied by Node's `Worker`/`parentPort`. */
 export interface PortLike {
   postMessage(data: ArrayBuffer, transfer?: readonly ArrayBuffer[]): void;
+  postSurface?(id: number, reply: Extract<AppReply, { kind: "surfaceReply" }>): boolean;
+  postAudio?(id: number, reply: Extract<AppReply, { kind: "audioReply" }>): boolean;
   onMessage(cb: (data: ArrayBuffer) => void): void;
 }
 
 interface Pending {
+  kind: AppRequest["kind"];
   resolve: (msg: AppReply) => void;
   reject: (err: Error) => void;
 }
@@ -56,19 +59,35 @@ export class RpcClient {
     });
   }
 
+  receiveSurface(id: number, reply: Extract<AppReply, { kind: "surfaceReply" }>): boolean {
+    const pending = this.#pending.get(id);
+    if (!pending || pending.kind !== "getSurface") return false;
+    this.#pending.delete(id);
+    pending.resolve(reply);
+    return true;
+  }
+
+  receiveAudio(id: number, reply: Extract<AppReply, { kind: "audioReply" }>): void {
+    const pending = this.#pending.get(id);
+    if (!pending || pending.kind !== "getAudio") return;
+    this.#pending.delete(id);
+    pending.resolve(reply);
+  }
+
   /** True after {@link failAll} ran — further calls reject immediately. */
   get closed(): boolean {
     return this.#closed;
   }
 
-  call(msg: AppRequest): Promise<AppReply> {
+  call(msg: AppRequest, identify?: (id: number) => void): Promise<AppReply> {
     if (this.#closed) {
       return Promise.reject(new ChannelClosedError());
     }
     const id = this.#nextId;
     this.#nextId += 1;
+    identify?.(id);
     return new Promise<AppReply>((resolve, reject) => {
-      this.#pending.set(id, { resolve, reject });
+      this.#pending.set(id, { resolve, reject, kind: msg.kind });
       const frame = encodeRequest(id, msg);
       this.#port.postMessage(frame, [frame]);
     });
@@ -89,7 +108,7 @@ export class RpcClient {
  */
 export function servePort(
   port: PortLike,
-  handle: (msg: AppRequest) => Promise<AppReply>,
+  handle: (msg: AppRequest, id: number) => Promise<AppReply>,
 ): void {
   port.onMessage((data) => {
     void (async () => {
@@ -97,7 +116,9 @@ export function servePort(
       try {
         const decoded = decodeRequest(data);
         requestId = decoded.requestId;
-        const reply = await handle(decoded.msg);
+        const reply = await handle(decoded.msg, requestId);
+        if (decoded.msg.kind === "getSurface" && reply.kind === "surfaceReply" && port.postSurface?.(requestId, reply)) return;
+        if (decoded.msg.kind === "getAudio" && reply.kind === "audioReply" && port.postAudio?.(requestId, reply)) return;
         const frame = encodeReply(requestId, reply);
         port.postMessage(frame, [frame]);
       } catch (error: unknown) {

@@ -12,11 +12,9 @@
     ".": "./dist/index.js"
   },
   "scripts": {
-    "build": "tsc --build",
-    "start": "tsc --build && node dist/index.js",
-    "electron": "tsc --build && node dist/index.js --electron",
-    "web": "tsc --build && node dist/index.js --web",
-    "test": "tsc --build && node --test dist/*.test.js"
+    "build": "tsc --build && node ../../tools/build-renderer-sandbox.mjs",
+    "start": "npm run build && node --experimental-vm-modules dist/launch.js",
+    "test": "npm run build && node --test dist/*.test.js"
   },
   "dependencies": {
     "@browser-engine/guest": "0.0.0",
@@ -29,7 +27,7 @@
     "@browser-engine/layout": "0.0.0",
     "@browser-engine/paint": "0.0.0"
   },
-  "optionalDependencies": {
-    "electron": "^37.2.0"
+  "devDependencies": {
+    "@browser-engine/gpu": "0.0.0"
   }
 }

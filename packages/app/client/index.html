@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>browser-engine-shia</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<div id="app">
+  <header class="chrome">
+    <div class="tabstrip">
+      <div class="tabs" id="tabs" role="tablist" aria-label="标签页"></div>
+      <button class="icon-btn new-tab" id="new-tab" title="新建标签页" aria-label="新建标签页">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+      </button>
+    </div>
+    <div class="toolbar">
+      <button class="icon-btn" id="back" title="后退" aria-label="后退" disabled>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8H3M7.5 3.5 3 8l4.5 4.5"/></svg>
+      </button>
+      <button class="icon-btn" id="forward" title="前进" aria-label="前进" disabled>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M8.5 3.5 13 8l-4.5 4.5"/></svg>
+      </button>
+      <button class="icon-btn" id="reload" title="重新加载" aria-label="重新加载">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3"/></svg>
+      </button>
+      <form class="omnibox" id="omnibox" autocomplete="off">
+        <span class="badge" id="badge"></span>
+        <input id="address" type="text" spellcheck="false" autocapitalize="off"
+          placeholder="搜索或输入网址" aria-label="地址栏">
+        <button type="button" class="icon-btn" id="star" title="添加书签" aria-label="添加书签" aria-pressed="false" disabled>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.3 10 5.6 14.8 6.2 11.3 9.6 12.2 14.4 8 12.1 3.8 14.4 4.7 9.6 1.2 6.2 6 5.6Z"/></svg>
+        </button>
+      </form>
+      <button class="icon-btn" id="downloads-btn" title="下载内容" aria-label="下载内容" aria-haspopup="true">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></svg>
+        <span class="count" id="downloads-count" hidden></span>
+      </button>
+      <button class="icon-btn" id="menu-btn" title="菜单" aria-label="菜单" aria-haspopup="true">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3.5" r=".6"/><circle cx="8" cy="8" r=".6"/><circle cx="8" cy="12.5" r=".6"/></svg>
+      </button>
+    </div>
+    <div class="progress" id="progress" hidden></div>
+  </header>
+
+  <main class="stage" id="stage" tabindex="0" aria-label="页面内容">
+    <canvas id="frame" width="1" height="1"></canvas>
+    <div class="scrollbar" id="scrollbar" hidden><div class="thumb" id="thumb"></div></div>
+    <div class="empty" id="empty" hidden><div class="spinner"></div><span>正在加载…</span></div>
+    <div class="crash" id="crash" hidden>
+      <div class="crash-card">
+        <h2>此标签页的渲染进程已退出</h2>
+        <p>页面可能运行了引擎暂不支持的内容。重新加载会启动新的渲染进程。</p>
+        <button class="primary" id="crash-reload">重新加载</button>
+      </div>
+    </div>
+    <div class="status" id="status" hidden></div>
+    <div class="drop" id="drop" hidden><span>松开即可在当前标签页打开 HTML 文件</span></div>
+  </main>
+
+  <div class="panel menu" id="menu" role="menu" hidden>
+    <button role="menuitem" data-action="new-tab">新建标签页<kbd data-key="T"></kbd></button>
+    <button role="menuitem" data-action="reopen">恢复关闭的标签页<kbd data-key="Shift+T"></kbd></button>
+    <button role="menuitem" data-action="bookmarks">书签<kbd data-key="Shift+B"></kbd></button>
+    <button role="menuitem" data-action="duplicate">复制当前标签页</button>
+    <button role="menuitem" data-action="home">回到主页</button>
+    <hr>
+    <button role="menuitem" data-action="open-file">打开本地 HTML 文件…<kbd data-key="O"></kbd></button>
+    <button role="menuitem" data-action="downloads">下载内容</button>
+    <button role="menuitem" data-action="info">页面信息</button>
+  </div>
+
+  <section class="panel menu" id="bookmarks" aria-label="书签" hidden>
+    <h3>书签</h3>
+    <input type="search" id="bookmark-filter" aria-label="搜索书签" placeholder="搜索标题或网址">
+    <div id="bookmark-list"></div>
+  </section>
+
+  <div class="panel downloads" id="downloads" hidden>
+    <h3>下载内容</h3>
+    <ul id="downloads-list"></ul>
+  </div>
+
+  <div class="panel info" id="info" hidden>
+    <h3>页面信息</h3>
+    <dl id="info-body"></dl>
+  </div>
+
+  <div class="banner" id="banner" hidden>与引擎的连接已断开，正在重新连接…</div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+  <input type="file" id="file" accept=".html,.htm,text/html" hidden>
+</div>
+</body>
+</html>

@@ -1,32 +1,33 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
+import { encodeSurfaceToPng } from "@browser-engine/backend";
+import { fragmentBorderBox } from "@browser-engine/layout";
 
 import { startAppServer } from "./server.js";
 import { TabHost } from "./tab-host.js";
 import { TabSession } from "./tab-session.js";
 import { applyTextEdit, findEditableNode } from "./page.js";
 
-void test("binary navigate omits base64 and /api/frame serves PNG", async () => {
+void test("navigate replies with frame metadata only and frame.png serves the pixels", async () => {
   const server = await startAppServer({ host: "127.0.0.1", port: 0 });
   try {
-    const nav = await fetch(new URL("/api/navigate", server.url), {
+    const nav = await fetch(new URL("/api/tabs/active/navigate", server.url), {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ target: "engine://home", width: 800, height: 600, frameMode: "binary" }),
+      body: JSON.stringify({ url: "engine://home" }),
     });
     assert.equal(nav.status, 200);
     const body = (await nav.json()) as {
       ok?: boolean;
-      pngBase64?: string;
-      frameMode?: string;
-      bytes?: number;
-      frameRev?: number;
+      frame?: { tabId: number; bytes: number; url: string } & Record<string, unknown>;
     };
     assert.equal(body.ok, true);
-    assert.equal(body.frameMode, "binary");
-    assert.equal(body.pngBase64, undefined);
-    assert.ok((body.bytes ?? 0) > 100);
-    const frame = await fetch(new URL("/api/frame", server.url));
+    assert.ok(body.frame !== undefined && body.frame !== null);
+    assert.equal(body.frame["pngBase64"], undefined);
+    assert.equal(body.frame.url, "engine://home");
+    assert.ok(body.frame.bytes > 100);
+    const frame = await fetch(new URL(`/api/tabs/${body.frame.tabId}/frame.png`, server.url));
     assert.equal(frame.status, 200);
     assert.match(frame.headers.get("content-type") ?? "", /image\/png/);
     const bytes = new Uint8Array(await frame.arrayBuffer());
@@ -79,18 +80,51 @@ void test("clicking editable returns editable hit without navigation", async () 
   const tab = new TabSession();
   await tab.navigate("engine://form", { viewport: { width: 900, height: 700 } });
   const page = tab.page!;
-  let x = 50;
-  let y = 50;
-  for (const fragment of page.fragmentTree.fragments.values()) {
-    const node = page.dom.nodes.get(fragment.node);
-    if (node?.kind === "element" && (node.tag === "textarea" || node.tag === "input" || node.attrs?.has("data-editable"))) {
-      const box = fragment.box.borderBox;
-      x = Number(box.x) + Math.min(10, Number(box.width) / 2);
-      y = Number(box.y) + Math.min(10, Number(box.height) / 2);
-      break;
-    }
-  }
-  const result = await tab.clickAt(x, y);
+  const input = [...page.dom.nodes.values()].find((node) => node.tag === "textarea");
+  assert.ok(input);
+  const box = fragmentBorderBox(page.fragmentTree, input.id);
+  assert.ok(box);
+  const result = await tab.clickAt(box.x + 10, box.y + 10);
   assert.equal(result.navigated, false);
   assert.ok(result.editable !== null, "expected editable hit");
+});
+
+void test("a settled document keeps its rendered frame and updates intrinsic size when the image request changes", async (t) => {
+  const imageUrl = (width: number, height: number, color: number): string => {
+    const pixels = new Uint8ClampedArray(width * height * 4);
+    pixels.forEach((_, index) => { pixels[index] = index % 4 === 0 ? color : index % 4 === 3 ? 255 : 0; });
+    const png = encodeSurfaceToPng({ width, height, pixels });
+    return "data:image/png;base64," + Buffer.from(png).toString("base64");
+  };
+  const source = imageUrl(32, 20, 50);
+  const replacement = imageUrl(48, 26, 220);
+  const tab = new TabSession();
+  t.after(() => tab.dispose());
+  await tab.navigate(`<!doctype html><body><img id="sample" src="${source}"><script>
+    window.advance = function() { document.getElementById("sample").setAttribute("src", ${JSON.stringify(replacement)}); };
+    window.tickCount = 0;
+    setInterval(function() { window.tickCount++; }, 50);
+  </script></body>`, { viewport: { width: 300, height: 220 }, keepAlive: true });
+  await tab.pump(1);
+  const stable = tab.page;
+  const img = [...(stable?.dom.nodes.values() ?? [])].find((node) => node.tag === "img");
+  assert.ok(stable && img);
+  assert.equal(fragmentBorderBox(stable.fragmentTree, img.id)?.width, 32);
+  const globals = tab.context.globals!;
+  const ticks = Number(globals["tickCount"]);
+  await delay(600);
+  await tab.pump(1);
+  assert.ok(Number(globals["tickCount"]) > ticks);
+  assert.equal(tab.page?.fragmentTree, stable.fragmentTree);
+  assert.equal(tab.page?.pngBytes, stable.pngBytes);
+  assert.equal(tab.frameRev, stable.frameRev);
+
+  (globals["advance"] as () => void)();
+  await tab.pump(1);
+  const next = tab.page;
+  assert.ok(next);
+  assert.equal(fragmentBorderBox(next.fragmentTree, img.id)?.width, 48);
+  assert.equal(fragmentBorderBox(next.fragmentTree, img.id)?.height, 26);
+  assert.notEqual(next.imageRequestKeys?.get(img.id), stable.imageRequestKeys?.get(img.id));
+  assert.notEqual(next.pngBytes, stable.pngBytes);
 });
