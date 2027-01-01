@@ -1,0 +1,23 @@
+{
+  "name": "official-html-select-selectedness",
+  "owner": "cli",
+  "root": "html/semantics/forms",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "the-option-element/option-selected.html",
+    "the-select-element/inserted-or-removed.html",
+    "the-select-element/option-selectedness-script-mutation.html",
+    "the-select-element/select-add.html",
+    "the-select-element/select-add-optgroup.html",
+    "the-select-element/select-ask-for-reset.html",
+    "the-select-element/select-attribute-change-reset.html",
+    "the-select-element/select-remove.html",
+    "the-select-element/select-selectedOptions-and-selected.html",
+    "the-select-element/select-selectedOptions-and-value.html",
+    "the-select-element/select-setter-dirtiness.html",
+    "the-select-element/selected-index.html"
+  ],
+  "baselinePassCount": 55,
+  "minSubtestCount": 55
+}

@@ -1,0 +1,2 @@
+@layer gallery, controls;
+@import "initial.css" layer(gallery) supports(display: grid);

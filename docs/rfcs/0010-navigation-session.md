@@ -123,10 +123,9 @@ URL) so history commits record where the browser actually landed.
   and later `window.open`/`target=` with the same name navigate that tab
   instead of opening another.
 - `window.opener` on a spawned tab is a reply proxy (`postMessage` +
-  `closed`) — `postMessage` JSON-clones and routes through
-  `NavState.pendingPostMessages` → the browser process → `DeliverMessage`
-  into the target tab's renderer; the receiver's `e.source` is the symmetric
-  reply proxy, so opener↔opened messaging round-trips across workers.
+  `closed`). Structured messages and transferred ports travel over the
+  worker channel through the browser process. The receiver's `e.source`
+  is the symmetric reply proxy.
   `noopener`/`noreferrer` opens ship `openerTabId: null` ⇒ `opener` is null.
 - `window.close()` honors the spec's script-closable gate: only tabs spawned
   by `window.open` (`NewTabRequest.scriptOpened`, threaded through

@@ -6,18 +6,8 @@
  * To do real per-pixel work we must decode PNG bytes into raw RGBA pixels.
  *
  * We deliberately avoid an external image library here: Node ships `zlib`
- * (the exact DEFLATE/zlib stream PNG uses), so a compact, correct decoder for
- * the 8-bit, non-interlaced PNGs a renderer emits is only a few dozen lines —
- * which keeps the harness self-contained and serves the project's
- * compat-per-LOC ethos. A matching encoder lets tests build fixtures and lets
- * callers persist a diff/baseline image.
- *
- * Supported subset (sufficient for reftest baselines):
- *   - bit depth 8
- *   - color types 0 (grayscale), 2 (RGB), 4 (grayscale+alpha), 6 (RGBA)
- *   - non-interlaced
- *   - all five scanline filters (None/Sub/Up/Average/Paeth) on decode
- * Anything outside this subset throws a descriptive error rather than guessing.
+ * (the exact DEFLATE/zlib stream PNG uses). A matching encoder lets tests build
+ * fixtures and lets callers persist a diff/baseline image.
  */
 import zlib from "node:zlib";
 
@@ -96,6 +86,7 @@ export function decodePng(bytes: Uint8Array): RawImage {
   let colorType = 0;
   let interlace = 0;
   let palette: Uint8Array | null = null;
+  let transparency: Uint8Array | undefined;
   const idatChunks: Uint8Array[] = [];
   let sawIhdr = false;
   let sawIend = false;
@@ -116,6 +107,7 @@ export function decodePng(bytes: Uint8Array): RawImage {
     const data = bytes.subarray(dataStart, dataEnd);
 
     if (type === "IHDR") {
+      if (length !== 13) throw new Error("invalid PNG: wrong IHDR length");
       width = view.getUint32(dataStart);
       height = view.getUint32(dataStart + 4);
       bitDepth = bytes[dataStart + 8] as number;
@@ -124,6 +116,8 @@ export function decodePng(bytes: Uint8Array): RawImage {
       sawIhdr = true;
     } else if (type === "PLTE") {
       palette = data.slice();
+    } else if (type === "tRNS") {
+      transparency = data;
     } else if (type === "IDAT") {
       idatChunks.push(data.slice());
     } else if (type === "IEND") {
@@ -136,14 +130,16 @@ export function decodePng(bytes: Uint8Array): RawImage {
 
   if (!sawIhdr) throw new Error("invalid PNG: missing IHDR chunk");
   if (!sawIend) throw new Error("invalid PNG: missing IEND chunk");
-  if (bitDepth !== 8) {
-    throw new Error(`unsupported PNG: bit depth ${bitDepth} (reftest decoder handles 8-bit only)`);
+  if (width === 0 || height === 0) throw new Error("invalid PNG: empty dimensions");
+  const isPalette = colorType === 3;
+  const packed = (isPalette || colorType === 0) && (bitDepth === 1 || bitDepth === 2 || bitDepth === 4);
+  if (bitDepth !== 8 && !packed) {
+    throw new Error(`unsupported PNG: bit depth ${bitDepth}`);
   }
   if (interlace !== 0) {
     throw new Error("unsupported PNG: interlaced images are not handled by the reftest decoder");
   }
 
-  const isPalette = colorType === 3;
   const channels = isPalette ? 1 : CHANNELS_BY_COLOR_TYPE[colorType];
   if (channels === undefined) {
     throw new Error(`unsupported PNG: color type ${colorType}`);
@@ -152,10 +148,10 @@ export function decodePng(bytes: Uint8Array): RawImage {
     throw new Error("invalid PNG: palette color type without a PLTE chunk");
   }
 
-  const raw = zlib.inflateSync(Buffer.concat(idatChunks));
-  const bytesPerPixel = channels;
-  const stride = width * bytesPerPixel;
+  const bytesPerPixel = Math.ceil(channels * bitDepth / 8);
+  const stride = Math.ceil(width * channels * bitDepth / 8);
   const expected = (stride + 1) * height;
+  const raw = zlib.inflateSync(Buffer.concat(idatChunks), { maxOutputLength: expected });
   if (raw.length < expected) {
     throw new Error(
       `invalid PNG: decompressed data too short (got ${raw.length}, need ${expected})`,
@@ -200,20 +196,31 @@ export function decodePng(bytes: Uint8Array): RawImage {
 
   // Expand whatever color type we decoded into uniform RGBA.
   const rgba = new Uint8Array(width * height * 4);
+  const transparentSample = (offset: number): number => transparency !== undefined && transparency.length >= offset + 2
+    ? (transparency[offset]! << 8) | transparency[offset + 1]!
+    : -1;
+  const transparentRed = transparentSample(0);
+  const transparentGreen = transparentSample(2);
+  const transparentBlue = transparentSample(4);
+  const maxSample = (1 << bitDepth) - 1;
   for (let p = 0; p < width * height; p += 1) {
     const src = p * channels;
     const dst = p * 4;
+    const bit = packed ? (p % width) * bitDepth : 0;
+    const sample = packed
+      ? (samples[Math.floor(p / width) * stride + (bit >> 3)]! >> (8 - bitDepth - (bit & 7))) & maxSample
+      : samples[src]!;
     let r: number;
     let g: number;
     let bch: number;
     let alpha: number;
     switch (colorType) {
       case 0: {
-        const v = samples[src] as number;
+        const v = packed ? sample * 255 / maxSample : sample;
         r = v;
         g = v;
         bch = v;
-        alpha = 255;
+        alpha = sample === transparentRed ? 0 : 255;
         break;
       }
       case 4: {
@@ -228,7 +235,7 @@ export function decodePng(bytes: Uint8Array): RawImage {
         r = samples[src] as number;
         g = samples[src + 1] as number;
         bch = samples[src + 2] as number;
-        alpha = 255;
+        alpha = r === transparentRed && g === transparentGreen && bch === transparentBlue ? 0 : 255;
         break;
       }
       case 6: {
@@ -240,11 +247,12 @@ export function decodePng(bytes: Uint8Array): RawImage {
       }
       case 3: {
         const pal = palette as Uint8Array;
-        const index = (samples[src] as number) * 3;
+        const index = sample * 3;
+        if (index + 2 >= pal.length) throw new Error("invalid PNG: palette index out of range");
         r = pal[index] as number;
         g = pal[index + 1] as number;
         bch = pal[index + 2] as number;
-        alpha = 255;
+        alpha = transparency?.[sample] ?? 255;
         break;
       }
       default:

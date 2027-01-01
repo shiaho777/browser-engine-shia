@@ -296,10 +296,12 @@ fixtures prove no DOM reach across the process boundary.
    inbound messages dispatch as virtual-loop tasks; V8 structured
    clone payloads; construction-time registry +
    `disposeWorkers`/`BrowsingContext.dispose()` teardown (unref alone
-   doesn't survive `node --test`). Open: `type:"module"` is an honest
-   TypeError (no worker ESM graph), worker `fetch`/`importScripts`
-   bypass the page's jar/CSP/COEP (raw undici/curl), no transferables,
-   no nested workers (SharedWorker landed separately — RFC 0042)
+   doesn't survive `node --test`). Module workers run a real ESM graph
+   (`vm.SourceTextModule`, static/dynamic imports + TLA); `fetch` executes
+   on the page's stack and `importScripts` brokers through the page's
+   source channel; ArrayBuffer transfer and nested workers are real.
+   Open: bare specifiers/import maps, import attributes, streamed request
+   bodies, and per-import `destination:"script"` fetch semantics
 🟡 **Service Workers** ✅ RFC 0034 — `navigator.serviceWorker.register`
    spawns a real `worker_threads` SW realm (install/activate/fetch/message
    events with waitUntil/respondWith, `caches`, `clients`, `skipWaiting`),
@@ -308,17 +310,20 @@ fixtures prove no DOM reach across the process boundary.
    stack (post request-gates, pre HTTP cache). The worker's own `fetch`
    loop-backs through the stack (cookies/CORS apply, self-interception
    impossible). Registrations live per-stack → survive tab navigations;
-   scope = longest-prefix match. Open: claim-always control model, no
-   update lifecycle, in-memory per-realm caches, no push/sync,
-   prefix scope matching
+   path-segment scope matching; waiting/update lifecycle + skipWaiting;
+   disk-backed shared caches; push subscriptions (host seam) and
+   Background Sync (online/offline queue) events. Open: claim-always
+   control model, unregister stub, no updatefound/statechange events,
+   no vendor push encryption/notification display
 🟡 **SharedWorker** ✅ RFC 0042 — `(url, name)`-keyed shared realms on
    `worker_threads`: each connect is a lane (MessagePort-shaped port with
    spec queuing/start/onmessage semantics on both sides, incl. the
    addEventListener-doesn't-start quirk); registry bound on the stack ⇒
    context-tree sharing incl. same-origin iframes + survives navigations;
    `destination:"sharedworker"` script channel, `worker-src` CSP gate,
-   last-lane teardown evicts the realm; `type:"module"` honest TypeError.
-   Open: no MessageChannel for documents, no transferables/nested spawn
+   last-lane teardown evicts the realm; ArrayBuffer transfer and nested
+   SharedWorker construction are real (parent-brokered). Open: worker ESM
+   graph, no MessageChannel transfer across realms
 🟡 **`<canvas>` 2D** ✅ RFC 0033 — `Canvas2DEngine` (`canvas2d.ts`) records
    an op log and rasterizes lazily through the existing CanvasKit/Skia
    backend; `canvas2dApi` is the guest-facing `CanvasRenderingContext2D`

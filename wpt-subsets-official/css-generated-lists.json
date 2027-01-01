@@ -1,0 +1,18 @@
+{
+  "name": "official-css-generated-lists",
+  "owner": "cascade",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "css/css-lists/parsing/list-style-invalid.html",
+    "css/css-lists/parsing/list-style-shorthand.sub.html",
+    "css/css-lists/parsing/list-style-valid.html"
+  ],
+  "reftests": [
+    "css/CSS2/syntax/escaped-newline-001.xht"
+  ],
+  "baselinePassCount": 33,
+  "minSubtestCount": 33,
+  "minPassPercent": 100
+}

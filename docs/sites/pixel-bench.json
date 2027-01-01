@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "viewport": { "width": 1280, "height": 900 },
+  "colorScheme": "light",
+  "tolerance": 24,
+  "sites": [
+    {
+      "name": "example",
+      "url": "https://example.com",
+      "titleContains": "Example",
+      "targetScore": 97
+    },
+    {
+      "name": "rust",
+      "url": "https://www.rust-lang.org/",
+      "titleContains": "Rust",
+      "targetScore": 90
+    },
+    {
+      "name": "wiki-zh",
+      "url": "https://zh.wikipedia.org/wiki/%E6%B5%8F%E8%A7%88%E5%99%A8",
+      "titleContains": "维基百科",
+      "targetScore": 90
+    }
+  ]
+}

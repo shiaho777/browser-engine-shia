@@ -1,0 +1,16 @@
+{
+  "name": "official-css-line-height",
+  "owner": "layout",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "css/css-inline/parsing/line-height-valid.html",
+    "css/css-inline/parsing/line-height-invalid.html",
+    "css/css-inline/parsing/line-height-computed.html",
+    "css/cssom/getComputedStyle-line-height.html"
+  ],
+  "baselinePassCount": 32,
+  "minSubtestCount": 35,
+  "minPassPercent": 90
+}

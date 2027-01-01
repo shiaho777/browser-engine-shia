@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-11-27T05:47:10.732Z",
+  "viewport": {
+    "width": 1280,
+    "height": 900
+  },
+  "devicePixelRatio": 1,
+  "colorScheme": "light",
+  "languages": [
+    "zh-CN",
+    "zh",
+    "en"
+  ],
+  "tolerance": 24,
+  "sites": [
+    {
+      "name": "example",
+      "url": "https://example.com",
+      "targetScore": 97,
+      "score": 95.85,
+      "status": "below-target",
+      "meanChannelDelta": 4.23,
+      "engineTitle": "Example Domain",
+      "reference": {
+        "browser": "Google Chrome 158.0.8127.37",
+        "capturedAt": "2026-11-27T05:46:53.529Z",
+        "title": "Example Domain"
+      }
+    },
+    {
+      "name": "rust",
+      "url": "https://www.rust-lang.org/",
+      "targetScore": 90,
+      "score": 96.49,
+      "status": "ok",
+      "meanChannelDelta": 3.02,
+      "engineTitle": "Rust Programming Language",
+      "reference": {
+        "browser": "Google Chrome 158.0.8127.37",
+        "capturedAt": "2026-11-27T05:47:00.807Z",
+        "title": "Rust Programming Language"
+      }
+    },
+    {
+      "name": "wiki-zh",
+      "url": "https://zh.wikipedia.org/wiki/%E6%B5%8F%E8%A7%88%E5%99%A8",
+      "targetScore": 90,
+      "score": 85.65,
+      "status": "below-target",
+      "meanChannelDelta": 14.91,
+      "engineTitle": "网页浏览器 - 维基百科，自由的百科全书",
+      "reference": {
+        "browser": "Google Chrome 158.0.8127.37",
+        "capturedAt": "2026-11-27T05:47:10.361Z",
+        "title": "网页浏览器 - 维基百科，自由的百科全书"
+      }
+    }
+  ]
+}

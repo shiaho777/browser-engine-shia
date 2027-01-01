@@ -126,7 +126,11 @@ before any script.
    our cache keys don't partition on it.
 5. `COEP: credentialless` doesn't exempt CORS-mode fetches (they authorize
    via CORS — correct per spec, worth stating since it's surprising).
-6. Report-only variants of these headers are not parsed (CSP has
-   report-only; COEP/COOP report-only exists in real browsers — a follow-up).
-7. The iframe COEP-inheritance check requires the child's OWN header; the
-   spec's `credentialless`-child relaxation isn't modeled (conservative).
+6. COEP and COOP parse report-only headers independently and deliver
+   reports to configured HTTP endpoints. JavaScript `ReportingObserver`
+   remains unimplemented.
+7. Credentialless iframe navigations use a top-document partition for
+   cookies, HTTP caching and Web Storage. Descendants share the partition
+   under the usual origin rules, including after renderer migration or
+   back-forward cache restoration. Service Worker and SharedWorker
+   registries are unavailable in this partition.

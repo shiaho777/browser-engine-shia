@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>响应式排版预览</title>
+<style>
+body { margin: 0; background: #eef4fc; }
+section { box-sizing: border-box; width: 100vw; height: 96px; padding: 12px; }
+.strip { background: #3566a1; width: 40px; height: 12px; margin: 0 0 8px; }
+.block { width: 100%; height: 40px; background: #9cbce0; }
+@media (min-width: 200px) {
+  body { background: #e6f5ee; }
+  .strip { background: #237956; width: 68px; }
+  .block { background: #8fc9ad; }
+}
+</style>
+<section aria-label="响应式排版样例">
+<div class="strip"></div>
+<div class="block"></div>
+</section>
+<script>
+const report = () => parent.postMessage({ previewWidth: innerWidth }, location.origin);
+addEventListener("resize", report);
+report();
+</script>
+</html>

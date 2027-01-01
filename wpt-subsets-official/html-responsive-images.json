@@ -1,0 +1,13 @@
+{
+  "name": "official-html-responsive-images",
+  "owner": "html",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "html/semantics/embedded-content/the-img-element/srcset/select-an-image-source.html"
+  ],
+  "baselinePassCount": 46,
+  "minSubtestCount": 46,
+  "minPassPercent": 100
+}

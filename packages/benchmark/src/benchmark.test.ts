@@ -1251,23 +1251,23 @@ const EVIDENCE: ExecutionEvidence = {
       unsupportedRangeWidth: {
         media: "screen and (width >= 1px)",
         url: "https://benchmark.test/unsupported-range-width-media-stylesheet.html",
-        fetchCalls: 1,
-        discoveredResources: 0,
-        loadedResources: 0,
+        fetchCalls: 2,
+        discoveredResources: 1,
+        loadedResources: 1,
         missingResources: 0,
-        loadedBytes: 0,
-        stylesheetCount: 1,
-        authorStylesheetCount: 0,
-        authorRuleCount: 0,
-        authorDeclarationCount: 0,
+        loadedBytes: 67,
+        stylesheetCount: 2,
+        authorStylesheetCount: 1,
+        authorRuleCount: 1,
+        authorDeclarationCount: 3,
         decodedImageCount: 0,
-        paintedBackground: false,
-        displayCommands: 1,
-        paintOps: ["text"],
-        pngBytes: 3100,
+        paintedBackground: true,
+        displayCommands: 2,
+        paintOps: ["rect", "text"],
+        pngBytes: 3200,
       },
       unsupportedRangeThenScreen: {
-        media: "(width >= 1px), screen",
+        media: "(width >= 5000px), screen",
         url: "https://benchmark.test/unsupported-range-then-screen-media-stylesheet.html",
         fetchCalls: 2,
         discoveredResources: 1,
@@ -1305,20 +1305,20 @@ const EVIDENCE: ExecutionEvidence = {
       unsupportedHover: {
         media: "screen and (hover: hover)",
         url: "https://benchmark.test/unsupported-hover-media-stylesheet.html",
-        fetchCalls: 1,
-        discoveredResources: 0,
-        loadedResources: 0,
+        fetchCalls: 2,
+        discoveredResources: 1,
+        loadedResources: 1,
         missingResources: 0,
-        loadedBytes: 0,
-        stylesheetCount: 1,
-        authorStylesheetCount: 0,
-        authorRuleCount: 0,
-        authorDeclarationCount: 0,
+        loadedBytes: 67,
+        stylesheetCount: 2,
+        authorStylesheetCount: 1,
+        authorRuleCount: 1,
+        authorDeclarationCount: 3,
         decodedImageCount: 0,
-        paintedBackground: false,
-        displayCommands: 1,
-        paintOps: ["text"],
-        pngBytes: 3100,
+        paintedBackground: true,
+        displayCommands: 2,
+        paintOps: ["rect", "text"],
+        pngBytes: 3200,
       },
       invalidEmptyFeature: {
         media: "screen and ()",
@@ -1341,20 +1341,20 @@ const EVIDENCE: ExecutionEvidence = {
       unsupportedBooleanWidth: {
         media: "screen and (width)",
         url: "https://benchmark.test/unsupported-boolean-width-media-stylesheet.html",
-        fetchCalls: 1,
-        discoveredResources: 0,
-        loadedResources: 0,
+        fetchCalls: 2,
+        discoveredResources: 1,
+        loadedResources: 1,
         missingResources: 0,
-        loadedBytes: 0,
-        stylesheetCount: 1,
-        authorStylesheetCount: 0,
-        authorRuleCount: 0,
-        authorDeclarationCount: 0,
+        loadedBytes: 67,
+        stylesheetCount: 2,
+        authorStylesheetCount: 1,
+        authorRuleCount: 1,
+        authorDeclarationCount: 3,
         decodedImageCount: 0,
-        paintedBackground: false,
-        displayCommands: 1,
-        paintOps: ["text"],
-        pngBytes: 3100,
+        paintedBackground: true,
+        displayCommands: 2,
+        paintOps: ["rect", "text"],
+        pngBytes: 3200,
       },
       unknownFeature: {
         media: "screen and (unknown-feature)",
@@ -1757,13 +1757,15 @@ const EVIDENCE: ExecutionEvidence = {
   subtreeReuse: {
     scenario: "synthetic",
     documentNodes: 365,
+    rounds: 7,
+    mutations: 252,
     boundaryHits: 119,
     boundaryMisses: 1,
-    boundaryStores: 1,
-    bypassed: 0,
+    fullLayoutMisses: 120,
     replayCorrect: true,
-    warmLayoutMs: 0.5,
-    coldLayoutMs: 4.2,
+    matchingFrames: 7,
+    warmRepaintMs: 0.5,
+    coldRepaintMs: 4.2,
   },
   paintDamage: {
     scenario: "synthetic",
@@ -1925,7 +1927,9 @@ void test("machine-readable benchmark evidence is generated from the same snapsh
 
 void test("static evidence dashboard is generated from the same snapshot", () => {
   const m = computeLiveMetrics(SYNTHETIC, 5, EVIDENCE);
-  const html = renderEvidenceDashboardHtml(buildSnapshot(m));
+  const html = renderEvidenceDashboardHtml(buildSnapshot(m), [
+    { name: "home < preview", score: 95.56, targetScore: 97, status: "ok" },
+  ]);
 
   assert.match(html, /<!doctype html>/);
   assert.match(html, /Evidence Dashboard/);
@@ -1939,15 +1943,15 @@ void test("static evidence dashboard is generated from the same snapshot", () =>
   assert.match(html, /Resource-Loaded Page/);
   assert.match(html, /3 discovered, 2 loaded, 1 missing/);
   assert.match(html, /Uppercase media-feature min-width author sheets/);
-  assert.match(html, /Unsupported range media-feature author sheets/);
+  assert.match(html, /Width range author sheets/);
   assert.match(html, /All-and media-feature min-width author sheets/);
   assert.match(html, /All-and media-feature max-width author sheets/);
   assert.match(html, /Only-all-and media-feature min-width author sheets/);
-  assert.match(html, /Unsupported range then screen author sheets/);
+  assert.match(html, /Width range then screen author sheets/);
   assert.match(html, /Unsupported calc media-feature author sheets/);
-  assert.match(html, /Unsupported hover media-feature author sheets/);
+  assert.match(html, /Hover media feature author sheets/);
   assert.match(html, /Invalid empty media-feature author sheets/);
-  assert.match(html, /Unsupported boolean width media-feature author sheets/);
+  assert.match(html, /Boolean width author sheets/);
   assert.match(html, /Unknown media-feature author sheets/);
   assert.match(html, /Invalid empty feature then screen author sheets/);
   assert.match(html, /Uppercase orientation landscape background/);
@@ -2076,6 +2080,7 @@ void test("static evidence dashboard is generated from the same snapshot", () =>
   assert.match(html, /Missing stylesheet author declarations/);
   assert.match(html, /Missing stylesheet background/);
   assert.match(html, /Real-Site Smoke/);
+  assert.match(html, /home &lt; preview<\/th><td>95\.56<\/td><td>≥ 97<\/td><td>ok/);
   assert.match(html, /event-loop-microtask, fetch, font-face, v8-guest-execution/);
   assert.doesNotMatch(html, /<script\b/i);
 });
@@ -2664,22 +2669,22 @@ void test("Req 4.1/4.2/4.3/4.4/4.6: the report carries all required sections", (
   assert.match(md, /Only-all-and media-feature min-width stylesheet author rules: 1/);
   assert.match(md, /Only-all-and media-feature min-width stylesheet author declarations: 3/);
   assert.match(md, /Only-all-and media-feature min-width stylesheet painted background: yes/);
-  assert.match(md, /Unsupported range media-feature stylesheet media: screen and \(width >= 1px\)/);
-  assert.match(md, /Unsupported range media-feature stylesheet fetch calls: 1/);
-  assert.match(md, /Unsupported range media-feature stylesheet external resources: 0 discovered, 0 loaded, 0 missing/);
-  assert.match(md, /Unsupported range media-feature stylesheet loaded bytes: 0/);
-  assert.match(md, /Unsupported range media-feature stylesheet author stylesheets: 0/);
-  assert.match(md, /Unsupported range media-feature stylesheet author rules: 0/);
-  assert.match(md, /Unsupported range media-feature stylesheet author declarations: 0/);
-  assert.match(md, /Unsupported range media-feature stylesheet painted background: no/);
-  assert.match(md, /Unsupported range then screen stylesheet media: \(width >= 1px\), screen/);
-  assert.match(md, /Unsupported range then screen stylesheet fetch calls: 2/);
-  assert.match(md, /Unsupported range then screen stylesheet external resources: 1 discovered, 1 loaded, 0 missing/);
-  assert.match(md, /Unsupported range then screen stylesheet loaded bytes: 67/);
-  assert.match(md, /Unsupported range then screen stylesheet author stylesheets: 1/);
-  assert.match(md, /Unsupported range then screen stylesheet author rules: 1/);
-  assert.match(md, /Unsupported range then screen stylesheet author declarations: 3/);
-  assert.match(md, /Unsupported range then screen stylesheet painted background: yes/);
+  assert.match(md, /Width range stylesheet media: screen and \(width >= 1px\)/);
+  assert.match(md, /Width range stylesheet fetch calls: 2/);
+  assert.match(md, /Width range stylesheet external resources: 1 discovered, 1 loaded, 0 missing/);
+  assert.match(md, /Width range stylesheet loaded bytes: 67/);
+  assert.match(md, /Width range stylesheet author stylesheets: 1/);
+  assert.match(md, /Width range stylesheet author rules: 1/);
+  assert.match(md, /Width range stylesheet author declarations: 3/);
+  assert.match(md, /Width range stylesheet painted background: yes/);
+  assert.match(md, /Width range then screen stylesheet media: \(width >= 5000px\), screen/);
+  assert.match(md, /Width range then screen stylesheet fetch calls: 2/);
+  assert.match(md, /Width range then screen stylesheet external resources: 1 discovered, 1 loaded, 0 missing/);
+  assert.match(md, /Width range then screen stylesheet loaded bytes: 67/);
+  assert.match(md, /Width range then screen stylesheet author stylesheets: 1/);
+  assert.match(md, /Width range then screen stylesheet author rules: 1/);
+  assert.match(md, /Width range then screen stylesheet author declarations: 3/);
+  assert.match(md, /Width range then screen stylesheet painted background: yes/);
   assert.match(md, /Unsupported calc media-feature stylesheet media: screen and \(min-width: calc\(1px\)\)/);
   assert.match(md, /Unsupported calc media-feature stylesheet fetch calls: 1/);
   assert.match(md, /Unsupported calc media-feature stylesheet external resources: 0 discovered, 0 loaded, 0 missing/);
@@ -2688,14 +2693,14 @@ void test("Req 4.1/4.2/4.3/4.4/4.6: the report carries all required sections", (
   assert.match(md, /Unsupported calc media-feature stylesheet author rules: 0/);
   assert.match(md, /Unsupported calc media-feature stylesheet author declarations: 0/);
   assert.match(md, /Unsupported calc media-feature stylesheet painted background: no/);
-  assert.match(md, /Unsupported hover media-feature stylesheet media: screen and \(hover: hover\)/);
-  assert.match(md, /Unsupported hover media-feature stylesheet fetch calls: 1/);
-  assert.match(md, /Unsupported hover media-feature stylesheet external resources: 0 discovered, 0 loaded, 0 missing/);
-  assert.match(md, /Unsupported hover media-feature stylesheet loaded bytes: 0/);
-  assert.match(md, /Unsupported hover media-feature stylesheet author stylesheets: 0/);
-  assert.match(md, /Unsupported hover media-feature stylesheet author rules: 0/);
-  assert.match(md, /Unsupported hover media-feature stylesheet author declarations: 0/);
-  assert.match(md, /Unsupported hover media-feature stylesheet painted background: no/);
+  assert.match(md, /Hover media feature stylesheet media: screen and \(hover: hover\)/);
+  assert.match(md, /Hover media feature stylesheet fetch calls: 2/);
+  assert.match(md, /Hover media feature stylesheet external resources: 1 discovered, 1 loaded, 0 missing/);
+  assert.match(md, /Hover media feature stylesheet loaded bytes: 67/);
+  assert.match(md, /Hover media feature stylesheet author stylesheets: 1/);
+  assert.match(md, /Hover media feature stylesheet author rules: 1/);
+  assert.match(md, /Hover media feature stylesheet author declarations: 3/);
+  assert.match(md, /Hover media feature stylesheet painted background: yes/);
   assert.match(md, /Invalid empty media-feature stylesheet media: screen and \(\)/);
   assert.match(md, /Invalid empty media-feature stylesheet fetch calls: 1/);
   assert.match(md, /Invalid empty media-feature stylesheet external resources: 0 discovered, 0 loaded, 0 missing/);
@@ -2704,14 +2709,14 @@ void test("Req 4.1/4.2/4.3/4.4/4.6: the report carries all required sections", (
   assert.match(md, /Invalid empty media-feature stylesheet author rules: 0/);
   assert.match(md, /Invalid empty media-feature stylesheet author declarations: 0/);
   assert.match(md, /Invalid empty media-feature stylesheet painted background: no/);
-  assert.match(md, /Unsupported boolean width media-feature stylesheet media: screen and \(width\)/);
-  assert.match(md, /Unsupported boolean width media-feature stylesheet fetch calls: 1/);
-  assert.match(md, /Unsupported boolean width media-feature stylesheet external resources: 0 discovered, 0 loaded, 0 missing/);
-  assert.match(md, /Unsupported boolean width media-feature stylesheet loaded bytes: 0/);
-  assert.match(md, /Unsupported boolean width media-feature stylesheet author stylesheets: 0/);
-  assert.match(md, /Unsupported boolean width media-feature stylesheet author rules: 0/);
-  assert.match(md, /Unsupported boolean width media-feature stylesheet author declarations: 0/);
-  assert.match(md, /Unsupported boolean width media-feature stylesheet painted background: no/);
+  assert.match(md, /Boolean width stylesheet media: screen and \(width\)/);
+  assert.match(md, /Boolean width stylesheet fetch calls: 2/);
+  assert.match(md, /Boolean width stylesheet external resources: 1 discovered, 1 loaded, 0 missing/);
+  assert.match(md, /Boolean width stylesheet loaded bytes: 67/);
+  assert.match(md, /Boolean width stylesheet author stylesheets: 1/);
+  assert.match(md, /Boolean width stylesheet author rules: 1/);
+  assert.match(md, /Boolean width stylesheet author declarations: 3/);
+  assert.match(md, /Boolean width stylesheet painted background: yes/);
   assert.match(md, /Unknown media-feature stylesheet media: screen and \(unknown-feature\)/);
   assert.match(md, /Unknown media-feature stylesheet fetch calls: 1/);
   assert.match(md, /Unknown media-feature stylesheet external resources: 0 discovered, 0 loaded, 0 missing/);
@@ -2929,6 +2934,11 @@ void test("maintained WPT trace evidence is collected live", async () => {
   assert.equal(evidence.scriptDrivenEdit.appendedNodePainted, true);
   assert.ok(evidence.scriptDrivenEdit.steps.some((step) => step.name === "script-paint-only" && step.mutations === 1));
   assert.ok(evidence.scriptDrivenEdit.steps.some((step) => step.name === "script-append-child" && step.mutations >= 3));
+  assert.ok(evidence.subtreeReuse.mutations > 300);
+  assert.ok(evidence.subtreeReuse.boundaryHits > 0);
+  assert.ok(evidence.subtreeReuse.boundaryMisses < evidence.subtreeReuse.fullLayoutMisses);
+  assert.equal(evidence.subtreeReuse.replayCorrect, true);
+  assert.equal(evidence.subtreeReuse.matchingFrames, evidence.subtreeReuse.rounds);
   assert.equal(evidence.resourceLoadedPage.discoveredResources, 3);
   assert.equal(evidence.resourceLoadedPage.loadedResources, 2);
   assert.equal(evidence.resourceLoadedPage.missingResources, 1);
@@ -3465,19 +3475,19 @@ void test("maintained WPT trace evidence is collected live", async () => {
     evidence.resourceLoadedPage.stylesheetMediaFeature.onlyAllMinWidth,
     "only all and (min-width: 1px)",
   );
-  assertInactiveMediaCase(
+  assertMatchingMediaCase(
     evidence.resourceLoadedPage.stylesheetMediaFeature.unsupportedRangeWidth,
     "screen and (width >= 1px)",
   );
   assertMatchingMediaCase(
     evidence.resourceLoadedPage.stylesheetMediaFeature.unsupportedRangeThenScreen,
-    "(width >= 1px), screen",
+    "(width >= 5000px), screen",
   );
   assertInactiveMediaCase(
     evidence.resourceLoadedPage.stylesheetMediaFeature.unsupportedCalcMinWidth,
     "screen and (min-width: calc(1px))",
   );
-  assertInactiveMediaCase(
+  assertMatchingMediaCase(
     evidence.resourceLoadedPage.stylesheetMediaFeature.unsupportedHover,
     "screen and (hover: hover)",
   );
@@ -3485,7 +3495,7 @@ void test("maintained WPT trace evidence is collected live", async () => {
     evidence.resourceLoadedPage.stylesheetMediaFeature.invalidEmptyFeature,
     "screen and ()",
   );
-  assertInactiveMediaCase(
+  assertMatchingMediaCase(
     evidence.resourceLoadedPage.stylesheetMediaFeature.unsupportedBooleanWidth,
     "screen and (width)",
   );

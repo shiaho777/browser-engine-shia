@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>阅读目录</title>
+<style>
+  html,body { margin:0; background:#f5f8fb; color:#172d45; font:14px/24px system-ui,sans-serif }
+  header { height:140px; background:#dfe9f4 }
+  .controls { position:fixed; top:8px; left:10px; z-index:2; display:flex; gap:8px }
+  button, #status { box-sizing:border-box; width:72px; height:32px; margin:0; padding:3px 0;
+    border:1px solid #47637d; text-align:center; background:#e4edf8; color:inherit; font:inherit }
+  .columns { display:flex }
+  aside { display:flex; position:sticky; top:0; width:min(25vw,240px); max-height:clamp(80px,40vh,160px);
+    flex-shrink:0; background:#d2e5f8 }
+  nav { height:100%; flex-grow:1; overflow-y:auto; padding:56px 0 0; box-sizing:border-box }
+  a { display:block; width:88px; height:24px; padding-left:8px; box-sizing:border-box;
+    background:#30726f; color:white }
+  main { flex:1; min-width:0; background:#eaf1f7 }
+  section { height:800px; padding:52px 12px 0; box-sizing:border-box }
+  #chapter { background:#dcebf0 }
+  h1, h2 { margin:0; font-size:18px; line-height:28px }
+</style>
+<body>
+<header></header>
+<div class="controls">
+  <button id="read">阅读</button>
+  <button id="return">返回</button>
+  <p id="status" role="status">就绪</p>
+</div>
+<div class="columns">
+  <aside id="directory">
+    <nav id="entries" aria-label="目录">
+      <a id="link" href="#chapter">下一章</a>
+      <div style="height:300px"></div>
+    </nav>
+  </aside>
+  <main>
+    <section><h1>第一章</h1></section>
+    <section id="chapter"><h2>第二章</h2></section>
+    <section></section>
+  </main>
+</div>
+<script>
+  const status = document.getElementById("status");
+  document.getElementById("read").onclick = () => {
+    window.scrollTo({ top: 700, behavior: "instant" });
+    status.textContent = "正在阅读";
+  };
+  document.getElementById("link").onclick = () => {
+    status.textContent = "已到下一章";
+  };
+  document.getElementById("return").onclick = () => history.back();
+  window.addEventListener("popstate", () => {
+    if (location.hash === "") status.textContent = "已恢复";
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+{
+  "name": "official-html-document-input",
+  "owner": "html",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "html/webappapis/dynamic-markup-insertion/closing-the-input-stream/document.close-01.xhtml",
+    "html/webappapis/dynamic-markup-insertion/document-write/002.html",
+    "html/webappapis/dynamic-markup-insertion/document-write/006.html",
+    "html/webappapis/dynamic-markup-insertion/document-write/017.html",
+    "html/webappapis/dynamic-markup-insertion/document-write/document.write-01.xhtml",
+    "html/webappapis/dynamic-markup-insertion/document-writeln/document.writeln-01.xhtml",
+    "html/webappapis/dynamic-markup-insertion/opening-the-input-stream/002.html",
+    "html/webappapis/dynamic-markup-insertion/opening-the-input-stream/document.open-01.xhtml",
+    "quirks/blocks-ignore-line-height.html"
+  ],
+  "baselinePassCount": 12,
+  "minSubtestCount": 12,
+  "minPassPercent": 100
+}

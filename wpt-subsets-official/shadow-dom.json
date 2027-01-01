@@ -1,0 +1,24 @@
+{
+  "name": "official-shadow-dom",
+  "owner": "cli",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "upstreamHarness": true,
+  "files": [
+    "shadow-dom/Element-interface-attachShadow.html",
+    "shadow-dom/Element-interface-shadowRoot-attribute.html",
+    "shadow-dom/ShadowRoot-interface.html",
+    "shadow-dom/HTMLSlotElement-interface.html",
+    "shadow-dom/Slottable-mixin.html",
+    "shadow-dom/slots.html",
+    "shadow-dom/slots-fallback.html",
+    "shadow-dom/slotchange.html",
+    "shadow-dom/event-composed.html",
+    "shadow-dom/event-composed-path.html",
+    "shadow-dom/event-inside-slotted-node.html",
+    "shadow-dom/event-inside-shadow-tree.html",
+    "shadow-dom/imperative-slot-api.html"
+  ],
+  "baselinePassCount": 125,
+  "minSubtestCount": 167
+}

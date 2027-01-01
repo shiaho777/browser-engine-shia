@@ -7,7 +7,9 @@ controlled client's requests — navigations and subresources alike — dispatch
 a `fetch` event to the worker; `respondWith` answers with a real
 `NetworkResponse`, and `caches`/`clients`/`skipWaiting` are live. The
 interception point is INSIDE `BrowserNetworkStack.request()` — the same
-seam HSTS/CORS/COEP already share.
+seam HSTS/CORS/COEP already share. `push` and Background Sync events run
+through the same realm: subscriptions are a host seam, and queued sync tags
+flush when the host flips the registry online.
 
 ## Decision
 
@@ -45,15 +47,18 @@ A `worker_threads` entry in the RFC 0032 mold, but the global is a
   semantics rather than raw undici — the deliberate divergence from
   RFC 0032's worker fetch.
 - **`caches`**: real CacheStorage semantics — named `Cache`s with
-  `match`/`put`/`add`(via the loopback fetch)/`delete`/`keys`, `caches.open`
-  /`match`/`keys`/`has`/`delete`. In-thread storage: lives as long as the
-  worker realm lives (boundary — no persistence across realms).
+  `match`/`put`/`add`/`addAll`/`delete`/`keys`, `caches.open`
+  /`match`/`keys`/`has`/`delete`. With a profile directory the caches are
+  disk-backed (`service-worker-caches/`, one JSON file per cache) and shared
+  by every worker for that profile; without one they live as long as the
+  realm. `add` and `addAll` use loopback fetch. A failed `addAll` leaves
+  the cache unchanged.
 - **`Request`/`Response`/`Headers`**: real clones (`clone()`, `text()`,
   `json()`, `arrayBuffer()`, header normalization) — the fetch event hands
   a `Request` built from the intercepted request's wire shape.
-- **`registration`** carries `scope`; `skipWaiting()`/`clients.claim()`
-  resolve immediately (no incumbent-worker waiting state exists to skip);
-  `clients.matchAll()` returns known clients.
+- **`registration`** carries `scope`; `skipWaiting()` promotes a waiting
+  update to active (the incumbent is terminated); `clients.claim()` remains
+  an always-effective no-op; `clients.matchAll()` returns known clients.
 - `importScripts` shares the dedicated-worker's blocking loader.
 
 ### The registry (`cli/service-worker.ts`)
@@ -99,9 +104,25 @@ Classic and module runs install the same container — a module script can
 `register` just like a classic one. OOPIF workers get their own stacks →
 own registries (registrations are per-stack, per-origin-keyed).
 
+### Push & Background Sync
+
+- `ServiceWorkerRegistration` exposes `pushManager` (`subscribe`,
+  `getSubscription`, `permissionState`) and `sync` (`register`, `getTags`).
+- `PushManager.subscribe({userVisibleOnly:true})` creates a host-seam
+  subscription: a synthetic `https://push.invalid/...` endpoint plus
+  derived key strings (no vendor push service and no payload encryption).
+  `registry.deliverPush(url, text|bytes)` requires that subscription and
+  awaits the `push` event's `waitUntil`.
+- `PushEvent.data` is a real `PushMessageData` (`text`/`json`/`arrayBuffer`/
+  `blob`). `PushEvent`/`SyncEvent` are exposed as globals.
+- `SyncManager.register(tag)` queues the tag while offline and fires a
+  `sync` event immediately when online; `registry.setOnline(true)` flushes
+  every queued tag. Fired tags are removed; `SyncEvent.tag`/`lastChance`
+  are live. There is no retry/backoff scheduler or periodic sync.
+
 ## Evidence
 
-`packages/app/src/service-worker.test.ts` — 3 tests over a real
+`packages/app/src/service-worker.test.ts` — 7 tests over a real
 double-stack HTTP server:
 
 1. `register("/sw.js")` → `install`/`activate` both fire with `waitUntil`
@@ -114,6 +135,18 @@ double-stack HTTP server:
    body and the wire counter stays at 0.
 3. Scope isolation: registered under `/scoped/`, the top-level page is
    uncontrolled (`controller === null`) and its `fetch` hits the wire.
+4. Update lifecycle: a changed script installs into `waiting` while the
+   incumbent keeps serving; `skipWaiting()` promotes it.
+5. Push: a subscription is created (`permissionState`/endpoint/
+   `getSubscription`), a host-injected `push` event stores its text through
+   `waitUntil`, and delivery refuses after `unsubscribe()`.
+6. Background Sync: an offline tag stays queued (no write); flipping the
+   registry online flushes it into the cache with `tag:lastChance`, then
+   `getTags()` is empty.
+7. Offline navigation: install precaches a page, its stylesheet, and JSON.
+   After the server closes all connections, the tab keeps the requested
+   URL and renders the cached stylesheet and data. An install-time batch
+   containing a 404 leaves its cache empty.
 
 ## Honest boundaries
 
@@ -121,16 +154,21 @@ double-stack HTTP server:
    matching clients immediately; the registering page is controlled right
    away (spec requires reload or an explicit `clients.claim()` — which we
    implement as an always-effective no-op).
-2. **No update lifecycle** — `installing`/`waiting` faces are `null`,
-   `updatefound`/`statechange`/`controllerchange` events don't fire, byte-
-   identical re-registration dedups but a CHANGED script under an existing
-   scope replaces it wholesale rather than waiting for tabs to close.
-   `unregister()` is a stub.
-3. **`caches` is per-realm and in-memory** — no disk persistence, no
-   cross-worker sharing, no request `ignoreSearch`/`ignoreMethod` options.
-4. **No background events** — `push`, `sync`, `notificationclick`,
-   `messageerror`, `contentdelete` don't exist; `fetch`/`message`/
-   `install`/`activate` only.
+2. **Update lifecycle is install/wait/activate, without the events** —
+   re-registering byte-identical script dedups; a CHANGED script installs
+   into `waiting` while the incumbent keeps serving fetches, and
+   `skipWaiting()` promotes it (the incumbent is terminated). The
+   `installing`/`waiting` faces are real, but `updatefound`/`statechange`/
+   `controllerchange` events don't fire. `unregister()` is a stub.
+3. **`caches` persistence is profile-scoped** — with a profile directory,
+   entries are disk-backed and shared across worker realms (last-writer-wins,
+   no cross-process lock); without a directory, they are per-realm and
+   in-memory. Request `ignoreSearch`/`ignoreMethod` options are absent.
+4. **Background events are host-seamed** — `push`/`sync` exist, but there
+   is no real push service, encryption (RFC 8291), notification display,
+   retry/backoff scheduler, or periodic sync. `notificationclick`,
+   `messageerror`, and `contentdelete` don't exist; payload delivery is
+   explicit (`deliverPush`), not wire-driven.
 5. **`clients.matchAll()`/`openWindow`/`get()`** are minimal — claim
    resolves, matchAll returns the empty list (window clients aren't
    modeled as addressable objects).

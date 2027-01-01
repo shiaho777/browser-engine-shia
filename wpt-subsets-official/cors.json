@@ -1,0 +1,15 @@
+{
+  "name": "official-cors",
+  "owner": "guest",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "fetch/api/cors/cors-preflight.any.js",
+    "fetch/api/cors/cors-preflight-status.any.js",
+    "fetch/api/cors/cors-filtering.sub.any.js",
+    "fetch/api/cors/cors-expose-star.sub.any.js"
+  ],
+  "baselinePassCount": 71,
+  "minSubtestCount": 71
+}

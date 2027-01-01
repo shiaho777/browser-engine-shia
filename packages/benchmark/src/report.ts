@@ -25,6 +25,13 @@ export interface BenchmarkJsonReport extends BenchmarkSnapshot {
   readonly deterministic: true;
 }
 
+export interface SiteScoreEvidence {
+  readonly name: string;
+  readonly score: number | null;
+  readonly targetScore: number;
+  readonly status: string;
+}
+
 /** Build the snapshot from live metrics (pure). */
 export function buildSnapshot(metrics: LiveMetrics): BenchmarkSnapshot {
   return { metrics, dimensions: evaluateDimensions(metrics) };
@@ -86,12 +93,18 @@ export function renderBenchmarkJson(snapshot: BenchmarkSnapshot): string {
 }
 
 /** Render a static, dependency-free evidence dashboard from the benchmark snapshot. */
-export function renderEvidenceDashboardHtml(snapshot: BenchmarkSnapshot): string {
+export function renderEvidenceDashboardHtml(
+  snapshot: BenchmarkSnapshot,
+  siteScores: readonly SiteScoreEvidence[] = [],
+): string {
   const { metrics, dimensions } = snapshot;
   const evidence = metrics.executionEvidence;
   const wins = dimensions.filter((d) => d.verdict === "WIN").length;
   const gaps = dimensions.filter((d) => d.verdict === "GAP").length;
   const ncs = dimensions.filter((d) => d.verdict === "NOT-COMPARABLE").length;
+  const siteRows = siteScores.map(({ name, score, targetScore, status }) =>
+    `<tr><th>${escapeHtml(name)}</th><td>${score === null ? "Capture error" : escapeHtml(score.toFixed(2))}</td><td>≥ ${escapeHtml(targetScore)}</td><td>${escapeHtml(status)}</td></tr>`,
+  ).join("\n");
   const cards = [
     metricCard("Hand-written lines", metrics.handWrittenLines.toLocaleString("en-US"), "product surface"),
     metricCard("Platform features", metrics.platformFeatureCount.toLocaleString("en-US"), "CSS + DOM data"),
@@ -145,10 +158,12 @@ export function renderEvidenceDashboardHtml(snapshot: BenchmarkSnapshot): string
           [
             ["Scenario", evidence.subtreeReuse.scenario],
             ["Document nodes", evidence.subtreeReuse.documentNodes],
+            ["Measured batches", evidence.subtreeReuse.rounds],
+            ["DOM mutations", evidence.subtreeReuse.mutations],
             ["Boundary replays (hits)", evidence.subtreeReuse.boundaryHits],
-            ["Boundary re-layouts (misses)", evidence.subtreeReuse.boundaryMisses],
-            ["OOF-leak bypasses", evidence.subtreeReuse.bypassed],
-            ["Replay == full layout", yesNo(evidence.subtreeReuse.replayCorrect)],
+            ["Boundaries recomputed (incremental / full)", `${evidence.subtreeReuse.boundaryMisses} / ${evidence.subtreeReuse.fullLayoutMisses}`],
+            ["Same fragment geometry", yesNo(evidence.subtreeReuse.replayCorrect)],
+            ["Matching PNG frames", `${evidence.subtreeReuse.matchingFrames} / ${evidence.subtreeReuse.rounds}`],
           ],
         ),
         section(
@@ -266,13 +281,13 @@ export function renderEvidenceDashboardHtml(snapshot: BenchmarkSnapshot): string
             ["All-and media-feature min-width author sheets", evidence.resourceLoadedPage.stylesheetMediaFeature.allMinWidth.authorStylesheetCount],
             ["All-and media-feature max-width author sheets", evidence.resourceLoadedPage.stylesheetMediaFeature.allMaxWidth.authorStylesheetCount],
             ["Only-all-and media-feature min-width author sheets", evidence.resourceLoadedPage.stylesheetMediaFeature.onlyAllMinWidth.authorStylesheetCount],
-            ["Unsupported range media-feature author sheets", evidence.resourceLoadedPage.stylesheetMediaFeature.unsupportedRangeWidth.authorStylesheetCount],
-            ["Unsupported range media-feature background", yesNo(evidence.resourceLoadedPage.stylesheetMediaFeature.unsupportedRangeWidth.paintedBackground)],
-            ["Unsupported range then screen author sheets", evidence.resourceLoadedPage.stylesheetMediaFeature.unsupportedRangeThenScreen.authorStylesheetCount],
+            ["Width range author sheets", evidence.resourceLoadedPage.stylesheetMediaFeature.unsupportedRangeWidth.authorStylesheetCount],
+            ["Width range background", yesNo(evidence.resourceLoadedPage.stylesheetMediaFeature.unsupportedRangeWidth.paintedBackground)],
+            ["Width range then screen author sheets", evidence.resourceLoadedPage.stylesheetMediaFeature.unsupportedRangeThenScreen.authorStylesheetCount],
             ["Unsupported calc media-feature author sheets", evidence.resourceLoadedPage.stylesheetMediaFeature.unsupportedCalcMinWidth.authorStylesheetCount],
-            ["Unsupported hover media-feature author sheets", evidence.resourceLoadedPage.stylesheetMediaFeature.unsupportedHover.authorStylesheetCount],
+            ["Hover media feature author sheets", evidence.resourceLoadedPage.stylesheetMediaFeature.unsupportedHover.authorStylesheetCount],
             ["Invalid empty media-feature author sheets", evidence.resourceLoadedPage.stylesheetMediaFeature.invalidEmptyFeature.authorStylesheetCount],
-            ["Unsupported boolean width media-feature author sheets", evidence.resourceLoadedPage.stylesheetMediaFeature.unsupportedBooleanWidth.authorStylesheetCount],
+            ["Boolean width author sheets", evidence.resourceLoadedPage.stylesheetMediaFeature.unsupportedBooleanWidth.authorStylesheetCount],
             ["Unknown media-feature author sheets", evidence.resourceLoadedPage.stylesheetMediaFeature.unknownFeature.authorStylesheetCount],
             ["Invalid empty feature then screen author sheets", evidence.resourceLoadedPage.stylesheetMediaFeature.invalidEmptyFeatureThenScreen.authorStylesheetCount],
             ["Media-feature max-width author sheets", evidence.resourceLoadedPage.stylesheetMediaFeature.screenMaxWidth.authorStylesheetCount],
@@ -470,6 +485,11 @@ ${dimensionRows}
     </table>
   </section>
 ${evidenceBlocks}
+  <section>
+    <h2>Real-Site Pixel Scores (engine vs headless Chrome)</h2>
+    <p>Recorded pixel scores from the pinned <a href="site-bench.json">site benchmark report</a>.</p>
+    <table><tbody>${siteRows || "<tr><td>No site benchmark report supplied</td></tr>"}</tbody></table>
+  </section>
 </main>
 <footer>Regenerate with npm run evidence. Public artifacts must stay committed together.</footer>
 </body>
@@ -620,6 +640,14 @@ export function renderBenchmarkMarkdown(snapshot: BenchmarkSnapshot): string {
     lines.push(`- Verified cache hits: ${e.verifiedCacheHits}`);
     lines.push(`- Dependency reads: ${e.dependencyReads}`);
     lines.push(`- Traced stages: ${e.tracedStages.join(", ") || "—"}`);
+    lines.push("");
+    const reuse = e.subtreeReuse;
+    lines.push("## Mutation-heavy layout evidence");
+    lines.push("");
+    lines.push(`- Scenario: ${reuse.scenario}`);
+    lines.push(`- Measured batches: ${reuse.rounds} with ${reuse.mutations} DOM mutations`);
+    lines.push(`- Boundaries recomputed: ${reuse.boundaryMisses} incremental / ${reuse.fullLayoutMisses} full layout`);
+    lines.push(`- Matching PNG frames: ${reuse.matchingFrames}/${reuse.rounds}`);
     lines.push("");
     lines.push("## Incremental edit-sequence evidence");
     lines.push("");
@@ -1402,26 +1430,26 @@ export function renderBenchmarkMarkdown(snapshot: BenchmarkSnapshot): string {
     lines.push(`- Only-all-and media-feature min-width stylesheet author rules: ${page.stylesheetMediaFeature.onlyAllMinWidth.authorRuleCount}`);
     lines.push(`- Only-all-and media-feature min-width stylesheet author declarations: ${page.stylesheetMediaFeature.onlyAllMinWidth.authorDeclarationCount}`);
     lines.push(`- Only-all-and media-feature min-width stylesheet painted background: ${page.stylesheetMediaFeature.onlyAllMinWidth.paintedBackground ? "yes" : "no"}`);
-    lines.push(`- Unsupported range media-feature stylesheet media: ${page.stylesheetMediaFeature.unsupportedRangeWidth.media}`);
-    lines.push(`- Unsupported range media-feature stylesheet fetch calls: ${page.stylesheetMediaFeature.unsupportedRangeWidth.fetchCalls}`);
+    lines.push(`- Width range stylesheet media: ${page.stylesheetMediaFeature.unsupportedRangeWidth.media}`);
+    lines.push(`- Width range stylesheet fetch calls: ${page.stylesheetMediaFeature.unsupportedRangeWidth.fetchCalls}`);
     lines.push(
-      `- Unsupported range media-feature stylesheet external resources: ${page.stylesheetMediaFeature.unsupportedRangeWidth.discoveredResources} discovered, ${page.stylesheetMediaFeature.unsupportedRangeWidth.loadedResources} loaded, ${page.stylesheetMediaFeature.unsupportedRangeWidth.missingResources} missing`,
+      `- Width range stylesheet external resources: ${page.stylesheetMediaFeature.unsupportedRangeWidth.discoveredResources} discovered, ${page.stylesheetMediaFeature.unsupportedRangeWidth.loadedResources} loaded, ${page.stylesheetMediaFeature.unsupportedRangeWidth.missingResources} missing`,
     );
-    lines.push(`- Unsupported range media-feature stylesheet loaded bytes: ${page.stylesheetMediaFeature.unsupportedRangeWidth.loadedBytes}`);
-    lines.push(`- Unsupported range media-feature stylesheet author stylesheets: ${page.stylesheetMediaFeature.unsupportedRangeWidth.authorStylesheetCount}`);
-    lines.push(`- Unsupported range media-feature stylesheet author rules: ${page.stylesheetMediaFeature.unsupportedRangeWidth.authorRuleCount}`);
-    lines.push(`- Unsupported range media-feature stylesheet author declarations: ${page.stylesheetMediaFeature.unsupportedRangeWidth.authorDeclarationCount}`);
-    lines.push(`- Unsupported range media-feature stylesheet painted background: ${page.stylesheetMediaFeature.unsupportedRangeWidth.paintedBackground ? "yes" : "no"}`);
-    lines.push(`- Unsupported range then screen stylesheet media: ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.media}`);
-    lines.push(`- Unsupported range then screen stylesheet fetch calls: ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.fetchCalls}`);
+    lines.push(`- Width range stylesheet loaded bytes: ${page.stylesheetMediaFeature.unsupportedRangeWidth.loadedBytes}`);
+    lines.push(`- Width range stylesheet author stylesheets: ${page.stylesheetMediaFeature.unsupportedRangeWidth.authorStylesheetCount}`);
+    lines.push(`- Width range stylesheet author rules: ${page.stylesheetMediaFeature.unsupportedRangeWidth.authorRuleCount}`);
+    lines.push(`- Width range stylesheet author declarations: ${page.stylesheetMediaFeature.unsupportedRangeWidth.authorDeclarationCount}`);
+    lines.push(`- Width range stylesheet painted background: ${page.stylesheetMediaFeature.unsupportedRangeWidth.paintedBackground ? "yes" : "no"}`);
+    lines.push(`- Width range then screen stylesheet media: ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.media}`);
+    lines.push(`- Width range then screen stylesheet fetch calls: ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.fetchCalls}`);
     lines.push(
-      `- Unsupported range then screen stylesheet external resources: ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.discoveredResources} discovered, ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.loadedResources} loaded, ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.missingResources} missing`,
+      `- Width range then screen stylesheet external resources: ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.discoveredResources} discovered, ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.loadedResources} loaded, ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.missingResources} missing`,
     );
-    lines.push(`- Unsupported range then screen stylesheet loaded bytes: ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.loadedBytes}`);
-    lines.push(`- Unsupported range then screen stylesheet author stylesheets: ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.authorStylesheetCount}`);
-    lines.push(`- Unsupported range then screen stylesheet author rules: ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.authorRuleCount}`);
-    lines.push(`- Unsupported range then screen stylesheet author declarations: ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.authorDeclarationCount}`);
-    lines.push(`- Unsupported range then screen stylesheet painted background: ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.paintedBackground ? "yes" : "no"}`);
+    lines.push(`- Width range then screen stylesheet loaded bytes: ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.loadedBytes}`);
+    lines.push(`- Width range then screen stylesheet author stylesheets: ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.authorStylesheetCount}`);
+    lines.push(`- Width range then screen stylesheet author rules: ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.authorRuleCount}`);
+    lines.push(`- Width range then screen stylesheet author declarations: ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.authorDeclarationCount}`);
+    lines.push(`- Width range then screen stylesheet painted background: ${page.stylesheetMediaFeature.unsupportedRangeThenScreen.paintedBackground ? "yes" : "no"}`);
     lines.push(`- Unsupported calc media-feature stylesheet media: ${page.stylesheetMediaFeature.unsupportedCalcMinWidth.media}`);
     lines.push(`- Unsupported calc media-feature stylesheet fetch calls: ${page.stylesheetMediaFeature.unsupportedCalcMinWidth.fetchCalls}`);
     lines.push(
@@ -1432,16 +1460,16 @@ export function renderBenchmarkMarkdown(snapshot: BenchmarkSnapshot): string {
     lines.push(`- Unsupported calc media-feature stylesheet author rules: ${page.stylesheetMediaFeature.unsupportedCalcMinWidth.authorRuleCount}`);
     lines.push(`- Unsupported calc media-feature stylesheet author declarations: ${page.stylesheetMediaFeature.unsupportedCalcMinWidth.authorDeclarationCount}`);
     lines.push(`- Unsupported calc media-feature stylesheet painted background: ${page.stylesheetMediaFeature.unsupportedCalcMinWidth.paintedBackground ? "yes" : "no"}`);
-    lines.push(`- Unsupported hover media-feature stylesheet media: ${page.stylesheetMediaFeature.unsupportedHover.media}`);
-    lines.push(`- Unsupported hover media-feature stylesheet fetch calls: ${page.stylesheetMediaFeature.unsupportedHover.fetchCalls}`);
+    lines.push(`- Hover media feature stylesheet media: ${page.stylesheetMediaFeature.unsupportedHover.media}`);
+    lines.push(`- Hover media feature stylesheet fetch calls: ${page.stylesheetMediaFeature.unsupportedHover.fetchCalls}`);
     lines.push(
-      `- Unsupported hover media-feature stylesheet external resources: ${page.stylesheetMediaFeature.unsupportedHover.discoveredResources} discovered, ${page.stylesheetMediaFeature.unsupportedHover.loadedResources} loaded, ${page.stylesheetMediaFeature.unsupportedHover.missingResources} missing`,
+      `- Hover media feature stylesheet external resources: ${page.stylesheetMediaFeature.unsupportedHover.discoveredResources} discovered, ${page.stylesheetMediaFeature.unsupportedHover.loadedResources} loaded, ${page.stylesheetMediaFeature.unsupportedHover.missingResources} missing`,
     );
-    lines.push(`- Unsupported hover media-feature stylesheet loaded bytes: ${page.stylesheetMediaFeature.unsupportedHover.loadedBytes}`);
-    lines.push(`- Unsupported hover media-feature stylesheet author stylesheets: ${page.stylesheetMediaFeature.unsupportedHover.authorStylesheetCount}`);
-    lines.push(`- Unsupported hover media-feature stylesheet author rules: ${page.stylesheetMediaFeature.unsupportedHover.authorRuleCount}`);
-    lines.push(`- Unsupported hover media-feature stylesheet author declarations: ${page.stylesheetMediaFeature.unsupportedHover.authorDeclarationCount}`);
-    lines.push(`- Unsupported hover media-feature stylesheet painted background: ${page.stylesheetMediaFeature.unsupportedHover.paintedBackground ? "yes" : "no"}`);
+    lines.push(`- Hover media feature stylesheet loaded bytes: ${page.stylesheetMediaFeature.unsupportedHover.loadedBytes}`);
+    lines.push(`- Hover media feature stylesheet author stylesheets: ${page.stylesheetMediaFeature.unsupportedHover.authorStylesheetCount}`);
+    lines.push(`- Hover media feature stylesheet author rules: ${page.stylesheetMediaFeature.unsupportedHover.authorRuleCount}`);
+    lines.push(`- Hover media feature stylesheet author declarations: ${page.stylesheetMediaFeature.unsupportedHover.authorDeclarationCount}`);
+    lines.push(`- Hover media feature stylesheet painted background: ${page.stylesheetMediaFeature.unsupportedHover.paintedBackground ? "yes" : "no"}`);
     lines.push(`- Invalid empty media-feature stylesheet media: ${page.stylesheetMediaFeature.invalidEmptyFeature.media}`);
     lines.push(`- Invalid empty media-feature stylesheet fetch calls: ${page.stylesheetMediaFeature.invalidEmptyFeature.fetchCalls}`);
     lines.push(
@@ -1452,16 +1480,16 @@ export function renderBenchmarkMarkdown(snapshot: BenchmarkSnapshot): string {
     lines.push(`- Invalid empty media-feature stylesheet author rules: ${page.stylesheetMediaFeature.invalidEmptyFeature.authorRuleCount}`);
     lines.push(`- Invalid empty media-feature stylesheet author declarations: ${page.stylesheetMediaFeature.invalidEmptyFeature.authorDeclarationCount}`);
     lines.push(`- Invalid empty media-feature stylesheet painted background: ${page.stylesheetMediaFeature.invalidEmptyFeature.paintedBackground ? "yes" : "no"}`);
-    lines.push(`- Unsupported boolean width media-feature stylesheet media: ${page.stylesheetMediaFeature.unsupportedBooleanWidth.media}`);
-    lines.push(`- Unsupported boolean width media-feature stylesheet fetch calls: ${page.stylesheetMediaFeature.unsupportedBooleanWidth.fetchCalls}`);
+    lines.push(`- Boolean width stylesheet media: ${page.stylesheetMediaFeature.unsupportedBooleanWidth.media}`);
+    lines.push(`- Boolean width stylesheet fetch calls: ${page.stylesheetMediaFeature.unsupportedBooleanWidth.fetchCalls}`);
     lines.push(
-      `- Unsupported boolean width media-feature stylesheet external resources: ${page.stylesheetMediaFeature.unsupportedBooleanWidth.discoveredResources} discovered, ${page.stylesheetMediaFeature.unsupportedBooleanWidth.loadedResources} loaded, ${page.stylesheetMediaFeature.unsupportedBooleanWidth.missingResources} missing`,
+      `- Boolean width stylesheet external resources: ${page.stylesheetMediaFeature.unsupportedBooleanWidth.discoveredResources} discovered, ${page.stylesheetMediaFeature.unsupportedBooleanWidth.loadedResources} loaded, ${page.stylesheetMediaFeature.unsupportedBooleanWidth.missingResources} missing`,
     );
-    lines.push(`- Unsupported boolean width media-feature stylesheet loaded bytes: ${page.stylesheetMediaFeature.unsupportedBooleanWidth.loadedBytes}`);
-    lines.push(`- Unsupported boolean width media-feature stylesheet author stylesheets: ${page.stylesheetMediaFeature.unsupportedBooleanWidth.authorStylesheetCount}`);
-    lines.push(`- Unsupported boolean width media-feature stylesheet author rules: ${page.stylesheetMediaFeature.unsupportedBooleanWidth.authorRuleCount}`);
-    lines.push(`- Unsupported boolean width media-feature stylesheet author declarations: ${page.stylesheetMediaFeature.unsupportedBooleanWidth.authorDeclarationCount}`);
-    lines.push(`- Unsupported boolean width media-feature stylesheet painted background: ${page.stylesheetMediaFeature.unsupportedBooleanWidth.paintedBackground ? "yes" : "no"}`);
+    lines.push(`- Boolean width stylesheet loaded bytes: ${page.stylesheetMediaFeature.unsupportedBooleanWidth.loadedBytes}`);
+    lines.push(`- Boolean width stylesheet author stylesheets: ${page.stylesheetMediaFeature.unsupportedBooleanWidth.authorStylesheetCount}`);
+    lines.push(`- Boolean width stylesheet author rules: ${page.stylesheetMediaFeature.unsupportedBooleanWidth.authorRuleCount}`);
+    lines.push(`- Boolean width stylesheet author declarations: ${page.stylesheetMediaFeature.unsupportedBooleanWidth.authorDeclarationCount}`);
+    lines.push(`- Boolean width stylesheet painted background: ${page.stylesheetMediaFeature.unsupportedBooleanWidth.paintedBackground ? "yes" : "no"}`);
     lines.push(`- Unknown media-feature stylesheet media: ${page.stylesheetMediaFeature.unknownFeature.media}`);
     lines.push(`- Unknown media-feature stylesheet fetch calls: ${page.stylesheetMediaFeature.unknownFeature.fetchCalls}`);
     lines.push(

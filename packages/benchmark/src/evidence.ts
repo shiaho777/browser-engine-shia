@@ -841,19 +841,18 @@ export interface PaintDamageEvidence {
   readonly coldRepaintMs: number;
 }
 
-/** RFC 0038: one mutation inside a panel → undamaged boundaries replay. */
 export interface SubtreeReuseEvidence {
   readonly scenario: string;
   readonly documentNodes: number;
+  readonly rounds: number;
+  readonly mutations: number;
   readonly boundaryHits: number;
   readonly boundaryMisses: number;
-  readonly boundaryStores: number;
-  readonly bypassed: number;
-  /** The replayed tree is geometrically identical to a fresh full layout. */
+  readonly fullLayoutMisses: number;
   readonly replayCorrect: boolean;
-  /** Layout wall-time with the cache warm vs a forced all-miss run. */
-  readonly warmLayoutMs: number;
-  readonly coldLayoutMs: number;
+  readonly matchingFrames: number;
+  readonly warmRepaintMs: number;
+  readonly coldRepaintMs: number;
 }
 
 /** Run maintained WPT subsets with trace enabled and reduce them to stable counts. */
@@ -906,7 +905,7 @@ export async function collectExecutionEvidence(repoRoot: string): Promise<Execut
     tracedStages: Object.freeze([...stages].sort()),
     incrementalEdit: collectIncrementalEditEvidence(),
     scriptDrivenEdit: collectScriptDrivenEditEvidence(),
-    subtreeReuse: collectSubtreeReuseEvidence(),
+    subtreeReuse: await collectSubtreeReuseEvidence(),
     paintDamage: await collectPaintDamageEvidence(),
     resourceLoadedPage: await collectResourceLoadedPageEvidence(),
     realSiteSmoke: await collectRealSiteSmokeEvidence(),
@@ -993,127 +992,134 @@ export function collectIncrementalEditEvidence(): IncrementalEditEvidence {
   });
 }
 
-// ---------------------------------------------------------------------------
-// RFC 0038: incremental-layout subtree reuse — mutation inside one panel
-// replays every undamaged formatting-context boundary.
-// ---------------------------------------------------------------------------
-
 const SUBTREE_REUSE_PANELS = 120;
+const SUBTREE_REUSE_EDITS = 12;
+const SUBTREE_REUSE_ROUNDS = 7;
 
 function subtreeReuseHtml(): string {
-  // Each panel carries a genuinely deep subtree — a paragraph, a nested list,
-  // and a flex row — so replaying its fragments is measurably cheaper than
-  // re-shaping, re-wrapping, and re-placing the whole subtree.
-  const panels = Array.from(
-    { length: SUBTREE_REUSE_PANELS },
-    (_, i) =>
-      `<div class="panel"><p id="p${i}">panel ${i} — a paragraph with enough text to wrap around the narrow measure several times over</p>` +
-      `<ul><li>row ${i}a with a longer line of content to shape</li>` +
-      `<li>row ${i}b another wrapped list item with real words</li><li>row ${i}c</li></ul>` +
-      `<div class="meta"><span>tag ${i} label</span><span>version ${i}.0.0</span><span>${i} items</span></div>` +
-      `<div class="sub"><div><div>deep ${i} nested content here</div><div>more depth ${i}</div></div></div>` +
-      `</div>`,
-  ).join("");
-  return (
-    "<html><head><style>" +
-    ".panel { overflow: hidden; margin: 2px; padding: 3px }" +
-    ".meta { display: flex } .meta span { margin-right: 4px }" +
-    ".sub div div { padding-left: 4px }" +
-    "</style></head>" +
-    `<body>${panels}</body></html>`
-  );
+  const panels = Array.from({ length: SUBTREE_REUSE_PANELS }, (_, i) => `
+    <section class="panel">
+      <h2>Panel ${i}</h2>
+      <p id="p${i}">The current status is ready for review.</p>
+      <ul><li>Pending changes from the last review</li><li>Additional context for the next reader</li></ul>
+      <div class="meta"><span>Reviewed</span><span>Revision ${i}</span></div>
+    </section>
+  `).join("");
+  return `<!doctype html><html><head><title>Mutation batches</title><style>
+    body { margin: 0; font: 12px browser-engine-builtin; }
+    main { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+    .panel { overflow: hidden; padding: 4px; background: #e6edf4; }
+    h2, p, ul { margin: 2px 0; }
+    h2 { font-size: 14px; }
+    .meta { display: flex; gap: 4px; }
+    .meta span { background: #d1e2ef; }
+  </style></head><body><main>${panels}</main>
+  <script>window.changePanels = (round) => {
+    for (let i = 0; i < ${SUBTREE_REUSE_EDITS}; i++) {
+      const panel = document.getElementById("p" + ((round + i * 11) % ${SUBTREE_REUSE_PANELS}));
+      panel.textContent = "Update " + round + ": " +
+        (round % 2 ? "Ready." : "The review has moved to the next stage and needs a longer status label.");
+      panel.style.paddingLeft = (4 + round * 2) + "px";
+      const row = panel.nextElementSibling;
+      if (row.children.length === 2) {
+        const item = document.createElement("li");
+        item.textContent = "New review note";
+        row.appendChild(item);
+      } else {
+        row.lastElementChild.remove();
+      }
+    }
+  };</script></body></html>`;
 }
 
-/** NodeId of the `<p>` inside panel `i`. */
-function subtreeReuseTextId(session: FineSession, i: number): NodeId {
-  const p = nodeById(session, `p${i}`);
-  const pNode = session.dom.nodes.get(p);
-  const textId = pNode?.children[0];
-  if (textId === undefined) throw new Error("subtree-reuse evidence: panel text missing");
-  return textId;
+function layoutGeometry(tree: import("@browser-engine/ir").FragmentTree): string {
+  return [...tree.fragments.values()].map((fragment) => {
+    const { x, y, width, height } = fragment.box.borderBox;
+    return `${String(fragment.node)}:${x},${y},${width},${height}`;
+  }).sort().join("|");
 }
 
-export function collectSubtreeReuseEvidence(): SubtreeReuseEvidence {
-  const session = new FineSession(subtreeReuseHtml(), "benchmark://subtree-reuse");
-  session.render(); // prime: every boundary stores its subtree
-  session.layoutTree();
+function median(samples: readonly number[]): number {
+  return [...samples].sort((a, b) => a - b)[Math.floor(samples.length / 2)] ?? 0;
+}
 
-  // Warm run: mutate one panel's text → all other panels replay.
-  session.setText(subtreeReuseTextId(session, 60), "MUTATED — the warm run re-lays only this panel");
-  const t0 = performance.now();
-  const warmTree = session.layoutTree();
-  const warmLayoutMs = performance.now() - t0;
-  const stats = { ...session.layoutDamage.stats };
+export async function collectSubtreeReuseEvidence(): Promise<SubtreeReuseEvidence> {
+  const { loadPage, repaintPage } = await import("@browser-engine/app");
+  const viewport = { width: 800, height: 720, devicePixelRatio: 1 };
+  const html = subtreeReuseHtml();
+  const initial = await loadPage(html, { viewport, runScripts: true, keepAlive: true });
+  try {
+    const control = await loadPage(html, { viewport, runScripts: true, keepAlive: true });
+    try {
+      if (initial?.layoutDamage === undefined || control?.layoutDamage === undefined ||
+          initial.runtime === undefined || control.runtime === undefined) {
+        throw new Error("subtree reuse benchmark: the live pages did not start");
+      }
+      let warm = initial;
+      let cold = control;
+      const warmDamage = initial.layoutDamage;
+      const coldDamage = control.layoutDamage;
+      const updateWarm = initial.runtime.globals?.["changePanels"] as ((round: number) => void) | undefined;
+      const updateCold = control.runtime.globals?.["changePanels"] as ((round: number) => void) | undefined;
+      if (updateWarm === undefined || updateCold === undefined) throw new Error("subtree reuse benchmark: missing mutation hook");
 
-  // Cold run: same kind of mutation but the epoch is bumped — every boundary
-  // misses and re-lays out; this is the whole-tree-relayout baseline.
-  session.setText(subtreeReuseTextId(session, 30), "MUTATED AGAIN — cold run relayouts all");
-  session.layoutDamage.epoch += 1;
-  const t1 = performance.now();
-  session.layoutTree();
-  const coldLayoutMs = performance.now() - t1;
+      const warmSamples: number[] = [];
+      const coldSamples: number[] = [];
+      let mutations = 0;
+      let boundaryHits = 0;
+      let boundaryMisses = 0;
+      let fullLayoutMisses = 0;
+      let replayCorrect = true;
+      let matchingFrames = 0;
+      for (let round = 0; round < SUBTREE_REUSE_ROUNDS + 2; round += 1) {
+        const before = initial.runtime.mutations();
+        updateWarm(round);
+        updateCold(round);
+        coldDamage.epoch += 1;
+        const hitsBefore = warmDamage.stats.hits;
+        const missesBefore = warmDamage.stats.misses;
+        const fullMissesBefore = coldDamage.stats.misses;
+        const render = async (page: typeof initial) => {
+          const start = performance.now();
+          const next = await repaintPage(page, viewport);
+          return { next, elapsed: performance.now() - start };
+        };
+        const warmFirst = round % 2 === 0;
+        const first = await render(warmFirst ? warm : cold);
+        const second = await render(warmFirst ? cold : warm);
+        const [warmResult, coldResult] = warmFirst ? [first, second] : [second, first];
+        warm = warmResult.next;
+        cold = coldResult.next;
+        if (round < 2) continue;
+        warmSamples.push(warmResult.elapsed);
+        coldSamples.push(coldResult.elapsed);
+        mutations += initial.runtime.mutations() - before;
+        boundaryHits += warmDamage.stats.hits - hitsBefore;
+        boundaryMisses += warmDamage.stats.misses - missesBefore;
+        fullLayoutMisses += coldDamage.stats.misses - fullMissesBefore;
+        replayCorrect &&= layoutGeometry(warm.fragmentTree) === layoutGeometry(cold.fragmentTree);
+        if (Buffer.compare(warm.pngBytes, cold.pngBytes) === 0) matchingFrames += 1;
+      }
 
-  // Repeat both phases so JIT warm-up does not bias the first measurement:
-  // the LAST warm/cold pair is the reported number.
-  let warmBest = warmLayoutMs;
-  let coldBest = coldLayoutMs;
-  for (let i = 0; i < 3; i += 1) {
-    session.setText(subtreeReuseTextId(session, 61), `warm${i}`);
-    const w0 = performance.now();
-    session.layoutTree();
-    warmBest = Math.min(warmBest, performance.now() - w0);
-    session.setText(subtreeReuseTextId(session, 31), `cold${i}`);
-    session.layoutDamage.epoch += 1;
-    const c0 = performance.now();
-    session.layoutTree();
-    coldBest = Math.min(coldBest, performance.now() - c0);
+      return Object.freeze({
+        scenario: `${SUBTREE_REUSE_PANELS} cards; ${SUBTREE_REUSE_EDITS} text, style and child-list updates per batch`,
+        documentNodes: warm.dom.nodes.size,
+        rounds: SUBTREE_REUSE_ROUNDS,
+        mutations,
+        boundaryHits,
+        boundaryMisses,
+        fullLayoutMisses,
+        replayCorrect,
+        matchingFrames,
+        warmRepaintMs: median(warmSamples),
+        coldRepaintMs: median(coldSamples),
+      });
+    } finally {
+      control?.runtime?.disposeWorkers?.();
+    }
+  } finally {
+    initial?.runtime?.disposeWorkers?.();
   }
-
-  // Correctness: the warm (replayed) tree's geometry must equal a cold
-  // all-miss relayout of the same document state — replay is never allowed
-  // to drift from what a full layout would produce.
-  const replayCorrect = verifyAgainstFullLayout(warmTree);
-
-  return Object.freeze({
-    scenario: `${SUBTREE_REUSE_PANELS} overflow:hidden panels; text edit inside one panel`,
-    documentNodes: session.dom.nodes.size,
-    boundaryHits: stats.hits,
-    boundaryMisses: stats.misses,
-    boundaryStores: stats.stores,
-    bypassed: stats.bypassed,
-    replayCorrect,
-    warmLayoutMs: warmBest,
-    coldLayoutMs: coldBest,
-  });
-}
-
-/**
- * Compare the warm (replayed) tree against a second session driven to the
- * SAME document state but forced all-miss — the replay must equal a cold
- * full relayout fragment for fragment.
- */
-function verifyAgainstFullLayout(
-  warmTree: ReturnType<FineSession["layoutTree"]>,
-): boolean {
-  // A control session reproduces the warm-run document state: same html,
-  // same first mutation; the damage store is flipped global so every
-  // boundary re-lays out (the full-layout baseline).
-  const control = new FineSession(subtreeReuseHtml(), "benchmark://subtree-reuse-ctl");
-  control.render();
-  control.layoutTree();
-  control.setText(subtreeReuseTextId(control, 60), "MUTATED — the warm run re-lays only this panel");
-  control.layoutDamage.global = true;
-  const reference = control.layoutTree();
-  const incremental = warmTree;
-  const key = (tree: typeof reference): string =>
-    [...tree.fragments.values()]
-      .map((f) => {
-        const bb = f.box.borderBox;
-        return `${String(f.node)}:${bb.x},${bb.y},${bb.width},${bb.height}`;
-      })
-      .sort()
-      .join("|");
-  return key(incremental) === key(reference);
 }
 
 /** RFC 0039 scenario document: 120 panels, one text edit inside one. */
@@ -2643,7 +2649,7 @@ async function collectStylesheetMediaFeatureResourceEvidence(): Promise<Styleshe
     ),
     unsupportedRangeThenScreen: await collectStylesheetMediaCaseEvidence(
       "unsupported-range-then-screen",
-      "(width >= 1px), screen",
+      "(width >= 5000px), screen",
     ),
     unsupportedCalcMinWidth: await collectStylesheetMediaCaseEvidence(
       "unsupported-calc-min-width",

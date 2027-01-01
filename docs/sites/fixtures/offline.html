@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>离线检查报告</title>
+<style>
+body{margin:16px;background:#fff;color:#17273b;font:14px/20px system-ui,sans-serif}
+main{max-width:350px}
+h1{margin:0 0 16px;font-size:20px;line-height:24px}
+p{margin:0 0 12px}
+button,a{box-sizing:border-box;display:inline-block;min-width:110px;padding:5px 12px;border:1px solid #526b8b;border-radius:4px;background:#edf3f9;color:#162941;font:inherit;text-align:center;text-decoration:none}
+a[hidden]{display:none}
+</style>
+<main>
+<h1>保持检查报告可读</h1>
+<p id="status">正在启动离线服务</p>
+<button id="save" disabled>保存报告</button>
+<a id="read" hidden href="/fixtures/offline-report.html">打开离线报告</a>
+</main>
+<script>
+const statusLine = document.getElementById("status");
+const save = document.getElementById("save");
+const read = document.getElementById("read");
+navigator.serviceWorker.addEventListener("message", event => {
+  if (event.data !== "report saved") return;
+  statusLine.textContent = "报告已保存到离线缓存";
+  read.hidden = false;
+});
+navigator.serviceWorker.register("/fixtures/offline-worker.js").then(() => navigator.serviceWorker.ready).then(registration => {
+  statusLine.textContent = "离线服务已就绪";
+  save.disabled = false;
+  save.addEventListener("click", () => registration.active.postMessage("save report"));
+}).catch(error => { statusLine.textContent = "离线服务启动失败 " + error.message; });
+</script>
+</html>

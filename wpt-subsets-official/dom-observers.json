@@ -1,0 +1,26 @@
+{
+  "name": "official-dom-observers",
+  "owner": "cli",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "upstreamHarness": true,
+  "files": [
+    "dom/nodes/MutationObserver-attributes.html",
+    "dom/nodes/MutationObserver-callback-arguments.html",
+    "dom/nodes/MutationObserver-callback-order.window.js",
+    "dom/nodes/MutationObserver-callback-tricky.html",
+    "dom/nodes/MutationObserver-characterData.html",
+    "dom/nodes/MutationObserver-childList.html",
+    "dom/nodes/MutationObserver-disconnect.html",
+    "dom/nodes/MutationObserver-document.html",
+    "dom/nodes/MutationObserver-inner-outer.html",
+    "dom/nodes/MutationObserver-nested-crash.html",
+    "dom/nodes/MutationObserver-overlapping-registrations.html",
+    "dom/nodes/MutationObserver-sanity.html",
+    "dom/nodes/MutationObserver-takeRecords.html",
+    "dom/nodes/MutationObserver-textContent.html",
+    "dom/nodes/MutationObserver-transient-registered-observers.window.js"
+  ],
+  "baselinePassCount": 143,
+  "minSubtestCount": 161
+}

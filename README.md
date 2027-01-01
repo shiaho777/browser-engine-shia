@@ -16,6 +16,8 @@ stage that communicates only through frozen IR (design.md §4, §6):
 
 | Package | Role |
 | --- | --- |
+| `app` | Native SDL3 desktop, web shell, tab and profile management |
+| `ipc` | Typed renderer protocol and message channels |
 | `ir` | Strongly-typed immutable inter-stage IR boundary |
 | `kernel` | Incremental computation kernel (queries, no manual stale-marking) |
 | `generator` | Platform-as-Data code generator (CSS table + WebIDL → code) |
@@ -53,8 +55,9 @@ stage that communicates only through frozen IR (design.md §4, §6):
 
 ```bash
 npm install
-npm run app          # Electron shell: engine content + hit-test link clicks
-npm run app:web      # lightweight web chrome fallback
+npm run app          # browser shell (tabs, address bar, scrolling, input) in a local web UI
+npm run app:native -- --temp-profile --url https://example.com/
+npm run app:no-open  # same server, without opening a window
 npm run typecheck   # tsc --strict across the whole monorepo
 npm run lint        # ESLint baseline (constitution rules attach here)
 npm run ci          # typecheck + lint + tests, mirrors the CI entry point
@@ -71,8 +74,40 @@ npm run wpt:subsets -- --trace
 node packages/cli/dist/index.js render input.html -o out.png --trace
 ```
 
+Both desktop shells launch web content in separate processes. On macOS this requires `/usr/bin/sandbox-exec`. On Linux x64, `npm run build` compiles a helper with the system C compiler and Linux headers. The helper requires Landlock ABI 3 or newer and seccomp. If the host or container cannot enforce the policy, the renderer refuses to start. Direct CLI rendering and in-process test sessions have a different trust boundary. See [isolation coverage and limits](docs/REMAINING.md#从哪里开始).
+
+The native development entry needs CMake and a C toolchain. It can use an installed SDL3 3.4.20 CMake package. Otherwise the build downloads the same release and checks its SHA-256 digest. The window presents Shia's RGBA output and shares the tab controller with the web shell. The default and software presentation paths have both been exercised on macOS arm64. [Native verification](docs/REMAINING.md#本轮已有验证记录) · [SDL build dependencies](https://wiki.libsdl.org/SDL3/README-cmake)
+
 Phase 0 is the "constitution": architectural invariants are enforced by the
 type system and CI (`.github/workflows/ci.yml`), not by convention.
+
+## Desktop preview
+
+Use `npm run app:native -- --temp-profile` for an isolated trial, or pass
+`--profile DIR` to keep bookmarks, storage and the last session together.
+The start page includes offline examples. Search submits to DuckDuckGo.
+Avoid entering sensitive information while site isolation remains in development.
+
+After a normal window close with a persistent profile, Shia prepares a fresh
+native process for 15 seconds. Quick reopens can extend this to 30 seconds.
+Explicit quit and temporary profiles skip standby. Set `SHIA_STANDBY=off` to
+disable it, `SHIA_STANDBY=light` to prepare only the process, or
+`SHIA_STANDBY_SECONDS` to select a timeout from 1 to 60 seconds.
+See [desktop startup and standby](docs/DESKTOP-STANDBY.md) for measurements.
+Use `SHIA_REBUILD=1` with `npm run app:native` after changing build tools.
+
+Use Command on macOS and Control on Linux.
+
+| Shortcut | Action |
+| --- | --- |
+| Mod + L | Focus and select the address |
+| Mod + D | Add or remove a bookmark |
+| Mod + Shift + B | Browse bookmarks. Use arrows and Enter in the native window, or filter by title and URL in the web shell |
+| Mod + Shift + T | Reopen a recently closed tab from history during the current session |
+
+Reopening reloads the page. Unsaved fields and uploaded HTML are not restored.
+The desktop preview uses a local ad hoc signature on macOS. See
+[release criteria](docs/REMAINING.md) for outstanding checks.
 
 ## Public evidence
 

@@ -1,0 +1,25 @@
+{
+  "name": "official-css-values",
+  "owner": "cascade",
+  "root": "css/css-values",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "files": [
+    "calc-catch-divide-by-0.html",
+    "calc-integer.html",
+    "calc-numbers.html",
+    "calc-rounds-to-integer.html",
+    "round-function.html",
+    "round-mod-rem-computed.html",
+    "round-mod-rem-invalid.html",
+    "round-mod-rem-serialize.html"
+  ],
+  "reftests": [
+    "calc-in-calc.html",
+    "calc-rounding-001.html",
+    "calc-rounding-002.html",
+    "calc-rounding-003.html"
+  ],
+  "baselinePassCount": 322,
+  "minSubtestCount": 750,
+  "minPassPercent": 42.0
+}

@@ -9,7 +9,7 @@ document painted nothing until the wire went quiet.
 This RFC makes the byte stream the unit of transfer end-to-end:
 
 ```
-socket ─► transport leg (undici body / curl -N stdout)
+socket ─► transport leg (HTTP/2 stream / curl -N stdout / undici body)
         ─► StreamingNetworkResponse { bodyStream, bytesReceived, cancel }
         ─► NetworkProgressEvent { url, receivedBytes, totalBytes }
         ├─► guest fetch: ChannelStream → Response.body (getReader/async-iter)
@@ -54,15 +54,26 @@ interface StreamingNetworkResponse {
 headers, don't touch the body) + `readBody`. The live leg exposes
 `res.body` (WHATWG ReadableStream) as an AsyncIterable without reading it.
 
-**curl** — `requestStreamViaCurl` spawns `curl -N` (unbuffered stdout)
-with `-D <tmpfile>` for headers. Listeners for `data`/`end`/`close`/`error`
-attach **immediately after spawn** — a fast response can emit before the
-header file is polled, and late listeners miss the events (the exact
-deadlock this RFC's first draft hit: close-before-listen → queue never
-woke → 30s hangs). `cancel()` kills the child and unlinks the temp files.
+**curl** — `requestHeadViaCurl` spawns `curl -N` (unbuffered stdout) and
+polls the header file for the final response block. The pipe stays in pull
+mode so a slow reader applies backpressure. Cancellation kills the child
+and unlinks its temporary files.
 
-Selection is unchanged: `preferCurl` when verbatim navigation headers are
-required, undici otherwise. Both legs produce the same `LiveHead` shape.
+**HTTP/2** — direct HTTPS connections negotiate `h2` over verified TLS
+using the request's pinned addresses. The stack reuses same-origin Node
+HTTP/2 sessions and forwards body chunks to the same `LiveHead` adapter.
+Server push accepts bounded, explicitly public and fresh GET responses for
+the session's authority. A subsequent request must pass the usual
+request gates and match its `Vary` headers. Requests that send credentials
+use sessions with push disabled. `BROWSER_ENGINE_HTTP2_PUSH=0` disables push.
+
+**HTTP/3** — the stack learns same-host `h3` ports from verified HTTPS
+`Alt-Svc` headers. A curl build with HTTP/3 on `PATH` can stream subsequent
+requests over QUIC while retaining the original origin for TLS and HTTP
+authority. The route expires and backs off after connection failures.
+GET, HEAD and OPTIONS can fall back to TCP before response headers.
+Proxy routes retain the existing transport. The curl capability can be
+checked with `curl --version`.
 
 ## Cancellation and abort
 
@@ -123,7 +134,8 @@ Buffered navigation remains the fallback for stacks without
   lookahead are not modelled; painting still happens post-commit.
 - `totalBytes` is Content-Length only — chunked/gzip'd lengths are
   unknown until EOF (reported as `null`, `lengthComputable: false`).
-- curl streaming is subprocess stdout — no HTTP/2 push, no HTTP/3.
+- HTTP/3 uses a curl process per request. HTTP/2 push buffers each
+  eligible response up to 1 MiB and retains up to 16 responses per stack.
 - `ReadableStream` here is a minimal pull-queue (`getReader`,
   `Symbol.asyncIterator`, `cancel`) — not transferable, no BYOB reader,
   no piping. `pipeTo`/`pipeThrough` are future work.
@@ -138,6 +150,11 @@ Buffered navigation remains the fallback for stacks without
   `AbortSignal` → wire-kill + `AbortError` to consumers (16 ms).
 - `stream-nav.test.ts` 2/2 — chunked nav ≡ buffered nav output;
   arbitrary chunk boundaries produce the same DOM.
+- `network-protocols.test.ts` verifies pushed CSS in Shia's rendered PNG,
+  `Vary` matching and credential isolation against a TLS HTTP/2 server.
+  Set `SHIA_HTTP3_TEST_PYTHON` to a Python interpreter with `aioquic` and
+  put an HTTP/3-capable curl on `PATH` to test UDP streaming, protocol timing
+  and fallback against separate TCP and QUIC endpoints.
 - Regression: session 12/12, service-worker 3/3, rfc-next 44/44 green;
   no leaked curl/node processes after abort or failure paths.
 - Full `npm run ci` green with the streaming path active by default —

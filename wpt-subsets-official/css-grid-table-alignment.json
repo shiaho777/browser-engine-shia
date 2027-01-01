@@ -1,0 +1,41 @@
+{
+  "name": "official-css-grid-table-alignment",
+  "owner": "layout",
+  "root": "css",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "css-grid/alignment/grid-align-baseline-flex-001.html",
+    "css-grid/alignment/grid-align-baseline-flex-002.html",
+    "css-grid/alignment/grid-align-baseline-flex-003.html",
+    "css-grid/alignment/grid-align-baseline-flex-004.html",
+    "css-grid/alignment/grid-align-baseline-grid-001.html",
+    "css-grid/alignment/grid-align-baseline-grid-002.html",
+    "css-grid/alignment/grid-align-baseline-grid-003.html",
+    "css-grid/alignment/grid-align-baseline-nested-intrinsic-sizing-001.html",
+    "css-grid/alignment/grid-align-baseline-single-item-001.html",
+    "css-grid/alignment/grid-align-baseline-table-001.html",
+    "css-grid/alignment/grid-align-baseline-table-002.html",
+    "css-grid/alignment/grid-align-baseline-table-003.html",
+    "css-grid/alignment/grid-justify-baseline-002.html",
+    "css-grid/alignment/grid-justify-baseline-005.html",
+    "css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-001.html",
+    "css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-002.html",
+    "css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-003.html",
+    "css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-004.html",
+    "css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-005.html",
+    "css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-006.html"
+  ],
+  "reftests": [
+    "css-grid/alignment/grid-align-baseline-explicit-placement.html",
+    "css-grid/alignment/grid-justify-baseline-001.html",
+    "css-grid/grid-items/explicitly-sized-grid-item-as-table.html",
+    "css-grid/grid-items/item-with-table-with-infinite-max-intrinsic-width.html",
+    "css-grid/grid-items/table-with-infinite-max-intrinsic-width.html",
+    "css-grid/grid-items/grid-intrinsic-maximums.html",
+    "css-grid/grid-in-table-cell-with-img.html"
+  ],
+  "baselinePassCount": 396,
+  "minSubtestCount": 396,
+  "minPassPercent": 100
+}

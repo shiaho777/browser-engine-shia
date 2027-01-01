@@ -1,0 +1,24 @@
+{
+  "name": "official-css-canvas-backgrounds",
+  "owner": "paint",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "files": [],
+  "reftests": [
+    "css/css-values/inline-cache-base-uri-cssom.html",
+    "css/css-backgrounds/background-margin-root.html",
+    "css/css-backgrounds/background-margin-transformed-root.html",
+    "css/css-backgrounds/background-margin-will-change-root.html",
+    "css/css-backgrounds/background-size-percentage-root.html",
+    "css/css-backgrounds/background-attachment-margin-root-001.html",
+    "css/css-backgrounds/document-canvas-remove-body.html",
+    "css/css-backgrounds/background-position/background-position-right-in-body.html",
+    "css/css-contain/contain-body-bg-001.html",
+    "css/css-contain/contain-body-bg-002.html",
+    "css/css-contain/contain-body-bg-003.html",
+    "css/css-contain/contain-body-bg-004.html"
+  ],
+  "baselinePassCount": 12,
+  "minSubtestCount": 12,
+  "minPassPercent": 100
+}

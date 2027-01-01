@@ -1,0 +1,8 @@
+{
+  "books": [
+    { "name": "山间地图", "category": "travel" },
+    { "name": "岛屿散记", "category": "travel" },
+    { "name": "字体设计", "category": "design" },
+    { "name": "行间留白", "category": "design" }
+  ]
+}

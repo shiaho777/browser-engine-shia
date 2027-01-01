@@ -1,0 +1,26 @@
+{
+  "name": "official-workers",
+  "owner": "cli",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "workers/Worker-messageport.html",
+    "workers/Worker-multi-port.html",
+    "workers/Worker-nested-importScripts-error.html",
+    "workers/Worker-structure-message.html",
+    "workers/Worker-terminate-forever.html",
+    "workers/Worker-termination-with-port-messages.html",
+    "workers/WorkerGlobalScope-close.html",
+    "workers/WorkerPerformanceNow.html",
+    "workers/constructors/Worker/AbstractWorker.onerror.html",
+    "workers/constructors/Worker/use-base-url.html",
+    "workers/baseurl/alpha/importScripts-in-worker.html",
+    "workers/dedicated-worker-runtime-error-is-not-parse-error.html",
+    "workers/SharedWorker-simple.html",
+    "workers/constructors/SharedWorker/connect-event.html",
+    "workers/interfaces/DedicatedWorkerGlobalScope/postMessage/structured-clone-imagedata.html"
+  ],
+  "baselinePassCount": 32,
+  "minSubtestCount": 32
+}

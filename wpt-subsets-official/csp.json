@@ -1,0 +1,18 @@
+{
+  "name": "official-csp",
+  "owner": "cli",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "content-security-policy/script-src/script-src-1_1.html",
+    "content-security-policy/script-src/eval-allowed-in-report-only-mode.html",
+    "content-security-policy/script-src/script-src-strict_dynamic_and_unsafe_eval_eval.html",
+    "content-security-policy/script-src/script-src-strict_dynamic_and_unsafe_eval_new_function.html",
+    "content-security-policy/script-src/script-src-strict_dynamic_eval.html",
+    "content-security-policy/script-src/script-src-strict_dynamic_new_function.html",
+    "content-security-policy/script-src/script-src-strict_dynamic_double_policy_different_nonce.html"
+  ],
+  "baselinePassCount": 10,
+  "minSubtestCount": 10
+}

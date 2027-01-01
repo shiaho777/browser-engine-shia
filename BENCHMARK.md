@@ -4,9 +4,9 @@
 
 ## Headline — where we lead
 
-- **Hand-written surface (smaller = more readable): 90,624 lines** — Our hand-written surface is ~397× smaller than Chromium's cited ~36,000,000 lines — one person can read it front to back. (Honest caveat: smaller surface buys readability, not feature parity.)
-- **compat-per-LOC (North Star): 0.0005 passes/line** — compat-per-LOC is our North Star: passing checks per hand-written line. Chromium publishes no per-LOC figure (needs-source), but spreading comparable compatibility over ~36M lines yields orders of magnitude less per line — this axis is structurally ours.
-- **mechanism-density (features per 1k hand-written lines): 9.95 features/kloc** — 902 platform features (CSS properties + DOM members) over 90,624 hand-written lines = 9.95 features / 1k lines. Platform-as-Data makes coverage grow per data row, not per hand-written line — the mechanism advantage Chromium's hand-rolled surface cannot match.
+- **Hand-written surface (smaller = more readable): 116,639 lines** — Our hand-written surface is ~309× smaller than Chromium's cited ~36,000,000 lines — one person can read it front to back. (Honest caveat: smaller surface buys readability, not feature parity.)
+- **compat-per-LOC (North Star): 0.0004 passes/line** — compat-per-LOC is our North Star: passing checks per hand-written line. Chromium publishes no per-LOC figure (needs-source), but spreading comparable compatibility over ~36M lines yields orders of magnitude less per line — this axis is structurally ours.
+- **mechanism-density (features per 1k hand-written lines): 7.83 features/kloc** — 913 platform features (CSS properties + DOM members) over 116,639 hand-written lines = 7.83 features / 1k lines. Platform-as-Data makes coverage grow per data row, not per hand-written line — the mechanism advantage Chromium's hand-rolled surface cannot match.
 
 ## Overall
 
@@ -16,37 +16,44 @@ We **lead** on 3 dimension(s) (Hand-written surface, compat-per-LOC, mechanism-d
 
 | Dimension | Ours (live) | Chromium (cited) | Verdict |
 |---|---|---|---|
-| Hand-written surface (smaller = more readable) | 90,624 lines | 36,000,000 lines _(Wikipedia — Chromium (web browser))_ | 🟢 WIN |
-| compat-per-LOC (North Star) | 0.0005 passes/line | _needs-source_ | 🟢 WIN |
-| mechanism-density (features per 1k hand-written lines) | 9.95 features/kloc | — | 🟢 WIN |
-| CSS-property coverage (raw count) | 350 properties | 600 properties _(CSS specifications (order-of-magnitude))_ | 🟡 GAP |
+| Hand-written surface (smaller = more readable) | 116,639 lines | 36,000,000 lines _(Wikipedia — Chromium (web browser))_ | 🟢 WIN |
+| compat-per-LOC (North Star) | 0.0004 passes/line | _needs-source_ | 🟢 WIN |
+| mechanism-density (features per 1k hand-written lines) | 7.83 features/kloc | — | 🟢 WIN |
+| CSS-property coverage (raw count) | 361 properties | 600 properties _(CSS specifications (order-of-magnitude))_ | 🟡 GAP |
 | Raw WPT / Interop pass rate | 100% of maintained WPT subsets (2519/2519 curated subtests) | 95% _(WebKit blog — The success of Interop 2024)_ | 🟡 GAP |
 | Runtime performance (Speedometer-class) | not measured | _needs-source_ | ⚪ N/C |
 
 ## Our live metrics (re-computed every run)
 
-- Hand-written product lines: **90,624**
-- Generated lines: 7,379
-- Test lines: 43,853
-- Total system size: 141,856
-- CSS properties (data table): **350**
+- Hand-written product lines: **116,639**
+- Generated lines: 25,837
+- Test lines: 56,195
+- Total system size: 198,671
+- CSS properties (data table): **361**
 - DOM interface members (IDL table): **552**
-- Platform features total: 902
+- Platform features total: 913
 - Benchmark self-test numerator: 45 passing checks
-- **compat-per-LOC: 0.0005 passes/line**
-- **mechanism-density: 9.95 features/kloc**
+- **compat-per-LOC: 0.0004 passes/line**
+- **mechanism-density: 7.83 features/kloc**
 
 ## Execution evidence (maintained WPT subset trace)
 
 - Maintained subsets traced: 8
 - WPT files/subtests: 114 files, 2519 subtests
 - WPT outcomes: 2519 passed, 0 failed, 0 errored
-- Query calls: 17288
-- Recomputation events: 3881
-- Cache hits: 13407
-- Verified cache hits: 23
-- Dependency reads: 1944545
+- Query calls: 15455
+- Recomputation events: 3862
+- Cache hits: 11593
+- Verified cache hits: 36
+- Dependency reads: 218786
 - Traced stages: qFineComputed, qFineLayout, qFineLayoutStyle, qFinePaint, qFineRuleIndex, qFineShadowHostRules, qFineShadowIndex, qFineSheets
+
+## Mutation-heavy layout evidence
+
+- Scenario: 120 cards; 12 text, style and child-list updates per batch
+- Measured batches: 7 with 406 DOM mutations
+- Boundaries recomputed: 2576 incremental / 5111 full layout
+- Matching PNG frames: 7/7
 
 ## Incremental edit-sequence evidence
 
@@ -56,19 +63,19 @@ We **lead** on 3 dimension(s) (Hand-written surface, compat-per-LOC, mechanism-d
 - Paint-only edit reused layout: yes
 - Layout-affecting edit recomputed layout: yes
 - No-mutation render recomputes: 0
-- Query calls: 2999
-- Recomputation events: 183
-- Cache hits: 2816
-- Verified cache hits: 333
-- Dependency reads: 291823
+- Query calls: 2419
+- Recomputation events: 181
+- Cache hits: 2238
+- Verified cache hits: 335
+- Dependency reads: 35403
 - Traced stages: qFineComputed, qFineLayout, qFineLayoutStyle, qFinePaint, qFineRuleIndex, qFineSheets
 
 | Step | Calls | Recomputes | Cache hits | Verified hits | Dependency reads |
 |---|---:|---:|---:|---:|---:|
-| prime | 924 | 172 | 752 | 0 | 96136 |
-| paint-only-edit | 926 | 5 | 921 | 167 | 97302 |
-| layout-affecting-edit | 1147 | 6 | 1141 | 166 | 97523 |
-| no-mutation-render | 2 | 0 | 2 | 0 | 862 |
+| prime | 796 | 172 | 624 | 0 | 11400 |
+| paint-only-edit | 798 | 4 | 794 | 168 | 11586 |
+| layout-affecting-edit | 823 | 5 | 818 | 167 | 11611 |
+| no-mutation-render | 2 | 0 | 2 | 0 | 806 |
 
 ## Script-driven DOM mutation evidence
 
@@ -79,19 +86,19 @@ We **lead** on 3 dimension(s) (Hand-written surface, compat-per-LOC, mechanism-d
 - Layout-affecting script edit recomputed layout: yes
 - appendChild increased nodes: yes
 - Appended node painted: yes
-- Query calls: 309
-- Recomputation events: 35
-- Cache hits: 274
-- Verified cache hits: 31
-- Dependency reads: 17704
+- Query calls: 242
+- Recomputation events: 33
+- Cache hits: 209
+- Verified cache hits: 33
+- Dependency reads: 2751
 - Traced stages: qFineComputed, qFineLayout, qFineLayoutStyle, qFinePaint, qFineRuleIndex, qFineSheets
 
 | Step | Mutations | Calls | Recomputes | Cache hits | Verified hits | Dependency reads |
 |---|---:|---:|---:|---:|---:|---:|
-| prime | 0 | 66 | 16 | 50 | 0 | 3940 |
-| script-paint-only | 1 | 68 | 5 | 63 | 11 | 4248 |
-| script-layout-edit | 1 | 88 | 6 | 82 | 10 | 4290 |
-| script-append-child | 4 | 87 | 8 | 79 | 10 | 5226 |
+| prime | 0 | 55 | 16 | 39 | 0 | 636 |
+| script-paint-only | 1 | 57 | 4 | 53 | 12 | 666 |
+| script-layout-edit | 1 | 62 | 5 | 57 | 11 | 671 |
+| script-append-child | 4 | 68 | 8 | 60 | 10 | 778 |
 
 ## Resource-loaded page evidence
 
@@ -930,27 +937,27 @@ We **lead** on 3 dimension(s) (Hand-written surface, compat-per-LOC, mechanism-d
 
 ### Hand-written surface (smaller = more readable) — 🟢 WIN
 
-- Ours (live): 90,624 lines
+- Ours (live): 116,639 lines
 - Chromium (cited): 36,000,000 lines _(Wikipedia — Chromium (web browser))_
-- Our hand-written surface is ~397× smaller than Chromium's cited ~36,000,000 lines — one person can read it front to back. (Honest caveat: smaller surface buys readability, not feature parity.)
+- Our hand-written surface is ~309× smaller than Chromium's cited ~36,000,000 lines — one person can read it front to back. (Honest caveat: smaller surface buys readability, not feature parity.)
 
 ### compat-per-LOC (North Star) — 🟢 WIN
 
-- Ours (live): 0.0005 passes/line
+- Ours (live): 0.0004 passes/line
 - Chromium (cited): _needs-source_
 - compat-per-LOC is our North Star: passing checks per hand-written line. Chromium publishes no per-LOC figure (needs-source), but spreading comparable compatibility over ~36M lines yields orders of magnitude less per line — this axis is structurally ours.
 
 ### mechanism-density (features per 1k hand-written lines) — 🟢 WIN
 
-- Ours (live): 9.95 features/kloc
+- Ours (live): 7.83 features/kloc
 - Chromium (cited): —
-- 902 platform features (CSS properties + DOM members) over 90,624 hand-written lines = 9.95 features / 1k lines. Platform-as-Data makes coverage grow per data row, not per hand-written line — the mechanism advantage Chromium's hand-rolled surface cannot match.
+- 913 platform features (CSS properties + DOM members) over 116,639 hand-written lines = 7.83 features / 1k lines. Platform-as-Data makes coverage grow per data row, not per hand-written line — the mechanism advantage Chromium's hand-rolled surface cannot match.
 
 ### CSS-property coverage (raw count) — 🟡 GAP
 
-- Ours (live): 350 properties
+- Ours (live): 361 properties
 - Chromium (cited): 600 properties _(CSS specifications (order-of-magnitude))_
-- We implement 350 curated properties vs the several-hundred-property long tail Chromium covers. This is the honest breadth gap — closed one data row at a time (Platform-as-Data), not by hand-writing each.
+- We implement 361 curated properties vs the several-hundred-property long tail Chromium covers. This is the honest breadth gap — closed one data row at a time (Platform-as-Data), not by hand-writing each.
 
 ### Raw WPT / Interop pass rate — 🟡 GAP
 
