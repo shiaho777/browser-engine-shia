@@ -1,0 +1,132 @@
+{
+  "gaps": [
+    {
+      "name": "detail",
+      "frameGapMs": 3834,
+      "bufferedAtEndMs": 4643,
+      "pumpMs": 3793,
+      "unionMs": 3786.22,
+      "events": [
+        {
+          "kind": "queue",
+          "from": 41.35,
+          "to": 77.1
+        },
+        {
+          "kind": "queue",
+          "from": 77.22,
+          "to": 2861.12
+        },
+        {
+          "kind": "dom-task",
+          "from": 77.25,
+          "to": 967.94,
+          "threadCpuMs": 873.914
+        },
+        {
+          "kind": "first-frame",
+          "from": 304.98,
+          "to": 304.98,
+          "segmentSeconds": 20
+        },
+        {
+          "kind": "media-timer",
+          "from": 1559.1,
+          "to": 1691.35,
+          "threadCpuMs": 131.042
+        },
+        {
+          "kind": "full-repaint",
+          "from": 2864.17,
+          "to": 3830.74
+        },
+        {
+          "kind": "layout+cascade",
+          "from": 2866.2,
+          "to": 3639.55
+        },
+        {
+          "kind": "paint",
+          "from": 3653.38,
+          "to": 3726.42
+        },
+        {
+          "kind": "gpu",
+          "from": 3726.76,
+          "to": 3795.58
+        }
+      ]
+    },
+    {
+      "name": "play",
+      "frameGapMs": 1635,
+      "bufferedAtEndMs": 1700,
+      "pumpMs": 1594,
+      "unionMs": 1590.11,
+      "events": [
+        {
+          "kind": "queue",
+          "from": 41.23,
+          "to": 1497.31
+        },
+        {
+          "kind": "queue",
+          "from": 57,
+          "to": 57.19
+        },
+        {
+          "kind": "timer",
+          "from": 74.67,
+          "to": 1411.19,
+          "threadCpuMs": 1300.601
+        },
+        {
+          "kind": "queue",
+          "from": 81.19,
+          "to": 81.45
+        },
+        {
+          "kind": "queue",
+          "from": 1410.73,
+          "to": 1411.93
+        },
+        {
+          "kind": "media-fast-paint",
+          "from": 1497.73,
+          "to": 1631.76
+        },
+        {
+          "kind": "gpu",
+          "from": 1523.67,
+          "to": 1631.43
+        }
+      ]
+    }
+  ],
+  "windows": [
+    {
+      "count": 1,
+      "peakMiB": 252.89,
+      "treeCpuMs": 549.27,
+      "layoutCpuMs": 102.71,
+      "slowestMs": 285.62,
+      "distinctFrames": 1
+    },
+    {
+      "count": 3,
+      "peakMiB": 515.98,
+      "treeCpuMs": 1627.18,
+      "layoutCpuMs": 394.58,
+      "slowestMs": 397.67,
+      "distinctFrames": 1
+    },
+    {
+      "count": 8,
+      "peakMiB": 1237.56,
+      "treeCpuMs": 4805.48,
+      "layoutCpuMs": 1204.95,
+      "slowestMs": 569.44,
+      "distinctFrames": 1
+    }
+  ]
+}

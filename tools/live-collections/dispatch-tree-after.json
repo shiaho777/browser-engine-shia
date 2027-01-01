@@ -1,0 +1,407 @@
+{
+  "summary": {
+    "code": 0,
+    "signal": null,
+    "durationMs": 1142,
+    "samples": 13,
+    "cpuMs": 1100,
+    "peakRss": 250626048,
+    "peakProcesses": 3
+  },
+  "phases": {
+    "startup": {
+      "samples": 13,
+      "peakRss": 250626048,
+      "meanRss": 192389750.15384617,
+      "startMs": 108,
+      "endMs": 1112,
+      "firstCpuMs": 30,
+      "cpuMs": 1070
+    }
+  },
+  "host": {
+    "parallelism": 14,
+    "loadAtStart": [
+      20.1142578125,
+      23.78662109375,
+      21.97607421875
+    ],
+    "loadAtEnd": [
+      20.1142578125,
+      23.78662109375,
+      21.97607421875
+    ],
+    "node": "v24.12.0"
+  },
+  "platform": "darwin",
+  "interval": 60,
+  "pid": 19986,
+  "peaks": [
+    {
+      "pid": 19986,
+      "parent": 19985,
+      "name": "node",
+      "cpuMs": 130,
+      "rss": 77692928
+    },
+    {
+      "pid": 20043,
+      "parent": 19986,
+      "name": "(node)",
+      "cpuMs": 900,
+      "rss": 186482688
+    },
+    {
+      "pid": 20044,
+      "parent": 19986,
+      "name": "(node)",
+      "cpuMs": 70,
+      "rss": 52117504
+    }
+  ],
+  "samples": [
+    {
+      "ms": 108,
+      "phase": "startup",
+      "rss": 46120960,
+      "cpuMs": 30,
+      "tree": [
+        {
+          "pid": 19986,
+          "parent": 19985,
+          "name": "node",
+          "cpuMs": 30,
+          "rss": 46120960
+        }
+      ]
+    },
+    {
+      "ms": 245,
+      "phase": "startup",
+      "rss": 67534848,
+      "cpuMs": 90,
+      "tree": [
+        {
+          "pid": 19986,
+          "parent": 19985,
+          "name": "node",
+          "cpuMs": 90,
+          "rss": 67534848
+        }
+      ]
+    },
+    {
+      "ms": 312,
+      "phase": "startup",
+      "rss": 186597376,
+      "cpuMs": 240,
+      "tree": [
+        {
+          "pid": 19986,
+          "parent": 19985,
+          "name": "node",
+          "cpuMs": 120,
+          "rss": 77692928
+        },
+        {
+          "pid": 20043,
+          "parent": 19986,
+          "name": "node",
+          "cpuMs": 70,
+          "rss": 56786944
+        },
+        {
+          "pid": 20044,
+          "parent": 19986,
+          "name": "node",
+          "cpuMs": 50,
+          "rss": 52117504
+        }
+      ]
+    },
+    {
+      "ms": 380,
+      "phase": "startup",
+      "rss": 199000064,
+      "cpuMs": 290,
+      "tree": [
+        {
+          "pid": 19986,
+          "parent": 19985,
+          "name": "node",
+          "cpuMs": 120,
+          "rss": 77692928
+        },
+        {
+          "pid": 20043,
+          "parent": 19986,
+          "name": "node",
+          "cpuMs": 120,
+          "rss": 69189632
+        },
+        {
+          "pid": 20044,
+          "parent": 19986,
+          "name": "node",
+          "cpuMs": 50,
+          "rss": 52117504
+        }
+      ]
+    },
+    {
+      "ms": 444,
+      "phase": "startup",
+      "rss": 210436096,
+      "cpuMs": 330,
+      "tree": [
+        {
+          "pid": 19986,
+          "parent": 19985,
+          "name": "node",
+          "cpuMs": 120,
+          "rss": 77611008
+        },
+        {
+          "pid": 20043,
+          "parent": 19986,
+          "name": "node",
+          "cpuMs": 160,
+          "rss": 80707584
+        },
+        {
+          "pid": 20044,
+          "parent": 19986,
+          "name": "node",
+          "cpuMs": 50,
+          "rss": 52117504
+        }
+      ]
+    },
+    {
+      "ms": 499,
+      "phase": "startup",
+      "rss": 218382336,
+      "cpuMs": 370,
+      "tree": [
+        {
+          "pid": 19986,
+          "parent": 19985,
+          "name": "node",
+          "cpuMs": 120,
+          "rss": 76627968
+        },
+        {
+          "pid": 20043,
+          "parent": 19986,
+          "name": "node",
+          "cpuMs": 200,
+          "rss": 89636864
+        },
+        {
+          "pid": 20044,
+          "parent": 19986,
+          "name": "node",
+          "cpuMs": 50,
+          "rss": 52117504
+        }
+      ]
+    },
+    {
+      "ms": 591,
+      "phase": "startup",
+      "rss": 220561408,
+      "cpuMs": 430,
+      "tree": [
+        {
+          "pid": 19986,
+          "parent": 19985,
+          "name": "node",
+          "cpuMs": 120,
+          "rss": 74203136
+        },
+        {
+          "pid": 20043,
+          "parent": 19986,
+          "name": "node",
+          "cpuMs": 260,
+          "rss": 94240768
+        },
+        {
+          "pid": 20044,
+          "parent": 19986,
+          "name": "node",
+          "cpuMs": 50,
+          "rss": 52117504
+        }
+      ]
+    },
+    {
+      "ms": 654,
+      "phase": "startup",
+      "rss": 205783040,
+      "cpuMs": 470,
+      "tree": [
+        {
+          "pid": 19986,
+          "parent": 19985,
+          "name": "node",
+          "cpuMs": 120,
+          "rss": 63012864
+        },
+        {
+          "pid": 20043,
+          "parent": 19986,
+          "name": "node",
+          "cpuMs": 300,
+          "rss": 96813056
+        },
+        {
+          "pid": 20044,
+          "parent": 19986,
+          "name": "node",
+          "cpuMs": 50,
+          "rss": 45957120
+        }
+      ]
+    },
+    {
+      "ms": 724,
+      "phase": "startup",
+      "rss": 222265344,
+      "cpuMs": 570,
+      "tree": [
+        {
+          "pid": 19986,
+          "parent": 19985,
+          "name": "node",
+          "cpuMs": 130,
+          "rss": 64077824
+        },
+        {
+          "pid": 20043,
+          "parent": 19986,
+          "name": "node",
+          "cpuMs": 370,
+          "rss": 107462656
+        },
+        {
+          "pid": 20044,
+          "parent": 19986,
+          "name": "node",
+          "cpuMs": 70,
+          "rss": 50724864
+        }
+      ]
+    },
+    {
+      "ms": 807,
+      "phase": "startup",
+      "rss": 233881600,
+      "cpuMs": 650,
+      "tree": [
+        {
+          "pid": 19986,
+          "parent": 19985,
+          "name": "node",
+          "cpuMs": 130,
+          "rss": 64471040
+        },
+        {
+          "pid": 20043,
+          "parent": 19986,
+          "name": "node",
+          "cpuMs": 450,
+          "rss": 118636544
+        },
+        {
+          "pid": 20044,
+          "parent": 19986,
+          "name": "(node)",
+          "cpuMs": 70,
+          "rss": 50774016
+        }
+      ]
+    },
+    {
+      "ms": 924,
+      "phase": "startup",
+      "rss": 199016448,
+      "cpuMs": 740,
+      "tree": [
+        {
+          "pid": 19986,
+          "parent": 19985,
+          "name": "node",
+          "cpuMs": 130,
+          "rss": 64782336
+        },
+        {
+          "pid": 20043,
+          "parent": 19986,
+          "name": "node",
+          "cpuMs": 540,
+          "rss": 134234112
+        }
+      ]
+    },
+    {
+      "ms": 1033,
+      "phase": "startup",
+      "rss": 240861184,
+      "cpuMs": 1000,
+      "tree": [
+        {
+          "pid": 19986,
+          "parent": 19985,
+          "name": "node",
+          "cpuMs": 130,
+          "rss": 64765952
+        },
+        {
+          "pid": 20043,
+          "parent": 19986,
+          "name": "node",
+          "cpuMs": 800,
+          "rss": 176095232
+        }
+      ]
+    },
+    {
+      "ms": 1112,
+      "phase": "startup",
+      "rss": 250626048,
+      "cpuMs": 1100,
+      "tree": [
+        {
+          "pid": 19986,
+          "parent": 19985,
+          "name": "node",
+          "cpuMs": 130,
+          "rss": 64143360
+        },
+        {
+          "pid": 20043,
+          "parent": 19986,
+          "name": "(node)",
+          "cpuMs": 900,
+          "rss": 186482688
+        }
+      ]
+    }
+  ],
+  "viewport": {
+    "width": 1280,
+    "height": 800,
+    "devicePixelRatio": 1
+  },
+  "html": "7df892d8e3bb2ebb66f318396bd027d9e192d9b8c04d324c03b7a52d9dc40447",
+  "visits": 1,
+  "surface": {
+    "title": "package.json",
+    "bootMs": 78.32024999999999,
+    "navigationMs": 950.1458749999999,
+    "transferMs": 4.355624999999918,
+    "firstSurfaceMs": 1032.8217499999998,
+    "pixels": "e3105825da189ad51bb9ecc1a79c829f65c28070c7ac4d29baaacaf163ea5a19"
+  }
+}

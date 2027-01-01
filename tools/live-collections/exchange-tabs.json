@@ -1,0 +1,126 @@
+{
+  "rows": 360,
+  "viewport": [
+    800,
+    600
+  ],
+  "pixelHashes": [
+    "be9af60fb41d8dda26be7a25af573e2fe6ac23c225adb07a7a8191b300d671d3",
+    "be9af60fb41d8dda26be7a25af573e2fe6ac23c225adb07a7a8191b300d671d3",
+    "644fd103dabc5e754563e4f93e111848c96acb1fe484cd90ab7a563e2146c8e8"
+  ],
+  "stages": [
+    {
+      "name": "layout-share-eligible",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 13692,
+      "tid": 0,
+      "ts": 1798735871652502,
+      "dur": 241,
+      "args": {
+        "tab": 1,
+        "operation": "load",
+        "sequence": 1,
+        "threadUserUs": 200,
+        "threadSystemUs": 10
+      }
+    },
+    {
+      "name": "layout+cascade",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 13692,
+      "tid": 0,
+      "ts": 1798735871652744,
+      "dur": 26439,
+      "args": {
+        "tab": 1,
+        "operation": "load",
+        "sequence": 1,
+        "threadUserUs": 23612,
+        "threadSystemUs": 1094,
+        "memory": {
+          "rss": 107757568,
+          "heapTotal": 34127872,
+          "heapUsed": 26532312,
+          "external": 5019599,
+          "arrayBuffers": 589719
+        },
+        "peakRssKiB": 105232
+      }
+    },
+    {
+      "name": "layout-share-eligible",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 13692,
+      "tid": 0,
+      "ts": 1798735871795619,
+      "dur": 90,
+      "args": {
+        "tab": 2,
+        "operation": "load",
+        "sequence": 3,
+        "threadUserUs": 74,
+        "threadSystemUs": 4
+      }
+    },
+    {
+      "name": "layout-shared",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 13692,
+      "tid": 0,
+      "ts": 1798735871795708,
+      "dur": 571,
+      "args": {
+        "tab": 2,
+        "operation": "load",
+        "sequence": 3,
+        "threadUserUs": 511,
+        "threadSystemUs": 48
+      }
+    },
+    {
+      "name": "layout-share-eligible",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 13692,
+      "tid": 0,
+      "ts": 1798735871813779,
+      "dur": 78,
+      "args": {
+        "tab": 3,
+        "operation": "load",
+        "sequence": 5,
+        "threadUserUs": 66,
+        "threadSystemUs": 1
+      }
+    },
+    {
+      "name": "layout+cascade",
+      "cat": "shia.renderer",
+      "ph": "X",
+      "pid": 13692,
+      "tid": 0,
+      "ts": 1798735871813857,
+      "dur": 6538,
+      "args": {
+        "tab": 3,
+        "operation": "load",
+        "sequence": 5,
+        "threadUserUs": 6138,
+        "threadSystemUs": 224,
+        "memory": {
+          "rss": 125337600,
+          "heapTotal": 40534016,
+          "heapUsed": 33130488,
+          "external": 4767456,
+          "arrayBuffers": 250775
+        },
+        "peakRssKiB": 123456
+      }
+    }
+  ]
+}

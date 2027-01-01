@@ -1,0 +1,377 @@
+{
+  "before": {
+    "71274": {
+      "navigation-response-body": {
+        "wallMs": 5.1,
+        "threadCpuMs": 3.751
+      },
+      "sheets": {
+        "wallMs": 3.417
+      },
+      "styleResolver": {
+        "wallMs": 1.509
+      },
+      "layout+cascade": {
+        "wallMs": 192.712
+      },
+      "images": {
+        "wallMs": 3.812
+      },
+      "post-images": {
+        "wallMs": 0.081
+      },
+      "paint": {
+        "wallMs": 31.918
+      },
+      "gpu": {
+        "wallMs": 24.24
+      },
+      "ipc-dispatch": {
+        "wallMs": 322.998,
+        "threadCpuMs": 249.52
+      }
+    },
+    "71304": {
+      "navigation-response-body": {
+        "wallMs": 5.377,
+        "threadCpuMs": 3.789
+      },
+      "sheets": {
+        "wallMs": 3.412
+      },
+      "styleResolver": {
+        "wallMs": 1.504
+      },
+      "layout+cascade": {
+        "wallMs": 195.052
+      },
+      "images": {
+        "wallMs": 3.769
+      },
+      "post-images": {
+        "wallMs": 0.063
+      },
+      "paint": {
+        "wallMs": 27.217
+      },
+      "gpu": {
+        "wallMs": 26.438
+      },
+      "ipc-dispatch": {
+        "wallMs": 317.906,
+        "threadCpuMs": 246.288
+      }
+    },
+    "71305": {
+      "navigation-response-body": {
+        "wallMs": 6.67,
+        "threadCpuMs": 4.545
+      },
+      "sheets": {
+        "wallMs": 3.408
+      },
+      "styleResolver": {
+        "wallMs": 1.47
+      },
+      "layout+cascade": {
+        "wallMs": 194.775
+      },
+      "images": {
+        "wallMs": 4.271
+      },
+      "post-images": {
+        "wallMs": 0.082
+      },
+      "paint": {
+        "wallMs": 26.981
+      },
+      "gpu": {
+        "wallMs": 27.227
+      },
+      "ipc-dispatch": {
+        "wallMs": 317.821,
+        "threadCpuMs": 251.352
+      }
+    }
+  },
+  "after": {
+    "78172": {
+      "navigation-response-body": {
+        "wallMs": 4.934,
+        "threadCpuMs": 3.709
+      },
+      "sheets": {
+        "wallMs": 3.315,
+        "threadCpuMs": 3.314
+      },
+      "styleResolver": {
+        "wallMs": 1.421,
+        "threadCpuMs": 1.376
+      },
+      "layout+cascade": {
+        "wallMs": 187.387,
+        "threadCpuMs": 150.531
+      },
+      "viewport-queue": {
+        "wallMs": 1.892,
+        "threadCpuMs": 1.778
+      },
+      "image-requests": {
+        "wallMs": 0.192,
+        "threadCpuMs": 0.119
+      },
+      "images": {
+        "wallMs": 0.053,
+        "threadCpuMs": 0.031
+      },
+      "post-images": {
+        "wallMs": 0.019,
+        "threadCpuMs": 0.005
+      },
+      "paint": {
+        "wallMs": 32.656,
+        "threadCpuMs": 21.864
+      },
+      "gpu": {
+        "wallMs": 42.776,
+        "threadCpuMs": 18.02
+      },
+      "ipc-dispatch": {
+        "wallMs": 349.296,
+        "threadCpuMs": 246.206
+      }
+    },
+    "78203": {
+      "navigation-response-body": {
+        "wallMs": 5.005,
+        "threadCpuMs": 3.477
+      },
+      "sheets": {
+        "wallMs": 3.51,
+        "threadCpuMs": 3.507
+      },
+      "styleResolver": {
+        "wallMs": 3.097,
+        "threadCpuMs": 2.9
+      },
+      "layout+cascade": {
+        "wallMs": 189.445,
+        "threadCpuMs": 145.841
+      },
+      "viewport-queue": {
+        "wallMs": 1.878,
+        "threadCpuMs": 1.747
+      },
+      "image-requests": {
+        "wallMs": 0.16,
+        "threadCpuMs": 0.109
+      },
+      "images": {
+        "wallMs": 0.051,
+        "threadCpuMs": 0.032
+      },
+      "post-images": {
+        "wallMs": 0.02,
+        "threadCpuMs": 0.005
+      },
+      "paint": {
+        "wallMs": 26.751,
+        "threadCpuMs": 22.497
+      },
+      "gpu": {
+        "wallMs": 42.743,
+        "threadCpuMs": 17.771
+      },
+      "ipc-dispatch": {
+        "wallMs": 330.268,
+        "threadCpuMs": 239.691
+      }
+    },
+    "78202": {
+      "navigation-response-body": {
+        "wallMs": 5.203,
+        "threadCpuMs": 3.665
+      },
+      "sheets": {
+        "wallMs": 3.377,
+        "threadCpuMs": 3.373
+      },
+      "styleResolver": {
+        "wallMs": 1.484,
+        "threadCpuMs": 1.436
+      },
+      "layout+cascade": {
+        "wallMs": 186.742,
+        "threadCpuMs": 146.764
+      },
+      "viewport-queue": {
+        "wallMs": 1.643,
+        "threadCpuMs": 1.549
+      },
+      "image-requests": {
+        "wallMs": 0.137,
+        "threadCpuMs": 0.095
+      },
+      "images": {
+        "wallMs": 0.048,
+        "threadCpuMs": 0.03
+      },
+      "post-images": {
+        "wallMs": 0.02,
+        "threadCpuMs": 0.004
+      },
+      "paint": {
+        "wallMs": 34.277,
+        "threadCpuMs": 21.647
+      },
+      "gpu": {
+        "wallMs": 42.243,
+        "threadCpuMs": 18.184
+      },
+      "ipc-dispatch": {
+        "wallMs": 327.796,
+        "threadCpuMs": 238.986
+      }
+    }
+  },
+  "final": {
+    "83299": {
+      "navigation-response-body": {
+        "wallMs": 5.017,
+        "threadCpuMs": 3.799
+      },
+      "sheets": {
+        "wallMs": 3.261,
+        "threadCpuMs": 3.258
+      },
+      "styleResolver": {
+        "wallMs": 1.444,
+        "threadCpuMs": 1.397
+      },
+      "layout+cascade": {
+        "wallMs": 189.236,
+        "threadCpuMs": 154.076
+      },
+      "viewport-queue": {
+        "wallMs": 2.105,
+        "threadCpuMs": 1.887
+      },
+      "image-requests": {
+        "wallMs": 0.246,
+        "threadCpuMs": 0.146
+      },
+      "images": {
+        "wallMs": 0.059,
+        "threadCpuMs": 0.035
+      },
+      "post-images": {
+        "wallMs": 0.022,
+        "threadCpuMs": 0.005
+      },
+      "paint": {
+        "wallMs": 21.488,
+        "threadCpuMs": 20.428
+      },
+      "gpu": {
+        "wallMs": 31.755,
+        "threadCpuMs": 20.837
+      },
+      "ipc-dispatch": {
+        "wallMs": 307.704,
+        "threadCpuMs": 245.781
+      }
+    },
+    "83319": {
+      "navigation-response-body": {
+        "wallMs": 4.444,
+        "threadCpuMs": 3.647
+      },
+      "sheets": {
+        "wallMs": 3.298,
+        "threadCpuMs": 3.299
+      },
+      "styleResolver": {
+        "wallMs": 1.468,
+        "threadCpuMs": 1.424
+      },
+      "layout+cascade": {
+        "wallMs": 188.648,
+        "threadCpuMs": 151.178
+      },
+      "viewport-queue": {
+        "wallMs": 1.971,
+        "threadCpuMs": 1.844
+      },
+      "image-requests": {
+        "wallMs": 0.238,
+        "threadCpuMs": 0.155
+      },
+      "images": {
+        "wallMs": 0.075,
+        "threadCpuMs": 0.037
+      },
+      "post-images": {
+        "wallMs": 0.026,
+        "threadCpuMs": 0.005
+      },
+      "paint": {
+        "wallMs": 22.984,
+        "threadCpuMs": 21.612
+      },
+      "gpu": {
+        "wallMs": 30.032,
+        "threadCpuMs": 19.207
+      },
+      "ipc-dispatch": {
+        "wallMs": 296.334,
+        "threadCpuMs": 241.208
+      }
+    },
+    "83318": {
+      "navigation-response-body": {
+        "wallMs": 4.321,
+        "threadCpuMs": 3.82
+      },
+      "sheets": {
+        "wallMs": 3.306,
+        "threadCpuMs": 3.306
+      },
+      "styleResolver": {
+        "wallMs": 1.486,
+        "threadCpuMs": 1.442
+      },
+      "layout+cascade": {
+        "wallMs": 181.082,
+        "threadCpuMs": 143.834
+      },
+      "viewport-queue": {
+        "wallMs": 2.716,
+        "threadCpuMs": 2.05
+      },
+      "image-requests": {
+        "wallMs": 0.344,
+        "threadCpuMs": 0.188
+      },
+      "images": {
+        "wallMs": 0.127,
+        "threadCpuMs": 0.055
+      },
+      "post-images": {
+        "wallMs": 0.029,
+        "threadCpuMs": 0.007
+      },
+      "paint": {
+        "wallMs": 23.272,
+        "threadCpuMs": 21.632
+      },
+      "gpu": {
+        "wallMs": 37.752,
+        "threadCpuMs": 20.194
+      },
+      "ipc-dispatch": {
+        "wallMs": 294.957,
+        "threadCpuMs": 234.275
+      }
+    }
+  }
+}

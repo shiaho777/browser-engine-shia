@@ -1,0 +1,66 @@
+{
+  "platform": "darwin",
+  "arch": "arm64",
+  "cpu": "Apple M4 Pro",
+  "node": "v24.12.0",
+  "inputs": {
+    "cli-dist-script.js": {
+      "production": "50ea58314605ab102d3b84db6e8faa6cb16a138d2203134c407f09dd4e43ea7b",
+      "before": "a161b0a14028f46304c94b25f7610a8e8db34e5193c49772250b4be3cae404f8"
+    },
+    "cli-dist-fine.js": {
+      "production": "567478c13ee6d8b17bc51847f4fb4baa672e5f57a5da9ee092f5328e0b4cf34b",
+      "before": "f3fb19990f03c105707b22185ae2553168fd6648d3b82c5001967989e45b847a"
+    },
+    "cascade-dist-index.js": {
+      "production": "6a098f26213dd1451b4f8119eaa6129149e83e1d7dc383a022ea256a05da635f",
+      "before": "322bb69e408fec6628fc9248b9010ebbc07d440f9731a2a0367b9aac55b4ebfa"
+    },
+    "cascade-dist-rule-index.js": {
+      "production": "32f60c373cdfc4684f35ebd03e9e83866da723d4e328d590e5722901daff0b46",
+      "before": "14dcc11a57c5124c2a3e415d05551425bb22b6370ca2fbe22f8e1ba1721e038f"
+    },
+    "layout-dist-index.js": {
+      "production": "e9243efa9285bcd87c513ff4056e3a0f550f3440899cf0e0792a83ea813c0207",
+      "before": "e04c653cbeedac162143d970ba96d43db00c8974df8cb6fb5bfa4bf4e3f914ab"
+    }
+  },
+  "indexHash": "a8cb0a8b55f83d2cdb960c439ae2ea5d9b6a7254b678da249d09afadf953c233",
+  "documentHash": "0f3a6e51f875979c694bd0e7a332c00ac649506b5bff5bfa8757dc48bbf1c5bb",
+  "browser": "Google Chrome 159.0.8154.113",
+  "results": [
+    {
+      "name": "highlight",
+      "size": 21970,
+      "rounds": 256,
+      "initial": 0,
+      "checkedValues": 1024,
+      "valuesHash": "d2ba225d5628c79fded90ea4d1119fac79fa3e01a524ad75153712b03ef49b57",
+      "before": {
+        "firstReadMs": 19.76767,
+        "firstTwoMs": 42.77075,
+        "updatesMs": 4240.80962,
+        "queryAndUpdatesMs": 4260.57729,
+        "domMs": 120.99912,
+        "domAndWorkloadMs": 4394.81842
+      },
+      "production": {
+        "firstReadMs": 8.89483,
+        "firstTwoMs": 1.91758,
+        "updatesMs": 7.53546,
+        "queryAndUpdatesMs": 16.43029,
+        "domMs": 184.64992,
+        "domAndWorkloadMs": 210.91829
+      },
+      "chrome": {
+        "firstReadMs": 0.6,
+        "firstTwoMs": 0.7,
+        "updatesMs": 112,
+        "queryAndUpdatesMs": 112.6
+      },
+      "updatesSpeedup": 562.78,
+      "queryAndUpdatesSpeedup": 259.31,
+      "domAndWorkloadSpeedup": 20.84
+    }
+  ]
+}

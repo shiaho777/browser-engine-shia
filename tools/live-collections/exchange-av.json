@@ -1,0 +1,22 @@
+{
+  "headless": true,
+  "pcmWindows": 17,
+  "audioDriver": "dummy",
+  "fragmented": true,
+  "stallMs": 1800,
+  "videoFramesInStall": 42,
+  "audioSnapshotsInStall": 35,
+  "prefetch": 2.0833333333333335,
+  "mediaStart": 0.8333333333333334,
+  "mediaEnd": 2.541666666666667,
+  "videoSubmissionP95Ms": 56.485499999999774,
+  "videoSubmissionMaxMs": 56.8622919999998,
+  "audioShortReadsDuringStall": 0,
+  "videoFramesAfterSeek": 31,
+  "videoFrames": 129,
+  "sharedWindows": 17,
+  "overlayPatches": 3,
+  "overlayBytes": 6503348,
+  "fullOverlayBytes": 13094400,
+  "mappedVideoScenes": 5
+}

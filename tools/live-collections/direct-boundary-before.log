@@ -1,0 +1,77 @@
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 3880
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 76840
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 11560
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 11560
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 76840
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 2618880
+[shia-mapped-patch] 3880
+{
+  rows: 1200,
+  turns: 12,
+  reset: true,
+  distances: [
+     1, 276, 74, 20, 410,
+     3,  88, 52, 37, 110,
+    37,  37
+  ],
+  hashes: [
+    'b909f841ad28ac705bf82f691c0fda7c6a4f35aaa68ad62663e9db28c2e92714',
+    '22a11dffcc68b8c357854b4d5464e6d6b9d6a6ca8e3df65293f67f01a853b0b4',
+    '22a11dffcc68b8c357854b4d5464e6d6b9d6a6ca8e3df65293f67f01a853b0b4',
+    'b909f841ad28ac705bf82f691c0fda7c6a4f35aaa68ad62663e9db28c2e92714'
+  ],
+  count: 25,
+  direct: 6,
+  mapped: 25,
+  read: 25,
+  medianMs: 5.132959000000028,
+  p95Ms: 26.332209000000148,
+  maxMs: 243.0579170000001,
+  rendererBytes: 49943280,
+  metadata: 440
+} {
+  code: 0,
+  signal: null,
+  durationMs: 856,
+  samples: 182,
+  cpuMs: 1206.1724166666668,
+  peakRss: 362840064,
+  peakProcesses: 4,
+  sampler: 'sample',
+  maxGapMs: 6,
+  peakSampleMs: 657,
+  renderers: [
+    {
+      pid: 34954,
+      reported: 145653760,
+      sampled: 215941120,
+      missedBytes: 0
+    }
+  ]
+} {
+  samples: 90,
+  peakRss: 362840064,
+  meanRss: 326261145.5999999,
+  startMs: 367,
+  endMs: 780,
+  firstCpuMs: 570.5419166666667,
+  cpuMs: 632.3181666666668
+}

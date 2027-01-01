@@ -1,0 +1,103 @@
+{
+  "platform": "darwin",
+  "arch": "arm64",
+  "node": "v24.12.0",
+  "load": [
+    57.111328125,
+    36.42724609375,
+    24.7373046875
+  ],
+  "driver": "SDL dummy software",
+  "events": [
+    {
+      "event": "native-first-submit",
+      "home": true,
+      "nativeNs": 29665000,
+      "parentMs": 1021.029
+    },
+    {
+      "event": "native-ready",
+      "nativeNs": 29688875,
+      "parentMs": 1021.052
+    },
+    {
+      "event": "surface-composition",
+      "token": 1,
+      "compiledHome": true,
+      "reference": true,
+      "rendererBytes": 0,
+      "windowBytes": 32,
+      "fullBytes": 2618880,
+      "patch": false,
+      "parentMs": 1140.326
+    },
+    {
+      "event": "presented",
+      "sinceSpawnMs": 190.334959953125,
+      "tab": 1,
+      "seq": 1,
+      "token": 1,
+      "sdlTicksNS": "151658083",
+      "surfaceToAcknowledgementMs": 1.883375000000001,
+      "parentMs": 1142.141
+    },
+    {
+      "event": "window-exit",
+      "code": 0,
+      "signal": null,
+      "forced": false,
+      "parentMs": 1198.681
+    }
+  ],
+  "homeImports": 0,
+  "hover": [
+    {
+      "x": 20,
+      "y": 30,
+      "actionMs": 0.294,
+      "href": null,
+      "cursor": "default",
+      "samePixels": true
+    },
+    {
+      "x": 405,
+      "y": 435,
+      "actionMs": 0.0463,
+      "href": "engine://live",
+      "cursor": "pointer",
+      "samePixels": true
+    },
+    {
+      "x": 405,
+      "y": 345,
+      "actionMs": 0.0311,
+      "href": "engine://form",
+      "cursor": "pointer",
+      "samePixels": true
+    },
+    {
+      "x": 725,
+      "y": 435,
+      "actionMs": 0.0296,
+      "href": "engine://demo",
+      "cursor": "pointer",
+      "samePixels": true
+    },
+    {
+      "x": 725,
+      "y": 345,
+      "actionMs": 0.0344,
+      "href": "engine://fonts",
+      "cursor": "pointer",
+      "samePixels": true
+    },
+    {
+      "x": 20,
+      "y": 30,
+      "actionMs": 0.0172,
+      "href": null,
+      "cursor": "default",
+      "samePixels": true
+    }
+  ]
+}

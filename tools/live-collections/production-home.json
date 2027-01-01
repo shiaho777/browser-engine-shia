@@ -1,0 +1,108 @@
+{
+  "platform": "darwin",
+  "arch": "arm64",
+  "node": "v24.12.0",
+  "load": [
+    53.5537109375,
+    42.27978515625,
+    28.67333984375
+  ],
+  "driver": "SDL dummy software",
+  "events": [
+    {
+      "event": "launcher-window",
+      "home": true,
+      "parentMs": 560.751
+    },
+    {
+      "event": "native-first-submit",
+      "home": true,
+      "nativeNs": 33117708,
+      "parentMs": 632.904
+    },
+    {
+      "event": "native-ready",
+      "nativeNs": 33192666,
+      "parentMs": 632.921
+    },
+    {
+      "event": "surface-composition",
+      "token": 1,
+      "compiledHome": true,
+      "reference": true,
+      "rendererBytes": 0,
+      "windowBytes": 32,
+      "fullBytes": 2618880,
+      "patch": false,
+      "parentMs": 896.681
+    },
+    {
+      "event": "presented",
+      "sinceSpawnMs": 356.656536140625,
+      "tab": 1,
+      "seq": 1,
+      "token": 1,
+      "sdlTicksNS": "300980291",
+      "surfaceToAcknowledgementMs": 6.624250000000018,
+      "parentMs": 905.146
+    },
+    {
+      "event": "window-exit",
+      "code": 0,
+      "signal": null,
+      "forced": false,
+      "parentMs": 987.486
+    }
+  ],
+  "homeImports": 0,
+  "hover": [
+    {
+      "x": 20,
+      "y": 30,
+      "actionMs": 0.5756,
+      "href": null,
+      "cursor": "default",
+      "samePixels": true
+    },
+    {
+      "x": 405,
+      "y": 435,
+      "actionMs": 0.0476,
+      "href": "engine://live",
+      "cursor": "pointer",
+      "samePixels": true
+    },
+    {
+      "x": 405,
+      "y": 345,
+      "actionMs": 0.0196,
+      "href": "engine://form",
+      "cursor": "pointer",
+      "samePixels": true
+    },
+    {
+      "x": 725,
+      "y": 435,
+      "actionMs": 0.0255,
+      "href": "engine://demo",
+      "cursor": "pointer",
+      "samePixels": true
+    },
+    {
+      "x": 725,
+      "y": 345,
+      "actionMs": 0.0753,
+      "href": "engine://fonts",
+      "cursor": "pointer",
+      "samePixels": true
+    },
+    {
+      "x": 20,
+      "y": 30,
+      "actionMs": 0.0662,
+      "href": null,
+      "cursor": "default",
+      "samePixels": true
+    }
+  ]
+}

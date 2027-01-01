@@ -1,0 +1,142 @@
+{
+  "node": "v24.12.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "cpu": "Apple M4 Pro",
+  "bytes": 2157246,
+  "input": "0f3a6e51f875979c694bd0e7a332c00ac649506b5bff5bfa8757dc48bbf1c5bb",
+  "loadBefore": [
+    28.6357421875,
+    23.92919921875,
+    23.98388671875
+  ],
+  "modules": {
+    "before": {
+      "html-parser-dist-index.js": "cca6a85f5a5ea4764a4f29492cc846432f414a991acb58dcdd8d5295f24eaf45",
+      "cli-dist-script.js": "171443b5cff865d860c44e3ed7e1b8776cf6736cce6fc8cfbdedfc3c366572f3",
+      "cli-dist-fine.js": "08b84aa5e5b22b50485019fff9266bc39c37331790d26e556b2b3025f9d69be4",
+      "cli-dist-stylesheets.js": "35a916ed866e19fce3dedc29340e59a9710a419b540c2120ce2d9229d19a7c6f",
+      "cascade-dist-index.js": "e4da609cbc9db1f52e592d518f1af397d2f6e017640a20fa16650ebdeebb2be0",
+      "cascade-dist-rule-index.js": "4237e8617d8e62c0bb8f10af9ac9da479ec8c0426354792b0e025a8591466b43",
+      "layout-dist-index.js": "fb53bda65d06f40527d70aad888c95887235185b5d15fa4048c6933de21f907b"
+    },
+    "production": {
+      "html-parser-dist-index.js": "cca6a85f5a5ea4764a4f29492cc846432f414a991acb58dcdd8d5295f24eaf45",
+      "cli-dist-script.js": "2c904553977e22d69dbbc921085f81645e94060716f3af8d2769c30351eb35b7",
+      "cli-dist-fine.js": "33ca83b74a9994a988039efb1381b3b95a9499b88af05b74f79a42fda1a68cf5",
+      "cli-dist-stylesheets.js": "35a916ed866e19fce3dedc29340e59a9710a419b540c2120ce2d9229d19a7c6f",
+      "cascade-dist-index.js": "c2e83348b7926e7978709fecfe9fd7de48aee8599820fd09358fbf350b3aecbe",
+      "cascade-dist-rule-index.js": "692500ffe97a6c901ccaf2d438d682ed0fad4a758ab0d666846b878993c00892",
+      "layout-dist-index.js": "523d8a2dda1f6d074adea0dff5f9397b3d2d5cf3d6ce71fc0db5d33bb9b150eb"
+    }
+  },
+  "results": {
+    "stream": {
+      "before": {
+        "stats": {
+          "parse": {
+            "elapsedMs": 78.33,
+            "cpuMs": 65.403
+          },
+          "snapshots": 1
+        },
+        "output": {
+          "nodes": 111152,
+          "dom": "9925398694c15c943ee25ec723f012615f9e4459d93b7d41a50cd03674c47f38"
+        }
+      },
+      "production": {
+        "stats": {
+          "parse": {
+            "elapsedMs": 96.418,
+            "cpuMs": 74.368
+          },
+          "snapshots": 1
+        },
+        "output": {
+          "nodes": 111152,
+          "dom": "9925398694c15c943ee25ec723f012615f9e4459d93b7d41a50cd03674c47f38"
+        }
+      }
+    },
+    "document": {
+      "before": {
+        "stats": {
+          "dom": {
+            "elapsedMs": 88.568,
+            "cpuMs": 49.327
+          },
+          "bindings": {
+            "elapsedMs": 9.008,
+            "cpuMs": 8.514
+          },
+          "styles": {
+            "elapsedMs": 379.992,
+            "cpuMs": 150.687
+          },
+          "layout": {
+            "elapsedMs": 3731.728,
+            "cpuMs": 2028.648
+          },
+          "total": {
+            "elapsedMs": 4209.453,
+            "cpuMs": 2237.47
+          },
+          "peakRssKiB": 545120,
+          "distinctStyles": 1074,
+          "deferredTextRuns": 1124
+        },
+        "output": {
+          "nodes": 111152,
+          "dom": "9925398694c15c943ee25ec723f012615f9e4459d93b7d41a50cd03674c47f38",
+          "styles": "07d38293fbfed6545f46df3b656a6ad173829f82a378ef42b559ae0a5d7e482c",
+          "fragments": 110969,
+          "geometry": "e1c976516e9adb842b9434ee01853954aa35894d686a9a0fdcd286171da90895",
+          "glyphs": 493236,
+          "text": "86e148ce6b87e6468a99a51f94ac3849e475cf6619c214fd61fcfba1562d78e1"
+        }
+      },
+      "production": {
+        "stats": {
+          "dom": {
+            "elapsedMs": 61.966,
+            "cpuMs": 50.037
+          },
+          "bindings": {
+            "elapsedMs": 6.373,
+            "cpuMs": 6.287
+          },
+          "styles": {
+            "elapsedMs": 88.123,
+            "cpuMs": 78.501
+          },
+          "layout": {
+            "elapsedMs": 2036.459,
+            "cpuMs": 1671.659
+          },
+          "total": {
+            "elapsedMs": 2193.023,
+            "cpuMs": 1806.65
+          },
+          "peakRssKiB": 533136,
+          "distinctStyles": 137,
+          "deferredTextRuns": 26935
+        },
+        "output": {
+          "nodes": 111152,
+          "dom": "9925398694c15c943ee25ec723f012615f9e4459d93b7d41a50cd03674c47f38",
+          "styles": "07d38293fbfed6545f46df3b656a6ad173829f82a378ef42b559ae0a5d7e482c",
+          "fragments": 110969,
+          "geometry": "e1c976516e9adb842b9434ee01853954aa35894d686a9a0fdcd286171da90895",
+          "glyphs": 493236,
+          "text": "86e148ce6b87e6468a99a51f94ac3849e475cf6619c214fd61fcfba1562d78e1"
+        }
+      }
+    }
+  },
+  "loadAfter": [
+    28.82470703125,
+    24.04638671875,
+    24.02490234375
+  ]
+}

@@ -1,0 +1,164 @@
+{
+  "platform": "darwin",
+  "arch": "arm64",
+  "cpu": "Apple M4 Pro",
+  "node": "v24.12.0",
+  "sourceHash": "50f1b9ca6b8b24e1e96bae58631de16eb70ad0022cb6df5c55f3590cee713938",
+  "patchHash": "0b927b8da8a30faa92c3f28da5341660df4a22360c761fcd4618f218e907a428",
+  "indexHash": "e22d3eb1bce8a8963dfcb73aa8c39f0acd206f6552376fd17b90c3e088e29f2e",
+  "steps": [
+    256,
+    256,
+    256,
+    4096
+  ],
+  "sizes": [
+    800,
+    8192,
+    65536,
+    131072
+  ],
+  "browser": "Google Chrome 159.0.8154.113",
+  "results": [
+    {
+      "size": 800,
+      "rounds": 256,
+      "checkedValues": 512,
+      "valuesHash": "55e006adc83a546131495f57ff865ac3ffd9db1fc265b37db652a2cacba1b859",
+      "original": {
+        "firstReadMs": 0.41763,
+        "firstTwoMs": 0.76896,
+        "first256Ms": 23.92996,
+        "updatesMs": 23.932,
+        "queryAndUpdatesMs": 24.34963,
+        "domMs": 9.59888,
+        "domAndWorkloadMs": 35.27258
+      },
+      "experiment": {
+        "firstReadMs": 0.66754,
+        "firstTwoMs": 0.49667,
+        "first256Ms": 1.52592,
+        "updatesMs": 1.53021,
+        "queryAndUpdatesMs": 2.19775,
+        "domMs": 11.43346,
+        "domAndWorkloadMs": 15.06367
+      },
+      "chrome": {
+        "firstReadMs": 0,
+        "firstTwoMs": 0.1,
+        "first256Ms": 0.9,
+        "updatesMs": 0.9,
+        "queryAndUpdatesMs": 0.9
+      },
+      "first256Speedup": 15.68,
+      "updatesSpeedup": 15.64,
+      "queryAndUpdatesSpeedup": 11.08,
+      "domAndWorkloadSpeedup": 2.34
+    },
+    {
+      "size": 8192,
+      "rounds": 256,
+      "checkedValues": 512,
+      "valuesHash": "80ed46e890941f17b82525e490b23acbc3257db9ac959ddf2beca4461f7dc9b9",
+      "original": {
+        "firstReadMs": 0.76567,
+        "firstTwoMs": 2.99904,
+        "first256Ms": 185.97454,
+        "updatesMs": 185.98742,
+        "queryAndUpdatesMs": 186.75308,
+        "domMs": 11.12104,
+        "domAndWorkloadMs": 199.04096
+      },
+      "experiment": {
+        "firstReadMs": 6.78642,
+        "firstTwoMs": 0.125,
+        "first256Ms": 1.04017,
+        "updatesMs": 1.04804,
+        "queryAndUpdatesMs": 7.83446,
+        "domMs": 15.57867,
+        "domAndWorkloadMs": 25.36667
+      },
+      "chrome": {
+        "firstReadMs": 0,
+        "firstTwoMs": 0.1,
+        "first256Ms": 7,
+        "updatesMs": 7,
+        "queryAndUpdatesMs": 7
+      },
+      "first256Speedup": 178.79,
+      "updatesSpeedup": 177.46,
+      "queryAndUpdatesSpeedup": 23.84,
+      "domAndWorkloadSpeedup": 7.85
+    },
+    {
+      "size": 65536,
+      "rounds": 256,
+      "checkedValues": 512,
+      "valuesHash": "e308715befb667c58103db39b7fd882528bb18c6cbed2397ca396ad96600d687",
+      "original": {
+        "firstReadMs": 9.60571,
+        "firstTwoMs": 13.05833,
+        "first256Ms": 1738.5715,
+        "updatesMs": 1738.57196,
+        "queryAndUpdatesMs": 1748.17767,
+        "domMs": 54.76404,
+        "domAndWorkloadMs": 1808.24304
+      },
+      "experiment": {
+        "firstReadMs": 11.77796,
+        "firstTwoMs": 0.12575,
+        "first256Ms": 1.15246,
+        "updatesMs": 1.15258,
+        "queryAndUpdatesMs": 12.93054,
+        "domMs": 85.87575,
+        "domAndWorkloadMs": 105.49117
+      },
+      "chrome": {
+        "firstReadMs": 0.9,
+        "firstTwoMs": 1.3,
+        "first256Ms": 84.2,
+        "updatesMs": 84.2,
+        "queryAndUpdatesMs": 85.1
+      },
+      "first256Speedup": 1508.58,
+      "updatesSpeedup": 1508.41,
+      "queryAndUpdatesSpeedup": 135.2,
+      "domAndWorkloadSpeedup": 17.14
+    },
+    {
+      "size": 131072,
+      "rounds": 4096,
+      "checkedValues": 8192,
+      "valuesHash": "c27b858ef85c1b982690f77b2baa22217835d59f5764d3c03d61318d6f8b8755",
+      "original": {
+        "firstReadMs": 18.12983,
+        "firstTwoMs": 27.08638,
+        "first256Ms": 3715.55421,
+        "updatesMs": 67845.30067,
+        "queryAndUpdatesMs": 67863.4305,
+        "domMs": 112.91567,
+        "domAndWorkloadMs": 67989.49329
+      },
+      "experiment": {
+        "firstReadMs": 22.36725,
+        "firstTwoMs": 0.11908,
+        "first256Ms": 2.11921,
+        "updatesMs": 16.99433,
+        "queryAndUpdatesMs": 39.36158,
+        "domMs": 148.23133,
+        "domAndWorkloadMs": 207.38154
+      },
+      "chrome": {
+        "firstReadMs": 1.9,
+        "firstTwoMs": 3.5,
+        "first256Ms": 427.5,
+        "updatesMs": 7175.9,
+        "queryAndUpdatesMs": 7177.8
+      },
+      "first256Speedup": 1753.27,
+      "updatesSpeedup": 3992.23,
+      "queryAndUpdatesSpeedup": 1724.1,
+      "domAndWorkloadSpeedup": 327.85
+    }
+  ]
+}

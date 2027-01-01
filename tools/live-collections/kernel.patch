@@ -1,0 +1,125 @@
+--- a/packages/cli/src/script.ts
++++ b/packages/cli/src/script.ts
+@@ -125,4 +125,5 @@
+ import { createMatchMedia } from "./match-media.js";
+ import { FineSession, type DomMutation } from "./fine.js";
++import { ClassChanges, RankedClasses } from "./ranked-classes.js";
+ import { CSSTransition, CssTransitions } from "./css-transitions.js";
+ import { decodeCssDataUrl, EMPTY_STYLE_IMPORTS, stylesheetImportUrl, type LinkedStylesheet } from "./stylesheets.js";
+@@ -1552,4 +1553,6 @@
+   let collectionIdEpoch = 0;
+   let collectionClassEpoch = 0;
++  let classChanges: ClassChanges | undefined;
++  type CollectionIds = readonly NodeId[] | RankedClasses;
+   const geometryMode = options.geometryMode ?? "full";
+   compileInlineHandler = options.inlineHandlerCompiler ?? null;
+@@ -3951,5 +3954,5 @@
+ 
+   const liveCollections = new WeakMap<object, Map<string, WeakRef<object>>>();
+-  const collectionFor = (root: NodeId, key: string, query: () => readonly NodeId[], revision: () => number): object => {
++  const collectionFor = (root: NodeId, key: string, query: () => CollectionIds, revision: () => number): object => {
+     const owner = root === session.dom.root ? document : makeElementCached(root);
+     let entries = liveCollections.get(owner);
+@@ -4069,18 +4072,28 @@
+ 
+   /** Element ids under `scopeRoot` whose class attribute contains every token. */
+-  const elementIdsByClassName = (scopeRoot: NodeId, tokens: readonly string[]): NodeId[] => tokens.length === 0 ? []
+-    : matchingElements(scopeRoot, node => {
++  const classNameQuery = (root: NodeId, tokens: readonly string[]): (() => CollectionIds) => {
++    let index: RankedClasses | undefined;
++    const matches = (node: DomNode): boolean => {
+       const cls = node.attrs?.get("class");
+       if (!cls) return false;
+       const have = cls.split(/[\t\n\f\r ]+/);
+       return tokens.every(token => have.includes(token));
+-    });
++    };
++    return () => {
++      if (tokens.length === 0) return [];
++      if (index && classChanges?.update(index, collectionClassEpoch, session.dom.nodes, matches)) return index;
++      const ids = RankedClasses.build(collectionClassEpoch, visit => matchingElements(root, visit), matches);
++      index = ids instanceof RankedClasses ? ids : undefined;
++      if (index) classChanges ??= new ClassChanges();
++      return ids;
++    };
++  };
+   const classNameCollection = (root: NodeId, names: unknown): object => {
+     const tokens = [...new Set(coerceGuestString(names).split(/[\t\n\f\r ]+/).filter(Boolean))].sort();
+-    return collectionFor(root, JSON.stringify(["class", ...tokens]), () => elementIdsByClassName(root, tokens), () => collectionClassEpoch);
++    return collectionFor(root, JSON.stringify(["class", ...tokens]), classNameQuery(root, tokens), () => collectionClassEpoch);
+   };
+ 
+   type LiveCollectionState = {
+-    readonly snapshotIds: () => readonly NodeId[];
++    readonly snapshotIds: () => CollectionIds;
+     readonly namedIds: () => ReadonlyMap<string, NodeId>;
+   };
+@@ -4096,5 +4109,5 @@
+   };
+   const collectionItem = (state: LiveCollectionState, index: number): object | null => {
+-    const id = state.snapshotIds()[index];
++    const id = state.snapshotIds().at(index);
+     return id === undefined ? null : makeElementCached(id);
+   };
+@@ -4121,5 +4134,5 @@
+         const state = liveCollectionState(this);
+         return (function* () {
+-          for (let index = 0; index < state.snapshotIds().length; index++) yield makeElementCached(state.snapshotIds()[index]!);
++          for (let index = 0; index < state.snapshotIds().length; index++) yield makeElementCached(state.snapshotIds().at(index)!);
+         })();
+       },
+@@ -4129,14 +4142,15 @@
+   const isCollectionIndex = (prop: PropertyKey): prop is string =>
+     typeof prop === "string" && /^(0|[1-9][0-9]*)$/.test(prop) && Number(prop) < 0xffffffff;
+-  const makeLiveCollection = (queryIds: (owner?: object) => readonly NodeId[], revision = () => collectionMutationEpoch, owner?: object): object => {
++  const makeLiveCollection = (queryIds: (owner?: object) => CollectionIds, revision = () => collectionMutationEpoch, owner?: object): object => {
+     let observed = -1;
+-    let ids: readonly NodeId[] = [];
++    let ids: CollectionIds = [];
+     let nameEpoch = -1;
+     let nameRevision = -1;
+     let names = new Map<string, NodeId>();
+-    const snapshotIds = (): readonly NodeId[] => {
++    const snapshotIds = (): CollectionIds => {
+       const current = revision();
+       if (observed !== current) {
+-        ids = queryIds(owner).filter(id => session.dom.nodes.has(id));
++        const next = queryIds(owner);
++        ids = next instanceof RankedClasses ? next : next.filter(id => session.dom.nodes.has(id));
+         observed = current;
+       }
+@@ -4166,5 +4180,5 @@
+       get(_target, prop, receiver) {
+         if (isCollectionIndex(prop)) {
+-          const id = snapshotIds()[Number(prop)];
++          const id = snapshotIds().at(Number(prop));
+           if (id !== undefined) return makeElementCached(id);
+         } else if (visibleName(prop)) {
+@@ -4178,5 +4192,5 @@
+       },
+       ownKeys() {
+-        const indices = snapshotIds().map((_, index) => String(index));
++        const indices = Array.from({ length: snapshotIds().length }, (_, index) => String(index));
+         const supported = [...namedIds().keys()].filter(visibleName);
+         return [...indices, ...supported, ...Reflect.ownKeys(target)];
+@@ -4186,5 +4200,5 @@
+         if (ordinary !== undefined) return ordinary;
+         if (isCollectionIndex(prop)) {
+-          const id = snapshotIds()[Number(prop)];
++          const id = snapshotIds().at(Number(prop));
+           return id === undefined ? undefined : { value: makeElementCached(id), writable: false, enumerable: true, configurable: true };
+         }
+@@ -14272,8 +14286,12 @@
+       collectionIdEpoch += 1;
+       collectionClassEpoch += 1;
++      classChanges?.invalidate(collectionClassEpoch);
+       collectionMutationEpoch += 1;
+     } else if (m.kind === "attributes") {
+       collectionMutationEpoch += 1;
+-      if (m.attributeNamespace === undefined && m.attributeName === "class") collectionClassEpoch += 1;
++      if (m.attributeNamespace === undefined && m.attributeName === "class") {
++        collectionClassEpoch += 1;
++        classChanges?.record(collectionClassEpoch, m.target);
++      }
+       if (m.attributeNamespace === undefined && m.attributeName === "id") collectionIdEpoch += 1;
+     }

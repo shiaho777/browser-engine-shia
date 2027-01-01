@@ -1,0 +1,184 @@
+{
+  "system": "macOS-26.6.2-arm64-arm-64bit",
+  "node": "v24.12.0",
+  "driver": "SDL dummy software",
+  "clock": "CLOCK_MONOTONIC",
+  "samples": [
+    {
+      "mode": "direct",
+      "ms": {
+        "windowMain": 447.387,
+        "beforeVideo": 447.826,
+        "video": 451.492,
+        "window": 453.783,
+        "texture": 454.689,
+        "home": 456.127,
+        "ready": 456.282,
+        "echo": 459.569,
+        "spawnNode": 459.586,
+        "adopt": 931.317,
+        "ackObserved": 936.497
+      },
+      "reference": true
+    },
+    {
+      "mode": "control",
+      "ms": {
+        "launcherMain": 366.072,
+        "spawnWindow": 366.108,
+        "spawnNode": 366.367,
+        "windowMain": 371.03,
+        "beforeVideo": 371.112,
+        "video": 372.544,
+        "window": 372.756,
+        "texture": 373.223,
+        "home": 373.414,
+        "ready": 373.464,
+        "echo": 373.973,
+        "adopt": 675.457,
+        "ackObserved": 676.777
+      },
+      "reference": true
+    },
+    {
+      "mode": "control",
+      "ms": {
+        "launcherMain": 5.372,
+        "spawnWindow": 5.44,
+        "spawnNode": 6.276,
+        "windowMain": 11.756,
+        "beforeVideo": 11.808,
+        "video": 13.563,
+        "window": 13.878,
+        "texture": 14.366,
+        "home": 14.673,
+        "ready": 14.718,
+        "echo": 15.359,
+        "adopt": 337.55,
+        "ackObserved": 337.89
+      },
+      "reference": true
+    },
+    {
+      "mode": "direct",
+      "ms": {
+        "windowMain": 15.05,
+        "beforeVideo": 66.781,
+        "video": 70.32,
+        "window": 70.819,
+        "texture": 71.318,
+        "home": 71.547,
+        "ready": 71.613,
+        "echo": 72.353,
+        "spawnNode": 72.361,
+        "adopt": 241.811,
+        "ackObserved": 242.939
+      },
+      "reference": true
+    },
+    {
+      "mode": "direct",
+      "ms": {
+        "windowMain": 13.367,
+        "beforeVideo": 13.527,
+        "video": 15.566,
+        "window": 16.071,
+        "texture": 17.212,
+        "home": 17.829,
+        "ready": 17.933,
+        "echo": 19.681,
+        "spawnNode": 19.7,
+        "adopt": 114.123,
+        "ackObserved": 114.484
+      },
+      "reference": true
+    },
+    {
+      "mode": "control",
+      "ms": {
+        "launcherMain": 4.024,
+        "spawnWindow": 4.062,
+        "spawnNode": 4.319,
+        "windowMain": 9.624,
+        "beforeVideo": 9.678,
+        "video": 11.291,
+        "window": 11.501,
+        "texture": 12.112,
+        "home": 12.714,
+        "ready": 12.766,
+        "echo": 13.41,
+        "adopt": 69.605,
+        "ackObserved": 70.311
+      },
+      "reference": true
+    },
+    {
+      "mode": "process",
+      "ms": {
+        "wake": 0.207,
+        "beforeVideo": 0.335,
+        "video": 2.064,
+        "window": 2.587,
+        "texture": 3.737,
+        "home": 4.486,
+        "ready": 4.605,
+        "echo": 6.056,
+        "spawnNode": 6.076,
+        "adopt": 104.833,
+        "ackObserved": 105.234
+      },
+      "footprintBytes": 1786240,
+      "residentBytes": 8765440,
+      "parkCpuUs": 25,
+      "reference": true,
+      "prepareMs": 11.434,
+      "waitMs": 502.794
+    },
+    {
+      "mode": "hidden",
+      "ms": {
+        "wake": 0.041,
+        "shown": 0.405,
+        "texture": 1.216,
+        "home": 1.88,
+        "ready": 1.968,
+        "echo": 2.692,
+        "spawnNode": 2.7,
+        "adopt": 114.243,
+        "ackObserved": 114.554
+      },
+      "footprintBytes": 4866456,
+      "residentBytes": 12713984,
+      "parkCpuUs": 34,
+      "reference": true,
+      "prepareMs": 11.314,
+      "waitMs": 501.887
+    },
+    {
+      "mode": "texture",
+      "ms": {
+        "wake": 0.105,
+        "shown": 0.183,
+        "texture": 0.213,
+        "home": 0.915,
+        "ready": 0.974,
+        "echo": 1.723,
+        "spawnNode": 1.77,
+        "adopt": 127.506,
+        "ackObserved": 129.168
+      },
+      "footprintBytes": 10273176,
+      "residentBytes": 18350080,
+      "parkCpuUs": 30,
+      "reference": true,
+      "prepareMs": 13.315,
+      "waitMs": 502.47
+    }
+  ],
+  "load": [
+    47.13671875,
+    46.71484375,
+    38.1982421875
+  ],
+  "windowSource": "32cebde6d06296c451901f0d25cc054bd5d406b6192f182d0b38cb9216207a22"
+}
