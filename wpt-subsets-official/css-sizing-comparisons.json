@@ -1,0 +1,27 @@
+{
+  "name": "official-css-sizing-comparisons",
+  "owner": "layout",
+  "root": "css",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "css-flexbox/percentage-heights-012.html",
+    "css-values/clamp-length-computed.html",
+    "css-values/clamp-length-invalid.html",
+    "css-values/clamp-length-serialize.html",
+    "css-values/clamp-none-whitespace.html",
+    "css-values/clamp-partial-serialize.tentative.html"
+  ],
+  "reftests": [
+    "css-flexbox/percentage-max-height-002.html",
+    "css-flexbox/stretch-obeys-min-max-001.html",
+    "css-flexbox/stretch-obeys-min-max-002.html",
+    "css-values/max-20-arguments.html",
+    "css-values/max-length-percent-001.html",
+    "css-values/max-unitless-zero-invalid.html",
+    "css-values/min-length-percent-001.html"
+  ],
+  "baselinePassCount": 133,
+  "minSubtestCount": 133,
+  "minPassPercent": 100
+}

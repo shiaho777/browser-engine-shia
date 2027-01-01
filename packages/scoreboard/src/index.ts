@@ -50,4 +50,5 @@ export {
   type Scoreboard,
   type ScoreboardInput,
   type ScoreboardPublisher,
+  type SiteScore,
 } from "./scoreboard.js";

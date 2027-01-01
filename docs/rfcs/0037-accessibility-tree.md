@@ -73,6 +73,34 @@ changes, relayout, scroll and focus edits all flow to AT consumers through
 `page.axTree` on the next repaint, identically to how a real engine
 re-serializes its AX tree per frame.
 
+### Relations, table headers, live regions, actions
+
+- **Relations**: `aria-owns`, `aria-activedescendant`, `aria-flowto`,
+  `aria-controls`, `aria-labelledby`, `aria-describedby` resolve IDREFs to
+  **AX ids in the same snapshot** (`AXNode.relations`). `aria-owns` also
+  reparents: an owned rendered element moves under its owner (first owner
+  wins, cycle- and alias-guarded). Natural children keep their order; owned
+  nodes append in attribute order.
+- **Table headers**: `td`/`th` cells with `cell`/`gridcell` roles get
+  `headers` (AX ids). `headers=` wins; otherwise the enclosing table is laid
+  into a row/col grid from `rowspan`/`colspan` occupancy, and `th` scope
+  (`col`/`row`/`both`, implicit first-row / first-column) associates the
+  headers above and to the left.
+- **Live regions**: `aria-live` and the role defaults
+  (`alert`→assertive; `status`/`log`→polite; `marquee`/`timer`→off) set
+  `AXNode.live`; `aria-atomic` and `aria-relevant` are carried. Each render
+  diffs the previous AX tree: `diffAxAnnouncements(prev, next)` emits
+  `{nodeId, politeness, text, atomic, relevant}` ordered by tree walk.
+  Atomic regions announce their whole text; non-atomic regions announce only
+  added/changed StaticText runs (falling back to the whole text when
+  structure changed without a comparable text node). The queue rides
+  `PageState.axAnnouncements`.
+- **AXAction**: nodes advertise `actions` (`click` for activatable roles,
+  `focus` for focusable controls, `setValue` for value roles).
+  `axPerform(node, action, context, value?)` dispatches to host callbacks and
+  returns false for unadvertised actions or unwired callbacks — the
+  in-process seam below the (unbuilt) OS IPC layer.
+
 ## Honest boundaries
 
 1. **No OS assistive-tech IPC.** AT-SPI (D-Bus), NSAccessibility and UIA all
@@ -80,20 +108,18 @@ re-serializes its AX tree per frame.
    is the in-process reference consumer (serializable snapshot for
    automation/tests) and `axDump` gives a `chrome --dump-accessibility-
    tree`-style text form.
-2. **accName is a subset**: no `aria-describedby`-driven descriptions on
-   every node (description comes from `aria-description`/`title`), no
-   pseudo-element contribution, no embedding/recursion semantics for
-   controls that pull text from referenced elements beyond `labelledby`.
-3. **StaticText nodes carry no geometry** — inline text geometry would need
-   per-line-box fragment ranges; the parent element's box covers them.
-4. **`textarea`/`select` live values** are script-side state; the tree
-   reports attribute `value` only for `input`/`progress`/`meter` and ARIA
-   value attributes.
-5. **No live-region announcement queue, no relation APIs**
-   (`aria-owns`/`activedescendant`/`flowto`), no table header-cell
-   association beyond roles, no `AXAction` dispatch (press/scrollTo).
-6. **No hit-test-by-point API** — AT "element at point" queries would invert
-   the geometry index; the map is there but not exposed yet.
-7. Shadow-DOM trees follow the DOM's flattened `parent` links where present
-   (shadow roots are side-attached in the DOM model); slot-projection AX
-   ordering is not separately modeled.
+2. **accName is a subset**: IDREF text (labelledby/describedby) covers
+   referenced elements' rendered text, including `::before`/`::after`
+   content for name-from-content roles; full spec recursion for embedded
+   controls/text alternatives remains simplified.
+3. **StaticText nodes carry their own geometry** (union of matching text
+   fragments), and `textarea`/`select` report the live control value.
+4. **Live-region announcements and relation APIs are in-process only**
+   (`diffAxAnnouncements`, `AXNode.relations`, `axPerform`). The OS
+   assistive-tech IPC of boundary 1 is still absent, so nothing consumes the
+   queue automatically.
+5. **`axNodeAt(x,y)`** returns the deepest AX node whose geometry contains
+   the point (document roots without bounds are descended transparently).
+6. Slot projection follows the flattened tree: a shadow host exposes its
+   shadow children, and a `<slot>` exposes its assigned light children (or
+   fallback content) in AX reading order.

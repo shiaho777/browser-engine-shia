@@ -1,0 +1,500 @@
+{
+  "schemaVersion": 1,
+  "chromeVersion": "158.0.8127.37",
+  "environment": { "locale": "zh-CN", "timezone": "Asia/Shanghai", "colorScheme": "light" },
+  "viewports": {
+    "desktop": { "width": 1280, "height": 900, "devicePixelRatio": 1 },
+    "narrow": { "width": 390, "height": 844, "devicePixelRatio": 1 },
+    "narrow-retina": { "width": 390, "height": 844, "devicePixelRatio": 2 },
+    "retina": { "width": 1280, "height": 900, "devicePixelRatio": 2 }
+  },
+  "pixelGate": { "minSimilarity": 99, "colorTolerance": 24 },
+  "boxToleranceCssPx": 1,
+  "fixtures": {
+    "/fixtures/document.html": {
+      "file": "fixtures/document.html",
+      "sha256": "a620de8e41b54115401ae84db0713792a72e30d2341a718e447246b9ceede1ef"
+    },
+    "/fixtures/document-deep-link.html": {
+      "file": "fixtures/document-deep-link.html",
+      "sha256": "cd32317b300f2d8fb63d62d5afbfeae095090bfae1ead07fc65de06723bf24cc"
+    },
+    "/fixtures/catalog.html": {
+      "file": "fixtures/catalog.html",
+      "sha256": "e5507b5ae83ae70f03a8e3d5ad84ea43b38bd14c35fafa30f5398b886124e552"
+    },
+    "/fixtures/books.json": {
+      "file": "fixtures/books.json",
+      "sha256": "cfd434275594d12484546246659623f48cc6c88551f9e78e35621977fd5852f3"
+    },
+    "/fixtures/component.html": {
+      "file": "fixtures/component.html",
+      "sha256": "8c0a16fe68d04819e2e8c51cc6f5b8e9b470fdc0129bc84d4c16d53b8daf3627"
+    },
+    "/fixtures/frame-preview.html": {
+      "file": "fixtures/frame-preview.html",
+      "sha256": "4023e3fdcb6c3e2f42ee4349ed6551b26dbb0db7966b35629f1dd30bc45a1b08"
+    },
+    "/fixtures/frame-preview-content.html": {
+      "file": "fixtures/frame-preview-content.html",
+      "sha256": "b7abd2d332f45810cbc71e0ff597f6a46804bc5e0e0bddd8e17413e3b986b15d"
+    },
+    "/fixtures/inventory.html": {
+      "file": "fixtures/inventory.html",
+      "sha256": "abca8237c042b4a58f3e2802ac6d5f71c425159142bf4fa282ed9b30abb3eb4d"
+    },
+    "/fixtures/offline.html": {
+      "file": "fixtures/offline.html",
+      "sha256": "3b8c45882e40b18c566db951bbf4f107ff9bd3b1b1481e516b0ad863aee79cec"
+    },
+    "/fixtures/offline-worker.js": {
+      "file": "fixtures/offline-worker.js",
+      "sha256": "448a0bc3a331c0e3fa5bdd409a279e28948fde8fdbde205e0405f17d53f02d32"
+    },
+    "/fixtures/offline-seed.html": {
+      "file": "fixtures/offline-seed.html",
+      "sha256": "29084eb2742346baa38e36244abbd6fa65155449127a655d21fd443629f59225"
+    },
+    "/fixtures/availability.html": {
+      "file": "fixtures/availability.html",
+      "sha256": "a281ec187416eba573150726ede5f8819cd93d51a49300bacdac60ee47cfed56"
+    },
+    "/fixtures/availability-confirmed.html?notify=1": {
+      "file": "fixtures/availability-confirmed.html",
+      "sha256": "5194ca7ad337711ad939e0e15ac682f55c69f4545e60d37a6c7dfef2e12b70bd"
+    },
+    "/fixtures/archive-directory.html": {
+      "file": "fixtures/archive-directory.html",
+      "sha256": "bad5719fe3512a4748abb5eebd1aefb473f95d07e07e6fc2cfb4ddffcbceb40c"
+    },
+    "/fixtures/archive-hours.html": {
+      "file": "fixtures/archive-hours.html",
+      "sha256": "f8574ddca0213dffbc65b1f263e97a2d4fd96a4d0ddffc2934e0af89a14977f9"
+    },
+    "/fixtures/archive-print-preview.html": {
+      "file": "fixtures/archive-print-preview.html",
+      "sha256": "e9415494b091ec6b7c62b74f86c7de0d759f75d3764528b043a1581e7e201757"
+    },
+    "/fixtures/reading-theme.html": { "file": "fixtures/reading-theme.html", "sha256": "69ab110862a0cee6f2f2e42a7bdcaaef4f80eb6fdd5c9eb47d44be3fdb6849b4" },
+    "/fixtures/reading-warm.css": { "file": "fixtures/reading-warm.css", "sha256": "306d4abe5fab57b8c812fd0bab0b7f50358d1a20f5963584ba7bae96f9df20b1" },
+    "/fixtures/reading-cool.css": { "file": "fixtures/reading-cool.css", "sha256": "f73cd05ca2050fe94d07a5bc6bc578b62660d348fe25c99dd5dd2d5cd1ef2eb2" },
+    "/fixtures/stylesheet-catalog.html": {
+      "file": "fixtures/stylesheet-catalog.html", "sha256": "8c62864f406332503ffb3921840d9ad8c592b35b80ad5a34b736ac41bc7c3f86"
+    },
+    "/fixtures/catalog-theme.css": {
+      "redirect": "/fixtures/catalog-theme/current.css", "sha256": "10ab092b8c081f9a57cb3d2644b08e83e3350d4eb36286930b22cd55a6331a31"
+    },
+    "/fixtures/catalog-theme/current.css": {
+      "file": "fixtures/catalog-theme/current.css", "sha256": "6ea8343abe223b39f2715349cfd50c813b89260f98652a77e50f65e90997c148"
+    },
+    "/fixtures/catalog-theme/cover.svg": {
+      "file": "fixtures/catalog-theme/cover.svg", "sha256": "48c10506922a2bb73dce75ef063e1ca42905767226fa23b95aecb10ff5643ac4"
+    },
+    "/fixtures/catalog-theme/detail.svg": {
+      "file": "fixtures/catalog-theme/detail.svg", "sha256": "1c78b6d9d196c59ffc3c649f3317921415eca3da50b43cd74425c3312e3ea886"
+    },
+    "/fixtures/canvas-backdrop.html": {
+      "file": "fixtures/canvas-backdrop.html", "sha256": "daa8bb20ebd7f9bdad3109e8fb7dcd791f176d0e8d8010bb6f9826ab8c79ebd1"
+    },
+    "/fixtures/canvas-scroll.svg": {
+      "file": "fixtures/canvas-scroll.svg", "sha256": "8576cc09637b389983d367da9c00c998b57077f58883ab3fc181fc1a3b78c1e4"
+    },
+    "/fixtures/canvas-fixed.svg": {
+      "file": "fixtures/canvas-fixed.svg", "sha256": "a4394f0c6f4833573a04191c35e50f1efc51dde65aa7401cb03e5c70ac06f3cc"
+    },
+    "/fixtures/stylesheet-base.html": {
+      "file": "fixtures/stylesheet-base.html", "sha256": "741cf9e32c02290e78887672c9af3e955330ee5942844c1505612942ce35afe7"
+    },
+    "/fixtures/stylesheet-import.html": {"file": "fixtures/stylesheet-import.html", "sha256": "b387367f8fc318e646c0cc74d0d97a5ce10bb8b21d001647886852b7442cad75"},
+    "/fixtures/sticky-directory.html": {"file": "fixtures/sticky-directory.html", "sha256": "f013cd50b3f233b07e2fe8f065ac5754bd01b34af00bdfe3ba3c76934442ab5d"},
+    "/fixtures/import-theme.css": {"redirect": "/fixtures/import-theme/main.css", "sha256": "6b358ecece657579f332cc9b3d8380cd72b9c8609ebd9758de97ef45e4ab939f"},
+    "/fixtures/import-theme/main.css": {"file": "fixtures/import-theme/main.css", "sha256": "fabf0fcd13fe486fc3b2ce9c7531a06ba6443a6af582523b0784177776f7d876"},
+    "/fixtures/import-theme/initial.css": {"redirect": "/fixtures/catalog-theme/cover-import.css", "sha256": "c879a5adf0454049d740dbf7c60c5d24caa495012becaa6334814c6bad1ef8bb"},
+    "/fixtures/import-theme/detail.css": {"redirect": "/fixtures/catalog-theme/detail-import.css", "sha256": "49f0dfea3df081e83ab164e62a3fcdce63f584cd3448f85aaea99aef233ecf2e"},
+    "/fixtures/catalog-theme/cover-import.css": {"file": "fixtures/catalog-theme/cover-import.css", "sha256": "4bce939cb381638d80729689c767e08752e24751d181146c0a0d7fa4f2ea8ce6"},
+    "/fixtures/catalog-theme/detail-import.css": {"file": "fixtures/catalog-theme/detail-import.css", "sha256": "dcb4a2e6cb7ee3efb6b3222c6bed20f84299197a5ffe714170b97a893156db05"}
+  },
+  "cases": [
+    {
+      "id": "document-fixture", "path": "/fixtures/document.html",
+      "observe": ["h1", "#contents-link", "#keyboard h2", "#keyboard table"],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": "h1", "text": "协同编辑手册" } },
+        { "id": "keyboard", "action": { "type": "click", "selector": "#contents-link", "atByViewport": {
+          "desktop": { "x": 284, "y": 110 }, "narrow": { "x": 44, "y": 110 },
+          "narrow-retina": { "x": 44, "y": 110 }, "retina": { "x": 284, "y": 110 }
+        } }, "expect": { "selector": "#keyboard h2", "text": "键盘操作", "visible": true }, "urlSuffix": "#keyboard" }
+      ]
+    },
+    {
+      "id": "document-deep-link-fixture", "path": "/fixtures/document-deep-link.html", "fragment": "keyboard",
+      "observe": ["#keyboard", "#notes", "#notes-link"],
+      "regions": [{ "id": "document-section", "x": 12, "y": 12, "width": 180, "height": 110 }],
+      "checkpoints": [
+        { "id": "direct", "expect": { "selector": "#keyboard p", "text": "键盘操作", "visible": true },
+          "urlSuffix": "#keyboard", "minScrollY": 1100 },
+        { "id": "notes", "action": { "type": "click", "at": { "x": 42, "y": 43 } },
+          "expect": { "selector": "#notes p", "text": "备注内容", "visible": true }, "urlSuffix": "#notes", "minScrollY": 1500 }
+      ]
+    },
+    {
+      "id": "catalog-fixture", "path": "/fixtures/catalog.html",
+      "resources": ["/fixtures/books.json"],
+      "observe": ["h1", "#show-travel", "#result-count", "#result-list"],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": "#result-count", "text": "4 本图书" } },
+        { "id": "filtered", "action": { "type": "click", "selector": "#show-travel", "atByViewport": {
+          "desktop": { "x": 220, "y": 110 }, "narrow": { "x": 54, "y": 110 },
+          "narrow-retina": { "x": 54, "y": 110 }, "retina": { "x": 220, "y": 110 }
+        } }, "expect": { "selector": "#result-count", "text": "2 本图书" }, "changes": "#result-list" }
+      ]
+    },
+    {
+      "id": "component-fixture", "path": "/fixtures/component.html",
+      "observe": ["h1", "#settings", "#settings >>> button", "#status"],
+      "regions": [{ "id": "button", "x": 20, "y": 84, "width": 105, "height": 48 }],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": "#settings >>> button", "text": "改为每日" } },
+        { "id": "changed", "action": { "type": "click", "at": { "x": 32, "y": 100 } }, "expect": { "selector": "#status", "text": "每日" }, "changes": "#status" }
+      ]
+    },
+    {
+      "id": "frame-viewport-fixture", "path": "/fixtures/frame-preview.html",
+      "resources": ["/fixtures/frame-preview-content.html"],
+      "observe": ["h1", "#widen", "#preview-frame", "#preview-summary"],
+      "regions": [{ "id": "preview", "x": 24, "y": 130, "width": 270, "height": 122 }],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": "#preview-summary", "text": "预览宽度 160 px" } },
+        { "id": "widened", "action": { "type": "click", "at": { "x": 44, "y": 100 } }, "expect": {
+          "selector": "#preview-summary", "text": "预览宽度 240 px"
+        }, "changes": "#preview-summary" }
+      ]
+    },
+    {
+      "id": "inventory-fixture", "path": "/fixtures/inventory.html",
+      "observe": ["#review", "#status", "#inventory-scroll", "#inventory", "#needs-stock"],
+      "regions": [{ "id": "inventory", "x": 16, "y": 122, "width": 350, "height": 124 }],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": "#status", "text": "库存表已就绪", "visible": true } },
+        { "id": "reviewed", "action": { "type": "click", "selector": "#review", "at": { "x": 64, "y": 73 } },
+          "expect": { "selector": "#status", "text": "B27 待补货，水平位置 -112", "visible": true }, "changes": "#status" }
+      ]
+    },
+    {
+      "id": "offline-report-fixture", "path": "/fixtures/offline.html",
+      "resources": ["/fixtures/offline-worker.js", "/fixtures/offline-seed.html"],
+      "requestCounts": { "/fixtures/offline.html": 1, "/fixtures/offline-worker.js": 1, "/fixtures/offline-seed.html": 1 },
+      "observe": ["#status", "#save"],
+      "regions": [{ "id": "report", "x": 14, "y": 14, "width": 340, "height": 134 }],
+      "checkpoints": [
+        { "id": "ready", "expect": { "selector": "#status", "text": "离线服务已就绪", "visible": true } },
+        { "id": "saved", "observe": ["#status", "#save", "#read"],
+          "action": { "type": "click", "selector": "#save", "at": { "x": 70, "y": 104 } },
+          "expect": { "selector": "#status", "text": "报告已保存到离线缓存", "visible": true }, "changes": "#status" },
+        { "id": "reopened", "observe": ["#receipt"],
+          "action": { "type": "click", "selector": "#read", "at": { "x": 185, "y": 104 } },
+          "expect": { "selector": "#receipt", "text": "报告 041 已从离线缓存打开", "visible": true },
+          "urlSuffix": "/fixtures/offline-report.html" }
+      ]
+    },
+    {
+      "id": "availability-fixture", "path": "/fixtures/availability.html",
+      "resources": ["/fixtures/availability-confirmed.html?notify=1"],
+      "requestCounts": { "/fixtures/availability.html": 1, "/fixtures/availability-confirmed.html?notify=1": 1 },
+      "observe": ["h1", "form", "#notify", "#notice", "#submit"],
+      "regions": [{ "id": "form", "x": 16, "y": 56, "width": 350, "height": 144 }],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": "#notice", "text": "等待确认", "visible": true } },
+        { "id": "invalid", "action": { "type": "click", "selector": "#submit", "at": { "x": 75, "y": 130 } },
+          "expect": { "selector": "#notice", "text": "请先确认订阅", "visible": true }, "changes": "#notice",
+          "urlSuffix": "/fixtures/availability.html" },
+        { "id": "confirmed", "action": { "type": "click", "selector": "#notify", "at": { "x": 36, "y": 83 } },
+          "expect": { "selector": "#notice", "text": "已确认，可以提交", "visible": true }, "changes": "#notice",
+          "urlSuffix": "/fixtures/availability.html" },
+        { "id": "submitted", "observe": ["#receipt"],
+          "regions": [{ "id": "receipt", "x": 16, "y": 16, "width": 306, "height": 48 }],
+          "action": { "type": "click", "selector": "#submit", "at": { "x": 75, "y": 130 } },
+          "expect": { "selector": "#receipt", "text": "已订阅到货提醒", "visible": true },
+          "urlSuffix": "/fixtures/availability-confirmed.html?notify=1" }
+      ]
+    },
+    {
+      "id": "archive-directory-fixture", "path": "/fixtures/archive-directory.html",
+      "resources": ["/fixtures/archive-hours.html"],
+      "requestCounts": { "/fixtures/archive-directory.html": 1, "/fixtures/archive-hours.html": 1 },
+      "observe": ["h1", "#desk", "#name", "#blank", "#hours"],
+      "regions": [{ "id": "directory", "x": 16, "y": 56, "width": 164, "height": 90 }],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": "#name", "text": "资料查阅与预约服务", "visible": true } },
+        { "id": "hours", "observe": ["h1", "#schedule"],
+          "regions": [{ "id": "hours", "x": 16, "y": 16, "width": 220, "height": 68 }],
+          "action": { "type": "click", "selector": "#hours", "at": { "x": 48, "y": 111 } },
+          "expect": { "selector": "#schedule", "text": "周二至周六 09:00–17:00", "visible": true },
+          "urlSuffix": "/fixtures/archive-hours.html" }
+      ]
+    },
+    {
+      "id": "archive-print-preview-fixture", "path": "/fixtures/archive-print-preview.html",
+      "resources": ["/fixtures/archive-hours.html"],
+      "requestCounts": { "/fixtures/archive-print-preview.html": 1, "/fixtures/archive-hours.html": 1 },
+      "observe": ["h1", "#prepare", "#preview-status", "#preview"],
+      "regions": [{ "id": "preview", "x": 16, "y": 134, "width": 350, "height": 130 }],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": "#preview-status", "text": "开放时间已载入", "visible": true } },
+        { "id": "generated", "action": { "type": "click", "selector": "#prepare", "at": { "x": 57, "y": 72 } },
+          "expect": { "selector": "#preview-status", "text": "预览已生成", "visible": true }, "changes": "#preview-status" }
+      ]
+    },
+    {
+      "id": "reading-theme-fixture",
+      "path": "/fixtures/reading-theme.html",
+      "resources": ["/fixtures/reading-warm.css", "/fixtures/reading-cool.css"],
+      "requestCounts": { "/fixtures/reading-theme.html": 1, "/fixtures/reading-warm.css": 1, "/fixtures/reading-cool.css": 1 },
+      "observe": ["h1", "#next-theme", "#theme-status", "#preview"],
+      "regions": [{ "id": "theme-preview", "x": 16, "y": 134, "width": 272, "height": 116 }],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": "#theme-status", "text": "默认主题", "visible": true } },
+        { "id": "warm", "action": { "type": "click", "selector": "#next-theme", "at": { "x": 57, "y": 72 } },
+          "expect": { "selector": "#theme-status", "text": "暖色主题已应用", "visible": true }, "changes": "#theme-status" },
+        { "id": "cool", "action": { "type": "click", "selector": "#next-theme", "at": { "x": 57, "y": 72 } },
+          "expect": { "selector": "#theme-status", "text": "冷色主题已应用", "visible": true }, "changes": "#theme-status" },
+        { "id": "restored", "action": { "type": "click", "selector": "#next-theme", "at": { "x": 57, "y": 72 } },
+          "expect": { "selector": "#theme-status", "text": "已恢复默认主题", "visible": true }, "changes": "#theme-status" }
+      ]
+    },
+    {
+      "id": "stylesheet-catalog-fixture",
+      "path": "/fixtures/stylesheet-catalog.html",
+      "resources": ["/fixtures/catalog-theme.css", "/fixtures/catalog-theme/current.css",
+        "/fixtures/catalog-theme/cover.svg", "/fixtures/catalog-theme/detail.svg"],
+      "requestCounts": {
+        "/fixtures/stylesheet-catalog.html": 1, "/fixtures/catalog-theme.css": 1, "/fixtures/catalog-theme/current.css": 1,
+        "/fixtures/catalog-theme/cover.svg": 1, "/fixtures/catalog-theme/detail.svg": 1
+      },
+      "observe": ["h1", "#open", "#status", "#cover"],
+      "regions": [{ "id": "catalog-images", "x": 16, "y": 134, "width": 220, "height": 168 }],
+      "checkpoints": [
+        { "id": "cover", "expect": { "selector": "#status", "text": "商品封面已就绪", "visible": true } },
+        { "id": "detail", "action": { "type": "click", "selector": "#open", "at": { "x": 57, "y": 72 } },
+          "expect": { "selector": "#status", "text": "商品详情已打开", "visible": true,
+            "pixels": [{ "x": 54, "y": 242, "rgb": [168, 95, 58] }, { "x": 164, "y": 242, "rgb": [80, 119, 142] }] }, "changes": "#status" }
+      ]
+    },
+    {
+      "id": "canvas-backdrop-fixture",
+      "path": "/fixtures/canvas-backdrop.html",
+      "resources": ["/fixtures/canvas-scroll.svg", "/fixtures/canvas-fixed.svg"],
+      "requestCounts": {
+        "/fixtures/canvas-backdrop.html": 1, "/fixtures/canvas-scroll.svg": 1, "/fixtures/canvas-fixed.svg": 1
+      },
+      "observe": ["#advance", "#status"],
+      "regions": [{ "id": "backdrop-pattern", "x": 0, "y": 120, "width": 280, "height": 250 }],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": "#status", "text": "文档背景已加载", "visible": true } },
+        { "id": "scrolling", "action": { "type": "click", "selector": "#advance", "at": { "x": 64, "y": 36 } },
+          "expect": { "selector": "#status", "text": "文档背景随页滚动", "visible": true }, "minScrollY": 173, "changes": "#status" },
+        { "id": "fixed", "action": { "type": "click", "selector": "#advance", "at": { "x": 64, "y": 36 } },
+          "expect": { "selector": "#status", "text": "已启用固定背景", "visible": true,
+            "pixels": [{ "x": 68, "y": 138, "rgb": [199, 145, 103] }, { "x": 38, "y": 148, "rgb": [96, 121, 137] }] }, "minScrollY": 301, "changes": "#status" },
+        { "id": "fixed-scrolled", "action": { "type": "click", "selector": "#advance", "at": { "x": 64, "y": 36 } },
+          "expect": { "selector": "#status", "text": "固定背景保持位置", "visible": true }, "minScrollY": 414, "changes": "#status" }
+      ]
+    },
+    {
+      "id": "stylesheet-base-fixture",
+      "path": "/fixtures/stylesheet-base.html",
+      "resources": ["/fixtures/canvas-scroll.svg", "/fixtures/catalog-theme/cover.svg",
+        "/fixtures/catalog-theme/detail.svg", "/fixtures/canvas-fixed.svg"],
+      "requestCounts": {
+        "/fixtures/stylesheet-base.html": 1, "/fixtures/canvas-scroll.svg": 1,
+        "/fixtures/catalog-theme/cover.svg": 1, "/fixtures/catalog-theme/detail.svg": 1, "/fixtures/canvas-fixed.svg": 1
+      },
+      "observe": ["h1", "#change", "#status", "#gallery", "#detail"],
+      "regions": [{ "id": "gallery-images", "x": 16, "y": 132, "width": 228, "height": 148 }],
+      "checkpoints": [
+        { "id": "cover", "expect": { "selector": "#status", "text": "当前显示封面", "visible": true } },
+        { "id": "detail", "action": { "type": "click", "selector": "#change", "at": { "x": 66, "y": 68 } },
+          "expect": { "selector": "#status", "text": "详情和原封面已显示", "visible": true,
+            "pixels": [{ "x": 34, "y": 150, "rgb": [199, 145, 103] }, { "x": 154, "y": 150, "rgb": [49, 78, 104] },
+              { "x": 154, "y": 228, "rgb": [168, 95, 58] }] }, "changes": "#status" }
+      ]
+    },
+    {
+      "id": "stylesheet-import-fixture",
+      "path": "/fixtures/stylesheet-import.html",
+      "resources": [
+        "/fixtures/import-theme.css", "/fixtures/import-theme/main.css", "/fixtures/import-theme/initial.css",
+        "/fixtures/catalog-theme/cover-import.css", "/fixtures/catalog-theme/cover.svg",
+        "/fixtures/import-theme/detail.css", "/fixtures/catalog-theme/detail-import.css", "/fixtures/catalog-theme/detail.svg"
+      ],
+      "requestCounts": {
+        "/fixtures/stylesheet-import.html": 1, "/fixtures/import-theme.css": 1, "/fixtures/import-theme/main.css": 1,
+        "/fixtures/import-theme/initial.css": 1, "/fixtures/catalog-theme/cover-import.css": 1, "/fixtures/catalog-theme/cover.svg": 1,
+        "/fixtures/import-theme/detail.css": 1, "/fixtures/catalog-theme/detail-import.css": 1, "/fixtures/catalog-theme/detail.svg": 1
+      },
+      "observe": ["h1", "#details", "#status", "#gallery", "#cover", "#detail"],
+      "regions": [{ "id": "imported-gallery", "x": 16, "y": 128, "width": 228, "height": 96 }],
+      "checkpoints": [
+        { "id": "cover", "expect": { "selector": "#status", "text": "封面已显示", "visible": true } },
+        { "id": "detail", "action": { "type": "click", "selector": "#details", "at": { "x": 65, "y": 68 } },
+          "expect": { "selector": "#status", "text": "封面和详情已显示", "visible": true,
+            "pixels": [{ "x": 144, "y": 146, "rgb": [168, 95, 58] }, { "x": 214, "y": 146, "rgb": [80, 119, 142] }] }, "changes": "#status" }
+      ]
+    },
+    {
+      "id": "sticky-directory-fixture",
+      "path": "/fixtures/sticky-directory.html",
+      "requestCounts": { "/fixtures/sticky-directory.html": 1 },
+      "observe": ["#directory", "#entries", "#link", "#chapter", "#status"],
+      "regions": [{ "id": "directory", "x": 2, "y": 130, "width": 80, "height": 16 }],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": "#status", "visible": true, "text": "就绪" } },
+        { "id": "reading", "action": { "type": "click", "selector": "#read", "at": { "x": 38, "y": 24 } },
+          "expect": { "selector": "#status", "visible": true, "text": "正在阅读", "minScrollY": 700 } },
+        { "id": "chapter", "action": { "type": "click", "selector": "#link", "at": { "x": 34, "y": 65 } },
+          "urlSuffix": "#chapter", "expect": { "selector": "#status", "visible": true, "text": "已到下一章", "minScrollY": 940 } },
+        { "id": "restored", "action": { "type": "click", "selector": "#return", "at": { "x": 118, "y": 24 } },
+          "urlSuffix": "/fixtures/sticky-directory.html",
+          "expect": { "selector": "#status", "visible": true, "text": "已恢复", "minScrollY": 700 } }
+      ]
+    },
+    {
+      "id": "example", "url": "https://example.com/",
+      "observe": ["body p", "body svg", "body a"],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": "body p" } },
+        { "id": "link", "action": { "type": "click", "selector": "body a" }, "expect": { "selector": "h1", "text": "Example Domains" } }
+      ]
+    },
+    {
+      "id": "rust", "url": "https://www.rust-lang.org/",
+      "observe": ["header", "main", "h1", "footer"],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": "h1", "text": "Rust" } },
+        { "id": "scrolled", "action": { "type": "scroll", "deltaY": 650 }, "expect": { "selector": "h1", "text": "Rust" }, "minScrollY": 100 }
+      ]
+    },
+    {
+      "id": "wiki-zh", "url": "https://zh.wikipedia.org/wiki/%E6%B5%8F%E8%A7%88%E5%99%A8",
+      "observe": ["#firstHeading", "#bodyContent", "#mw-panel-toc", ".infobox"],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": "#firstHeading",
+          "images": ["figure img[src*=\"Chromium_\"]", "figure img[src*=\"Web_browser_usage_share\"]"] } },
+        { "id": "scrolled", "action": { "type": "scroll", "deltaY": 650 }, "expect": { "selector": "#bodyContent",
+          "images": ["figure img[src*=\"Chromium_\"]", "figure img[src*=\"Web_browser_usage_share\"]"] }, "minScrollY": 100 }
+      ]
+    },
+    {
+      "id": "bilibili-home", "url": "https://www.bilibili.com/",
+      "blockedTitleContains": ["验证码", "浏览器下载建议", "访问受限"],
+      "observe": [".bili-video-card", ".nav-search-input", ".feed-roll-btn button"],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": ".bili-video-card__info--tit a[href*='/video/']", "visible": true, "nonempty": true } },
+        { "id": "refresh", "action": { "type": "click", "selector": ".feed-roll-btn button" },
+          "expect": { "selector": ".bili-video-card__info--tit a[href*='/video/']", "visible": true, "nonempty": true },
+          "changes": ".bili-video-card__info--tit a[href*='/video/']" }
+      ]
+    },
+    {
+      "id": "bilibili-search", "url": "https://search.bilibili.com/all?keyword=%E6%9C%BA%E5%99%A8%E5%AD%A6%E4%B9%A0",
+      "blockedTitleContains": ["验证码", "浏览器下载建议", "访问受限"],
+      "observe": [".bili-video-card", ".bili-video-card__info--tit"],
+      "checkpoints": [
+        { "id": "results", "expect": { "selector": ".bili-video-card__info--tit", "visible": true } }
+      ]
+    },
+    {
+      "id": "bilibili-watch", "url": "https://www.bilibili.com/video/BV1GJ411x7h7/",
+      "blockedTitleContains": ["验证码", "浏览器下载建议", "访问受限"],
+      "observe": ["h1", "#bilibili-player", "#commentapp"],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": "#bilibili-player", "visible": true } },
+        { "id": "comments", "action": { "type": "scroll", "deltaY": 850 }, "expect": { "selector": "#commentapp", "visible": true }, "minScrollY": 100 }
+      ]
+    },
+    {
+      "id": "zhihu", "url": "https://www.zhihu.com/",
+      "blockedTitleContains": ["安全验证", "访问受限", "验证码"],
+      "blockedPaths": ["/signin", "/account/unhuman"],
+      "observe": [".Topstory", ".TopstoryItem", ".SearchBar"],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": ".TopstoryItem", "visible": true } },
+        { "id": "scrolled", "action": { "type": "scroll", "deltaY": 600 }, "expect": { "selector": ".TopstoryItem" }, "minScrollY": 100 }
+      ]
+    },
+    {
+      "id": "python-docs", "url": "https://docs.python.org/3/library/pathlib.html",
+      "observe": ["h1", "[role=main]", "#basic-use"],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": "h1", "text": "pathlib" } },
+        { "id": "section", "action": { "type": "scroll", "deltaY": 650 }, "expect": { "selector": "#basic-use" }, "minScrollY": 100 }
+      ]
+    },
+    {
+      "id": "books", "url": "https://books.toscrape.com/",
+      "observe": ["h1", ".product_pod", ".side_categories"],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": ".product_pod", "images": [
+          "ol.row > li:nth-child(1) .image_container img",
+          "ol.row > li:nth-child(2) .image_container img",
+          "ol.row > li:nth-child(3) .image_container img",
+          "ol.row > li:nth-child(4) .image_container img"
+        ] } },
+        { "id": "category", "action": { "type": "click", "selector": ".side_categories a[href*='travel_2']" },
+          "expect": { "selector": "h1", "text": "Travel", "images": [
+            "ol.row > li:nth-child(1) .image_container img",
+            "ol.row > li:nth-child(2) .image_container img",
+            "ol.row > li:nth-child(3) .image_container img",
+            "ol.row > li:nth-child(4) .image_container img",
+            "ol.row > li:nth-child(5) .image_container img",
+            "ol.row > li:nth-child(6) .image_container img",
+            "ol.row > li:nth-child(7) .image_container img",
+            "ol.row > li:nth-child(8) .image_container img"
+          ] }, "urlSuffix": "/catalogue/category/books/travel_2/index.html" },
+        { "id": "cover-visible", "action": { "type": "scroll", "deltaY": 250,
+          "deltaYByViewport": { "narrow": 1470, "narrow-retina": 1470 } },
+          "observe": ["ol.row > li:first-child .image_container img"],
+          "expect": { "selector": "ol.row > li:first-child .image_container img", "visible": true,
+            "images": [
+              "ol.row > li:nth-child(1) .image_container img",
+              "ol.row > li:nth-child(2) .image_container img",
+              "ol.row > li:nth-child(3) .image_container img",
+              "ol.row > li:nth-child(4) .image_container img",
+              "ol.row > li:nth-child(5) .image_container img",
+              "ol.row > li:nth-child(6) .image_container img",
+              "ol.row > li:nth-child(7) .image_container img",
+              "ol.row > li:nth-child(8) .image_container img",
+              "ol.row > li:nth-child(9) .image_container img",
+              "ol.row > li:nth-child(10) .image_container img",
+              "ol.row > li:nth-child(11) .image_container img"
+            ] },
+          "urlSuffix": "/catalogue/category/books/travel_2/index.html", "minScrollY": 100 },
+        { "id": "detail", "action": { "type": "click", "selector": "ol.row > li:first-child .image_container a" },
+          "observe": ["h1", ".product_main", ".carousel-inner img", ".product_main .availability"],
+          "expect": { "selector": "h1", "text": "It's Only the Himalayas",
+            "images": [".carousel-inner img"] }, "urlSuffix": "/catalogue/its-only-the-himalayas_981/index.html" }
+      ]
+    },
+    {
+      "id": "todo-components", "url": "https://todomvc.com/examples/web-components/dist/",
+      "observe": ["h1", "todo-app >>> todo-topbar >>> input.new-todo-input"],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": "todo-app >>> todo-topbar >>> input.new-todo-input", "visible": true } },
+        { "id": "draft", "action": { "type": "type", "selector": "todo-app >>> todo-topbar >>> input.new-todo-input", "text": "Inspect layout" }, "expect": { "selector": "todo-app >>> todo-topbar >>> input.new-todo-input", "text": "Inspect layout" } },
+        { "id": "added", "action": { "type": "key", "key": "Enter" }, "expect": { "selector": "todo-app >>> todo-list >>> todo-item >>> .todo-item-text", "text": "Inspect layout", "visible": true } }
+      ]
+    },
+    {
+      "id": "todo-persistence", "url": "https://todomvc.com/examples/knockoutjs/",
+      "observe": [".new-todo", ".todo-list"],
+      "checkpoints": [
+        { "id": "initial", "expect": { "selector": "body.learn-bar .new-todo", "visible": true } },
+        { "id": "draft-first", "action": { "type": "type", "selector": ".new-todo", "text": "验证表单焦点" }, "expect": { "selector": ".new-todo", "text": "验证表单焦点" } },
+        { "id": "added-first", "action": { "type": "key", "key": "Enter" }, "expect": { "selector": ".todo-list li label", "text": "验证表单焦点", "visible": true } },
+        { "id": "draft-second", "action": { "type": "type", "selector": ".new-todo", "text": "验证待办刷新" }, "expect": { "selector": ".new-todo", "text": "验证待办刷新" } },
+        { "id": "saved", "action": { "type": "key", "key": "Enter" }, "expect": { "selector": ".todo-list", "text": "验证表单焦点 验证待办刷新", "visible": true, "storage": { "key": "todos-knockoutjs", "text": "验证待办刷新" } } },
+        { "id": "reloaded", "action": { "type": "reload" }, "expect": { "selector": ".todo-list", "text": "验证表单焦点 验证待办刷新", "visible": true } }
+      ]
+    }
+  ]
+}

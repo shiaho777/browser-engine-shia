@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>图书目录</title>
+<style>
+body { margin: 0; color: #142538; font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 900px; padding: 24px; margin: auto; }
+h1 { margin-top: 0; }
+button { padding: 7px 16px; }
+#result-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 12px; padding: 0; }
+li { list-style: none; background: #eef5f6; padding: 16px; min-height: 80px; }
+</style>
+<main>
+<h1>图书目录</h1>
+<button id="show-travel" type="button">旅行</button>
+<p id="result-count" aria-live="polite">正在加载</p>
+<ul id="result-list" aria-busy="true"></ul>
+</main>
+<script>
+const list = document.getElementById("result-list");
+const count = document.getElementById("result-count");
+async function show(category) {
+  const response = await fetch("/fixtures/books.json");
+  if (!response.ok) throw new Error("无法加载图书");
+  const { books } = await response.json();
+  const matching = books.filter(book => !category || book.category === category);
+  list.textContent = "";
+  for (const book of matching) {
+    const item = document.createElement("li");
+    item.textContent = book.name;
+    list.appendChild(item);
+  }
+  count.textContent = matching.length + " 本图书";
+  list.setAttribute("aria-busy", "false");
+}
+document.getElementById("show-travel").addEventListener("click", () => show("travel"));
+show();
+</script>
+</html>

@@ -3,7 +3,7 @@
 Status: implemented. `<video>` and `<audio>` fetch their resource through the
 document's real network stack (`destination: "video"|"audio"`, `media-src`
 gated, `crossorigin`→CORS, COEP honored), probe it through a decoder layer
-(pure-TS RIFF/WAVE + an ffmpeg/ffprobe subprocess bridge), and drive the
+(pure-TS RIFF/WAVE, WASM audio codecs, and an ffmpeg/ffprobe bridge), and drive the
 full HTMLMediaElement state machine — resource selection, events, seeking,
 looping, `ended` — on the page's own virtual event-loop clock. Decoded video
 frames ride the same `DecodedImage`/`imageOf` channel as `<img>`/`<canvas>`
@@ -25,10 +25,14 @@ frameAt(bytes, tSec) → DecodedImage | null
 decodeAudio(bytes) → DecodedAudio | null // interleaved float32 PCM
 ```
 
-Two ship:
+The available decoders are:
 
 - `wavDecoder()` — pure-TS RIFF/WAVE: parses `fmt`/`data` chunks, decodes
   PCM 8/16/24/32-int and float32 to interleaved float32. No subprocess.
+- `portableAudioDecoder()` — parses MP3, FLAC, Ogg Opus, and Ogg Vorbis
+  metadata in TypeScript. A shared decoder worker loads the appropriate WASM
+  codec on demand and returns interleaved PCM windows. Seeking can restart
+  decoding from the downloaded compressed bytes.
 - `ffmpegDecoder()` — shells to `ffprobe`/`ffmpeg` when on PATH (probed
   once, self-disables absent): JSON stream/format probe, `frameAt` extracts
   one frame as raw RGBA via `-f rawvideo -pix_fmt rgba`, audio via
@@ -111,20 +115,40 @@ already request-scoped `execFile`).
 
 ## Honest boundaries
 
-- **Whole-file buffering** — no Range/streaming: `buffered`/`seekable`
-  report `[0, duration]` once loaded; `stalled`/`waiting` never fire.
+- **Range loading** — seekable WAV and supported FFmpeg containers use
+  256 KiB reads and a bounded cache. `buffered` reflects cached WAV samples
+  or available decoded intervals. Servers that ignore Range and input
+  formats outside this path use the full-download fallback.
 - **No audible output** — audio decodes to PCM (`decodeAudio`) and the
   timeline/events advance like a muted tab. `muted`/`volume` are stateful
   but nothing reaches a speaker.
-- **Frames decode on demand** — each repaint shows the frame at
-  `currentTime`; no autonomous decoder-side repaint loop.
-- **No text tracks/EME/remote playback** — `addTextTrack` returns an inert
-  TextTrack; no `<track>` fetching, cues, DRM, or `remote` object.
-- **ffmpeg bridge is a host dependency** — absent ffmpeg, only WAV decodes;
-  `canPlayType`/`canPlaySource` narrow accordingly (an honest
-  capability probe, not a stub).
-- **`captureStream`/`MediaSource`/`MediaStream` absent** — MSE/DASH live
-  streaming and media capture are out of scope.
+- **Frames decode on demand, with a media-clock repaint** — `page.pumpFrame`
+  repaints at ~25 fps while `MediaEngine.isPlaying()` (a playing video),
+  so each repaint pulls `frameAt(currentTime)`; the decoder itself owns no
+  autonomous loop and paused/audio-only pages keep the idle cadence.
+- **WebVTT text tracks** — `<track>` fetches through the document's media
+  policy. Parsed and programmatic cues follow media time. Showing captions
+  draw over both the page bitmap and independent video frames. The painter
+  supports cue placement, regions, inline formatting, class and voice
+  selectors, and timestamp-driven `:past` and `:future` styling.
+- **Encrypted media** — Clear Key temporary sessions accept `cenc` and
+  `keyids` initialization data. With ffmpeg, a single AES-CTR key per MP4
+  unlocks frames and PCM in both full-file and Range loads. Closing the last
+  session for that key halts playback. Encrypted MSE buffers use separate
+  temporary Clear Key licenses per track. Persistent sessions, commercial
+  key systems, and remote playback are pending.
+- **Video codecs use ffmpeg** — the portable audio paths cover WAV, MP3,
+  FLAC, Ogg Opus, and Ogg Vorbis without external codec commands.
+- **Element capture and MediaStreams** — `captureStream()` produces video
+  and audio tracks that can play in another element via `srcObject`. Track
+  availability follows the source. Opaque media stays muted in the capture
+  and encrypted media is excluded. Media Streams do not yet connect to WebRTC
+  or a JavaScript Web Audio graph.
+- **Media Source Extensions** — incremental fragmented MP4 input supports
+  AVC, VP9, AV1, HEVC, AAC, and Opus when exposed by the ffmpeg bridge.
+  Fragment timestamps determine `buffered` intervals. Append windows and
+  removal mask unavailable frames,
+  and completely removed fragments are released from storage.
 - **Poster paints before first frame** and only while `readyState` is
   below HAVE_CURRENT_DATA — matching the spec's poster-show rules.
 

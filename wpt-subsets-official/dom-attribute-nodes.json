@@ -1,0 +1,23 @@
+{
+  "name": "official-dom-attribute-nodes",
+  "owner": "guest",
+  "root": "dom",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "attributes-are-nodes.html",
+    "collections/namednodemap-supported-property-names.html",
+    "nodes/Attr-prefix.html",
+    "nodes/Document-createAttribute.html",
+    "nodes/Element-removeAttributeNS.html",
+    "nodes/Element-setAttribute.html",
+    "nodes/Element-setAttributeNodeNS.html",
+    "nodes/attributes-namednodemap-cross-document.window.js",
+    "nodes/attributes-namednodemap.html",
+    "nodes/attributes.html",
+    "nodes/namespaced-attribute-mutations.html"
+  ],
+  "baselinePassCount": 156,
+  "minSubtestCount": 156,
+  "minPassPercent": 100
+}

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>库存核对</title>
+<style>
+  html { background: #fff; color: #162437; font: 14px/20px system-ui, sans-serif; }
+  body { margin: 16px; }
+  h1 { margin: 0 0 16px; font-size: 20px; line-height: 24px; }
+  button { box-sizing: border-box; width: 108px; height: 34px; border: 1px solid #344e6d; border-radius: 4px;
+    background: #e9f1fb; color: #162437; font: inherit; }
+  p { margin: 12px 0; }
+  #inventory-scroll { width: 348px; height: 122px; overflow: hidden; direction: rtl; border: 1px solid #8798a9; }
+  table { width: 544px; table-layout: fixed; border-collapse: collapse; }
+  th, td { box-sizing: border-box; text-align: center; height: 26px; padding: 0; border: 2px solid #637a94; }
+  th { background: #edf2f7; }
+  td { background: #fff; }
+</style>
+<body onload="document.getElementById('status').textContent = '库存表已就绪'">
+  <main>
+    <h1>库存核对</h1>
+    <button id="review" type="button">核对待补货</button>
+    <p id="status" role="status">读取库存</p>
+    <div id="inventory-scroll">
+      <table id="inventory" aria-label="各仓库的库存">
+        <thead>
+          <tr><th scope="col">货号</th><th scope="col">上海</th><th scope="col">杭州</th><th scope="col">广州</th></tr>
+        </thead>
+        <tbody>
+          <tr id="in-stock"><th scope="row">A12</th><td>32</td><td>19</td><td>24</td></tr>
+          <tr id="needs-stock"><th scope="row">B27</th><td>0</td><td>16</td><td>8</td></tr>
+          <tr><th scope="row">C05</th><td>40</td><td>24</td><td>12</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+  <script>
+    const inventoryScroll = document.getElementById("inventory-scroll");
+    const row = document.getElementById("needs-stock");
+    document.getElementById("review").addEventListener("click", () => {
+      row.style.borderBottom = "6px solid #ad5607";
+      inventoryScroll.scrollLeft = -112;
+      document.getElementById("status").textContent = "B27 待补货，水平位置 " + inventoryScroll.scrollLeft;
+    });
+  </script>
+</body>
+</html>

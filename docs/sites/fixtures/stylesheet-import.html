@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>展品档案</title>
+<link id="theme" rel="stylesheet" href="/fixtures/import-theme.css">
+<style>
+  body { margin: 16px; font: 14px/24px system-ui, sans-serif; color: #203044; }
+  h1 { font: bold 20px/24px system-ui, sans-serif; margin: 0 0 12px; }
+  button { width: 130px; height: 32px; color: #203044; font: inherit; background: #e7f1fb; border: 1px solid #425a77; }
+  p { margin: 8px 0 10px; }
+  #gallery { width: 228px; display: grid; grid-template-columns: repeat(2, 110px); gap: 8px; }
+  #gallery > div { width: 110px; height: 100px; }
+</style>
+</head>
+<body>
+<h1>展品档案</h1>
+<button id="details" type="button">载入展品详情</button>
+<p id="status" role="status">封面已显示</p>
+<div id="gallery"><div id="cover"></div><div id="detail"></div></div>
+<script>
+  const sheet = document.getElementById("theme").sheet;
+  const status = document.getElementById("status");
+  const detail = document.getElementById("detail");
+  document.getElementById("details").addEventListener("click", () => {
+    sheet.insertRule('@import "detail.css" layer(gallery);', 2);
+    const rule = sheet.cssRules[2];
+    const deadline = performance.now() + 3000;
+    const showDetails = () => {
+      const child = rule.styleSheet;
+      if (child?.ownerRule === rule && new URL(child.href).pathname === "/fixtures/import-theme/detail.css" &&
+          getComputedStyle(detail).backgroundImage !== "none") {
+        status.textContent = "封面和详情已显示";
+      } else if (performance.now() < deadline) {
+        requestAnimationFrame(showDetails);
+      } else {
+        status.textContent = "详情加载失败";
+      }
+    };
+    showDetails();
+  }, { once: true });
+</script>
+</body>
+</html>

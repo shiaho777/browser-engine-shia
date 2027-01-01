@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>展品预览</title>
+<style>
+  body { margin: 16px; font: 14px/24px system-ui, sans-serif; color: #203044; }
+  h1 { font: bold 20px/24px system-ui, sans-serif; margin: 0 0 12px; }
+  button { width: 130px; height: 32px; color: #203044; font: inherit; background: #e7f1fb; border: 1px solid #425a77; }
+  p { margin: 8px 0 10px; }
+  #gallery { display: grid; grid-template-columns: repeat(2, 110px); gap: 8px; }
+  #gallery > div { width: 110px; height: 76px; background-color: #e1e8ef; background-size: cover; }
+  #original { background-image: url(canvas-scroll.svg); }
+</style>
+<base href="/fixtures/catalog-theme/">
+<style id="catalog-sheet">
+  #cover { background-image: url(cover.svg); }
+</style>
+</head>
+<body>
+<h1>展品预览</h1>
+<button id="change" type="button">展开详情</button>
+<p id="status" role="status">当前显示封面</p>
+<div id="gallery">
+  <div id="original"></div>
+  <div id="cover"></div>
+  <div id="selection" style="background-image: url(cover.svg)"></div>
+  <div id="detail"></div>
+</div>
+<script>
+  const sheet = document.getElementById("catalog-sheet").sheet;
+  document.getElementById("change").addEventListener("click", () => {
+    document.querySelector("base").href = "/fixtures/";
+    sheet.insertRule("#detail { background-image: url(detail.svg) }", 1);
+    document.getElementById("selection").style.color = "#203044";
+    const preview = document.createElement("style");
+    preview.textContent = "#original { background-image: url(canvas-fixed.svg); }";
+    document.head.appendChild(preview);
+    document.getElementById("status").textContent = "详情和原封面已显示";
+  }, { once: true });
+</script>
+</body>
+</html>

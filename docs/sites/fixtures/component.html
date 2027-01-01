@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>订阅设置</title>
+<style>
+body { margin: 24px; font: 16px/1.5 system-ui, sans-serif; color: #174337; }
+h1 { margin: 0 0 16px; }
+</style>
+<h1>订阅设置</h1>
+<digest-settings id="settings"></digest-settings>
+<p id="status" aria-live="polite">每周</p>
+<script>
+class DigestSettings extends HTMLElement {
+  connectedCallback() {
+    const root = this.attachShadow({ mode: "open" });
+    root.innerHTML = '<button type="button" style="padding:8px 16px">改为每日</button>';
+    root.querySelector("button").addEventListener("click", () => {
+      this.dispatchEvent(new CustomEvent("schedule-change", { detail: "每日", bubbles: true }));
+    });
+  }
+}
+document.addEventListener("schedule-change", event => {
+  document.getElementById("status").textContent = event.detail;
+});
+customElements.define("digest-settings", DigestSettings);
+</script>
+</html>

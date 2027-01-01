@@ -198,12 +198,15 @@ export const BENCHMARK_SELF_TEST_SUBSET: WptSubset = [
   {
     id: "bench/css/transition-duration-number.html",
     capability: "css-transition",
-    run: () => expect(parsed("transition-duration", "0.3") === 0.3, "transition-duration 0.3"),
+    run: () => expect(parsed("transition-duration", "300ms") === "0.3s", "transition-duration 300ms"),
   },
   {
     id: "bench/css/animation-iteration-count-number.html",
     capability: "css-animation",
-    run: () => expect(parsed("animation-iteration-count", "3") === 3, "animation-iteration-count 3"),
+    run: () => {
+      expect(parsed("animation-iteration-count", "3") === "3", "animation-iteration-count 3");
+      expect(parsed("animation-iteration-count", "3,2.5,infinite") === "3, 2.5, infinite", "animation-iteration-count list");
+    },
   },
   {
     id: "bench/css/perspective-length.html",

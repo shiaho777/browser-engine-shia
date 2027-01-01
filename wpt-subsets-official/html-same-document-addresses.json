@@ -1,0 +1,18 @@
+{
+  "name": "official-html-same-document-addresses",
+  "owner": "cli",
+  "root": "html/browsers/history/the-history-interface",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "history_pushstate_url.html",
+    "pushstate-replacestate-empty-string/pushstate-base.html",
+    "pushstate-replacestate-empty-string/pushstate-whitespace.html",
+    "pushstate-replacestate-empty-string/pushstate.html",
+    "pushstate-replacestate-empty-string/replacestate-base.html",
+    "pushstate-replacestate-empty-string/replacestate-whitespace.html",
+    "pushstate-replacestate-empty-string/replacestate.html"
+  ],
+  "baselinePassCount": 7,
+  "minSubtestCount": 7
+}

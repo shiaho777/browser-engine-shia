@@ -1,0 +1,13 @@
+{
+  "name": "official-html-ua-control-resets",
+  "owner": "cascade",
+  "root": "html/rendering/non-replaced-elements/form-controls",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "resets.html"
+  ],
+  "baselinePassCount": 410,
+  "minSubtestCount": 411,
+  "minPassPercent": 99.75
+}

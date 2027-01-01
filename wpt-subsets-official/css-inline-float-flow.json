@@ -1,0 +1,30 @@
+{
+  "name": "official-css-inline-float-flow",
+  "owner": "layout",
+  "root": "css",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "CSS2/floats/computed-float-position-absolute.html",
+    "CSS2/floats/float-in-block-in-inline-position-001.html",
+    "CSS2/floats/remove-float-in-first-line.html",
+    "css-flexbox/flex-baseline-overflow-hidden.html"
+  ],
+  "reftests": [
+    "CSS2/floats/adjoining-floats-dynamic.html",
+    "CSS2/floats/float-in-inline-001.html",
+    "CSS2/floats/float-in-inline-002.html",
+    "CSS2/floats/float-no-content-beside-001.html",
+    "CSS2/floats/floats-placement-006.html",
+    "CSS2/floats/floats-placement-007.html",
+    "CSS2/floats/floats-placement-008.html",
+    "CSS2/floats/remove-block-between-inline-and-float.html",
+    "css-flexbox/baseline-outside-flex-item.html",
+    "css-flexbox/dynamic-baseline-change.html",
+    "css-flexbox/flexbox_inline-float.html",
+    "css-grid/grid-model/grid-inline-float-001.html",
+    "css-grid/grid-model/grid-inline-floats-no-intrude-001.html"
+  ],
+  "baselinePassCount": 23,
+  "minSubtestCount": 27
+}

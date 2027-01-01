@@ -1,0 +1,30 @@
+{
+  "name": "official-css-table-sizing",
+  "owner": "layout",
+  "root": "css",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "css-tables/parsing/border-spacing-valid.html",
+    "css-tables/parsing/border-spacing-invalid.html",
+    "css-tables/parsing/border-spacing-computed.html"
+  ],
+  "reftests": [
+    "CSS2/tables/height-table-cell-001.xht",
+    "CSS2/tables/table-vertical-align-baseline-001.xht",
+    "CSS2/tables/table-vertical-align-baseline-002.xht",
+    "CSS2/tables/table-vertical-align-baseline-003.xht",
+    "CSS2/tables/table-vertical-align-baseline-004.xht",
+    "CSS2/tables/table-vertical-align-baseline-005.xht",
+    "CSS2/tables/table-vertical-align-baseline-006.xht",
+    "CSS2/tables/table-vertical-align-baseline-007.xht",
+    "CSS2/tables/table-vertical-align-baseline-008.xht",
+    "CSS2/tables/table-vertical-align-baseline-009.xht",
+    "css-tables/dynamic-table-cell-height.html",
+    "css-tables/subpixel-table-cell-height-001.html",
+    "css-tables/table-cell-overflow-explicit-height-001.html",
+    "css-tables/table-cell-overflow-explicit-height-002.html"
+  ],
+  "baselinePassCount": 27,
+  "minSubtestCount": 28
+}

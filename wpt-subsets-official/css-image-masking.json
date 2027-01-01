@@ -1,0 +1,21 @@
+{
+  "name": "official-css-image-masking",
+  "owner": "paint",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "files": [],
+  "reftests": [
+    "css/css-masking/mask-image/mask-clip-1.html",
+    "css/css-masking/mask-image/mask-clip-3.html",
+    "css/css-masking/mask-image/mask-image-data-url-image.html",
+    "css/css-masking/mask-image/mask-image-url-image.html",
+    "css/css-masking/mask-image/mask-origin-1.html",
+    "css/css-masking/mask-image/mask-position-1c.html",
+    "css/css-masking/mask-image/mask-repeat-2.html",
+    "css/css-masking/mask-image/mask-repeat-3.html",
+    "css/css-masking/mask-image/mask-size-contain-position-fifty-fifty.html"
+  ],
+  "baselinePassCount": 9,
+  "minSubtestCount": 9,
+  "minPassPercent": 100
+}

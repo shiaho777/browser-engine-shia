@@ -1,0 +1,29 @@
+{
+  "name": "official-internationalization",
+  "owner": "layout",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "files": [],
+  "reftests": [
+    "html/dom/directionality/bdi-element-invalid-dir.html",
+    "html/semantics/text-level-semantics/the-bdi-element/bdi-auto-dir-default.html",
+    "css/css-text/bidi/bidi-lines-001.html",
+    "css/css-text/bidi/bidi-lines-002.html",
+    "html/dom/elements/global-attributes/dir_auto-EN-L.html",
+    "html/dom/elements/global-attributes/dir_auto-EN-R.html",
+    "html/dom/elements/global-attributes/dir_auto-contained-bdi-L.html",
+    "html/dom/elements/global-attributes/dir_auto-contained-bdi-R.html",
+    "css/css-text/text-transform/text-transform-tailoring-001.html",
+    "css/css-text/text-transform/text-transform-tailoring-001a.html",
+    "css/css-text/text-transform/text-transform-tailoring-002.html",
+    "css/css-text/text-transform/text-transform-tailoring-002a.html",
+    "css/css-text/text-transform/text-transform-tailoring-003.html",
+    "css/css-text/text-transform/text-transform-tailoring-004.html",
+    "css/css-text/text-transform/text-transform-tailoring-005.html",
+    "css/css-text/word-break/word-break-keep-all-005.html",
+    "css/css-text/word-break/word-break-keep-all-006.html"
+  ],
+  "baselinePassCount": 15,
+  "minSubtestCount": 17,
+  "minPassPercent": 60
+}

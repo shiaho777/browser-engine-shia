@@ -78,9 +78,16 @@ still works.
 - No `MessageChannel`/`window.postMessage`-port machinery for documents —
   ports exist only as SharedWorker lanes (a `MessageChannel` global is a
   separate feature).
-- No transferables, no nested SharedWorker-spawning-SharedWorker (the
-  worker realm has no `SharedWorker` global), no `name`-only registry
-  lookup APIs.
+- Transferables are forwarded end to end (`postMessage(data, transfer)` in
+  both realms detaches at the call site).
+- Nested `SharedWorker` construction works inside a shared realm: the
+  realm's `new SharedWorker` posts `nestedOpen` to the parent, which owns
+  the registry and brokers lanes (`nestedPost`/`nestedClose`/`nestedMsg`).
+  A nested request for an existing `(url,name)` JOINS the realm the page
+  already holds. Inherited CSP is not re-evaluated inside the worker
+  (only the creating document's `worker-src` gate applies); the worker
+  realm's `location`-relative resolution is respected before brokering.
+- No `name`-only registry lookup APIs.
 - `credentials` option parsed but unused (stack fetches with same-origin
   credentials — spec default — `"include"` divergence undocumented in
   spec terms here).
@@ -90,9 +97,12 @@ still works.
 
 ## Evidence
 
-`shared-worker.test.ts` 8/8 — port round-trip through `onconnect`/
+`shared-worker.test.ts` 11/11 — port round-trip through `onconnect`/
 `ports[0]`; two same-key connects share one realm (sequential counter);
 different `name` isolates; **two sessions + one registry share worker
 state** (the cross-page invariant); unstarted-port queue flush on
 `onmessage`; last-lane teardown evicts the instance; CSP refusal is an
-async error event; `type:"module"` boundary throws.
+async error event; `type:"module"` boundary throws; ArrayBuffer transfer
+detaches the sender and round-trips; a realm spawns a nested
+`SharedWorker` through the broker; a nested request joins the page's
+existing realm and transfers buffers across the hop.

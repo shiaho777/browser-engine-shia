@@ -59,8 +59,20 @@ The JSON schema is intentionally small and stable:
 - maintained WPT subset trace counts
 - deterministic incremental edit-sequence evidence
 - real V8 script-driven DOM mutation evidence
+- mutation-heavy layout replay counts and frame-by-frame PNG comparison
 - resource-loaded page evidence
 - representative real-site smoke evidence
+
+To measure the mutation-heavy layout fixture on your machine, run:
+
+```bash
+npm run benchmark --workspace @browser-engine/benchmark -- --layout-timing
+```
+
+Both live pages run the same text, style, and child-list updates. The
+control expires its layout-subtree cache before each repaint. The command
+reports repaint medians after two warmups and checks fragment geometry and
+PNG bytes. The dashboard carries the boundary counts and matching frames.
 
 ## When To Update Public Evidence
 

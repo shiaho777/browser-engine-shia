@@ -1,0 +1,27 @@
+{
+  "name": "official-html-quirks-line-boxes",
+  "owner": "layout",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "html/syntax/parsing/doctype-system-identifier-distinction.html"
+  ],
+  "reftests": [
+    "css/css-inline/br-font-size.html",
+    "css/css-inline/br-line-height.html",
+    "css/css-inline/br-line-height-inherited-quirks.html",
+    "css/css-inline/br-line-height-shrink-quirks.html",
+    "css/css-inline/br-line-height-shrink.html",
+    "css/css-inline/br-line-height-stretch-quirks.html",
+    "css/css-inline/br-line-height-zero-quirks.html",
+    "css/css-inline/br-line-height-zero.html",
+    "quirks/line-height-in-list-item.html",
+    "quirks/line-height-limited-quirks-mode.html",
+    "quirks/line-height-quirks-mode.html",
+    "quirks/line-height-trailing-collapsable-whitespace.html"
+  ],
+  "baselinePassCount": 18,
+  "minSubtestCount": 18,
+  "minPassPercent": 100
+}

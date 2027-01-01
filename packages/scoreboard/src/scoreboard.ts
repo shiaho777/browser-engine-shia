@@ -40,6 +40,19 @@ export interface CapabilityReport {
   readonly hasPassingReftest: boolean;
 }
 
+/**
+ * Real-site pixel-score evidence (engine vs headless Chrome, visual-diff).
+ * Produced by `tools/site-bench.mjs`; consumed here for public publication.
+ */
+export interface SiteScore {
+  readonly name: string;
+  readonly url: string;
+  /** similarity_score from tools/visual-diff.py (0–100); null on capture error. */
+  readonly score: number | null;
+  readonly targetScore: number;
+  readonly status: "ok" | "regression" | "error";
+}
+
 /** The full, publishable scoreboard snapshot. */
 export interface Scoreboard {
   /** Passing WPT subset tests — the metric numerator (Req 1.1). */
@@ -55,6 +68,8 @@ export interface Scoreboard {
   readonly capabilities: readonly CapabilityReport[];
   /** The underlying WPT run summary the numbers were derived from. */
   readonly wpt: WptRunSummary;
+  /** Real-site pixel scores vs Chrome, when site-bench evidence is supplied. */
+  readonly siteScores?: readonly SiteScore[];
 }
 
 /** Inputs needed to compute a {@link Scoreboard}. */
@@ -71,6 +86,8 @@ export interface ScoreboardInput {
   readonly capabilities: readonly string[];
   /** Passing/failing reftest evidence, contributing to capability status. */
   readonly reftests?: readonly ReftestEvidence[];
+  /** Real-site pixel-score evidence from tools/site-bench.mjs (optional). */
+  readonly siteScores?: readonly SiteScore[];
 }
 
 /**
@@ -136,7 +153,14 @@ export function computeScoreboard(input: ScoreboardInput): Scoreboard {
     wpt.passingCapabilities,
     input.reftests ?? [],
   );
-  return { passCount: wpt.passCount, loc, compatPerLoc, capabilities, wpt };
+  return {
+    passCount: wpt.passCount,
+    loc,
+    compatPerLoc,
+    capabilities,
+    wpt,
+    ...(input.siteScores !== undefined ? { siteScores: input.siteScores } : {}),
+  };
 }
 
 /** Sink that publishes the pass count publicly (Req 10.3); may fail in CI. */

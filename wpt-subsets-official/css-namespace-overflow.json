@@ -1,0 +1,21 @@
+{
+  "name": "official-css-namespace-overflow",
+  "owner": "cascade",
+  "root": "css",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "selectors/nth-of-type-namespace.html",
+    "css-overflow/parsing/overflow-clip-margin.html",
+    "css-overflow/parsing/overflow-clip-margin-computed.html",
+    "css-overflow/overflow-clip-margin-hit-testing.html"
+  ],
+  "reftests": [
+    "css-overflow/overflow-clip-margin-visual-box-and-value.html",
+    "css-ui/appearance-auto-non-html-namespace-001.html",
+    "css-ui/webkit-appearance-auto-non-html-namespace-001.html"
+  ],
+  "baselinePassCount": 61,
+  "minSubtestCount": 61,
+  "minPassPercent": 100
+}

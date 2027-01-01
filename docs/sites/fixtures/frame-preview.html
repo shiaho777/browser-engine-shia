@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>版式预览</title>
+<style>
+body { margin: 0; color: #152538; font: 16px/24px system-ui, sans-serif; }
+main { position: relative; margin: 24px; }
+h1 { margin: 0; font-size: 24px; line-height: 36px; }
+button {
+  position: absolute; left: 0; top: 56px; box-sizing: border-box; width: 112px; height: 32px;
+  appearance: none; border: 1px solid #274e78; border-radius: 4px; background: #f1f6fb;
+  color: #14283b; font: inherit; cursor: pointer;
+}
+iframe {
+  position: absolute; left: 0; top: 106px; display: block; width: 160px; height: 96px;
+  border: 4px solid #274e78; padding: 6px; background: #e7eef7;
+}
+#preview-summary { position: absolute; left: 0; top: 238px; margin: 0; }
+</style>
+<main>
+<h1>版式预览</h1>
+<button type="button" id="widen">加宽预览</button>
+<p id="preview-summary" aria-live="polite">正在加载预览</p>
+<script>
+const summary = document.getElementById("preview-summary");
+addEventListener("message", event => {
+  const frame = document.getElementById("preview-frame");
+  if (event.source !== frame?.contentWindow || !Number.isFinite(event.data.previewWidth)) return;
+  summary.textContent = "预览宽度 " + event.data.previewWidth + " px";
+});
+document.getElementById("widen").addEventListener("click", () => {
+  document.getElementById("preview-frame").style.width = "240px";
+});
+</script>
+<iframe id="preview-frame" title="响应式排版预览" src="/fixtures/frame-preview-content.html"></iframe>
+</main>
+</html>

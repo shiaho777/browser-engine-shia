@@ -1,0 +1,21 @@
+{
+  "name": "official-custom-elements",
+  "owner": "cli",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "upstreamHarness": true,
+  "files": [
+    "custom-elements/CustomElementRegistry.html",
+    "custom-elements/CustomElementRegistry-getName.html",
+    "custom-elements/Document-createElement.html",
+    "custom-elements/HTMLElement-constructor.html",
+    "custom-elements/connected-callbacks.html",
+    "custom-elements/disconnected-callbacks.html",
+    "custom-elements/attribute-changed-callback.html",
+    "custom-elements/upgrading.html",
+    "custom-elements/custom-element-reaction-queue.html",
+    "custom-elements/pseudo-class-defined.html"
+  ],
+  "baselinePassCount": 91,
+  "minSubtestCount": 226
+}

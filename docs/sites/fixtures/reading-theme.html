@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>阅读主题</title>
+<style>
+  html { background: white; color: #192837; font: 14px/24px system-ui, sans-serif; }
+  body { margin: 16px; }
+  h1 { font-size: 20px; line-height: 24px; margin: 0 0 16px; }
+  button { display: block; box-sizing: border-box; width: 112px; height: 34px; background: #e9f1fb;
+    color: #192837; border: 1px solid #344e6d; border-radius: 4px; font: 14px/24px system-ui, sans-serif; }
+  p { margin: 8px 0 12px; }
+  #preview { box-sizing: border-box; width: 240px; height: 116px; padding: 12px;
+    border: 1px solid #8798a9; background: #f0f4f7; }
+</style>
+<h1>阅读主题</h1>
+<button id="next-theme" type="button">切换主题</button>
+<p id="theme-status" role="status">默认主题</p>
+<article id="preview">阅读预览</article>
+<script>
+  const button = document.getElementById("next-theme");
+  const status = document.getElementById("theme-status");
+  const preview = document.getElementById("preview");
+  const style = getComputedStyle(preview);
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  const themes = [
+    ["./reading-warm.css", "224px", "rgb(247, 223, 171)", "暖色主题已应用"],
+    ["./reading-cool.css", "272px", "rgb(198, 225, 247)", "冷色主题已应用"]
+  ];
+  let selection = -1;
+  link.onload = () => {
+    const [, width, background, message] = themes[selection];
+    if (style.width === width && style.backgroundColor === background) status.textContent = message;
+  };
+  link.onerror = () => { status.textContent = "主题加载失败"; };
+  button.addEventListener("click", () => {
+    selection = (selection + 1) % 3;
+    if (selection === themes.length) {
+      link.remove();
+      if (style.width === "240px") status.textContent = "已恢复默认主题";
+      return;
+    }
+    status.textContent = "主题正在加载";
+    link.href = themes[selection][0];
+    if (!link.isConnected) document.head.appendChild(link);
+  });
+</script>

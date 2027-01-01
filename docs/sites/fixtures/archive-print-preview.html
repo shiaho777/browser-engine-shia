@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>开放时间打印预览</title>
+<style>
+  html { background: white; color: #192837; font: 14px/24px system-ui, sans-serif; }
+  body { margin: 16px; }
+  h1 { font-size: 20px; line-height: 24px; margin: 0 0 16px; }
+  button { display: block; box-sizing: border-box; width: 112px; height: 34px; background: #e9f1fb;
+    color: #192837; border: 1px solid #344e6d; border-radius: 4px; font: 14px/24px system-ui, sans-serif; }
+  p { margin: 8px 0 12px; }
+  iframe { display: block; box-sizing: border-box; width: 350px; height: 130px; border: 1px solid #8798a9; }
+</style>
+<h1>开放时间打印预览</h1>
+<button id="prepare" type="button">生成预览</button>
+<p id="preview-status" role="status">等待载入开放时间</p>
+<iframe id="preview" title="开放时间预览" src="/fixtures/archive-hours.html"></iframe>
+<script>
+  const preview = document.getElementById('preview');
+  const status = document.getElementById('preview-status');
+  window.addEventListener('load', () => {
+    if (preview.contentDocument.getElementById('schedule')) status.textContent = '开放时间已载入';
+  });
+  document.getElementById('prepare').addEventListener('click', () => {
+    const target = preview.contentDocument;
+    const schedule = target.getElementById('schedule')?.textContent;
+    if (!schedule) return;
+    target.open();
+    target.write('<!doctype html><title>档案室值班安排</title><style>html{background:#f1f6fb;color:#192837;font:14px/24px system-ui,sans-serif}body{margin:16px}h1{font-size:20px;line-height:24px;margin:0 0 12px}p{margin:0}</style>');
+    target.write('<h1>档案室值班安排</h1><p id="printed"></p>');
+    target.getElementById('printed').textContent = schedule;
+    target.writeln('<script>document.getElementById("printed").setAttribute("data-ready","true")<'+'/script>');
+    target.close();
+    if (target === preview.contentDocument && target.readyState === 'complete' && target.querySelector('#printed[data-ready]')) {
+      status.textContent = '预览已生成';
+    }
+  });
+</script>
+</html>

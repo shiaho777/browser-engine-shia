@@ -1,0 +1,34 @@
+{
+  "name": "official-css-outline",
+  "owner": "paint",
+  "root": "css/css-ui",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "parsing/outline-color-computed.html",
+    "parsing/outline-color-invalid.html",
+    "parsing/outline-color-valid.html",
+    "parsing/outline-invalid.html",
+    "parsing/outline-offset-computed.html",
+    "parsing/outline-offset-invalid.html",
+    "parsing/outline-offset-valid.html",
+    "parsing/outline-shorthand.html",
+    "parsing/outline-style-computed.html",
+    "parsing/outline-style-invalid.html",
+    "parsing/outline-style-valid.html",
+    "parsing/outline-valid.html",
+    "parsing/outline-width-computed.html",
+    "parsing/outline-width-invalid.html",
+    "parsing/outline-width-valid.html"
+  ],
+  "reftests": [
+    "outline-001.html",
+    "outline-002.html",
+    "outline-003.html",
+    "outline-023.html",
+    "outline-dynamic.html",
+    "outline-with-padding-001.html"
+  ],
+  "baselinePassCount": 97,
+  "minSubtestCount": 101
+}

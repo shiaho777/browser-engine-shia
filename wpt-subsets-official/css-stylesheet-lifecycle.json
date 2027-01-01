@@ -1,0 +1,16 @@
+{
+  "name": "official-css-stylesheet-lifecycle",
+  "owner": "css",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "css/cssom/CSSStyleSheet-insertRule-computed.html"
+  ],
+  "reftests": [
+    "html/semantics/document-metadata/the-link-element/stylesheet-with-base.html"
+  ],
+  "baselinePassCount": 2,
+  "minSubtestCount": 2,
+  "minPassPercent": 100
+}

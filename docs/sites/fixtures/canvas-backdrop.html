@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>阅读背景</title>
+<style>
+  html { margin: 8px; font: 14px/24px system-ui, sans-serif; color: #233143; }
+  body { margin: 16px; min-height: 1640px; background: #f0f6fa url(canvas-scroll.svg) 3px 5px repeat; }
+  html.viewport-theme { background: #f6f0e7 url(canvas-fixed.svg) 6px 7px repeat fixed; }
+  html.viewport-theme body { background: none; }
+  #advance, #status { position: fixed; left: 20px; box-sizing: border-box; width: 152px; border-radius: 4px; }
+  #advance { top: 20px; height: 34px; color: #233143; font: 14px/24px system-ui, sans-serif;
+    background: #e7f1fb; border: 1px solid #425a77; }
+  #status { top: 65px; margin: 0; padding: 4px 8px; background: white; }
+</style>
+</head>
+<body>
+<button id="advance" type="button">查看下一段</button>
+<p id="status" role="status">文档背景已加载</p>
+<script>
+  const offsets = [173, 301, 414];
+  const messages = ["文档背景随页滚动", "已启用固定背景", "固定背景保持位置"];
+  let step = 0;
+  document.getElementById("advance").addEventListener("click", () => {
+    if (step === offsets.length) return;
+    if (step === 1) document.documentElement.classList.add("viewport-theme");
+    window.scrollTo(0, offsets[step]);
+    document.getElementById("status").textContent = messages[step];
+    step += 1;
+  });
+</script>
+</body>
+</html>

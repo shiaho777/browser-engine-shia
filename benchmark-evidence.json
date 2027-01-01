@@ -3,16 +3,16 @@
   "generatedBy": "@browser-engine/benchmark",
   "deterministic": true,
   "metrics": {
-    "handWrittenLines": 90624,
-    "generatedLines": 7379,
-    "testLines": 43853,
-    "totalLines": 141856,
-    "cssPropertyCount": 350,
+    "handWrittenLines": 116639,
+    "generatedLines": 25837,
+    "testLines": 56195,
+    "totalLines": 198671,
+    "cssPropertyCount": 361,
     "domMemberCount": 552,
-    "platformFeatureCount": 902,
+    "platformFeatureCount": 913,
     "wptPassCount": 45,
-    "compatPerLoc": 0.0004965572033898305,
-    "mechanismDensity": 9.95321327683616,
+    "compatPerLoc": 0.00038580577679849795,
+    "mechanismDensity": 7.827570538156191,
     "executionEvidence": {
       "subsetCount": 8,
       "files": 114,
@@ -20,11 +20,11 @@
       "passed": 2519,
       "failed": 0,
       "errored": 0,
-      "queryCalls": 17288,
-      "recomputes": 3881,
-      "cacheHits": 13407,
-      "verifiedCacheHits": 23,
-      "dependencyReads": 1944545,
+      "queryCalls": 15455,
+      "recomputes": 3862,
+      "cacheHits": 11593,
+      "verifiedCacheHits": 36,
+      "dependencyReads": 218786,
       "tracedStages": [
         "qFineComputed",
         "qFineLayout",
@@ -45,11 +45,11 @@
         "steps": [
           {
             "name": "prime",
-            "queryCalls": 924,
+            "queryCalls": 796,
             "recomputes": 172,
-            "cacheHits": 752,
+            "cacheHits": 624,
             "verifiedCacheHits": 0,
-            "dependencyReads": 96136,
+            "dependencyReads": 11400,
             "tracedStages": [
               "qFineComputed",
               "qFineLayout",
@@ -61,11 +61,11 @@
           },
           {
             "name": "paint-only-edit",
-            "queryCalls": 926,
-            "recomputes": 5,
-            "cacheHits": 921,
-            "verifiedCacheHits": 167,
-            "dependencyReads": 97302,
+            "queryCalls": 798,
+            "recomputes": 4,
+            "cacheHits": 794,
+            "verifiedCacheHits": 168,
+            "dependencyReads": 11586,
             "tracedStages": [
               "qFineComputed",
               "qFineLayout",
@@ -77,11 +77,11 @@
           },
           {
             "name": "layout-affecting-edit",
-            "queryCalls": 1147,
-            "recomputes": 6,
-            "cacheHits": 1141,
-            "verifiedCacheHits": 166,
-            "dependencyReads": 97523,
+            "queryCalls": 823,
+            "recomputes": 5,
+            "cacheHits": 818,
+            "verifiedCacheHits": 167,
+            "dependencyReads": 11611,
             "tracedStages": [
               "qFineComputed",
               "qFineLayout",
@@ -97,18 +97,18 @@
             "recomputes": 0,
             "cacheHits": 2,
             "verifiedCacheHits": 0,
-            "dependencyReads": 862,
+            "dependencyReads": 806,
             "tracedStages": [
               "qFinePaint",
               "qFineSheets"
             ]
           }
         ],
-        "queryCalls": 2999,
-        "recomputes": 183,
-        "cacheHits": 2816,
-        "verifiedCacheHits": 333,
-        "dependencyReads": 291823,
+        "queryCalls": 2419,
+        "recomputes": 181,
+        "cacheHits": 2238,
+        "verifiedCacheHits": 335,
+        "dependencyReads": 35403,
         "tracedStages": [
           "qFineComputed",
           "qFineLayout",
@@ -131,11 +131,11 @@
           {
             "name": "prime",
             "mutations": 0,
-            "queryCalls": 66,
+            "queryCalls": 55,
             "recomputes": 16,
-            "cacheHits": 50,
+            "cacheHits": 39,
             "verifiedCacheHits": 0,
-            "dependencyReads": 3940,
+            "dependencyReads": 636,
             "tracedStages": [
               "qFineComputed",
               "qFineLayout",
@@ -148,11 +148,11 @@
           {
             "name": "script-paint-only",
             "mutations": 1,
-            "queryCalls": 68,
-            "recomputes": 5,
-            "cacheHits": 63,
-            "verifiedCacheHits": 11,
-            "dependencyReads": 4248,
+            "queryCalls": 57,
+            "recomputes": 4,
+            "cacheHits": 53,
+            "verifiedCacheHits": 12,
+            "dependencyReads": 666,
             "tracedStages": [
               "qFineComputed",
               "qFineLayout",
@@ -165,11 +165,11 @@
           {
             "name": "script-layout-edit",
             "mutations": 1,
-            "queryCalls": 88,
-            "recomputes": 6,
-            "cacheHits": 82,
-            "verifiedCacheHits": 10,
-            "dependencyReads": 4290,
+            "queryCalls": 62,
+            "recomputes": 5,
+            "cacheHits": 57,
+            "verifiedCacheHits": 11,
+            "dependencyReads": 671,
             "tracedStages": [
               "qFineComputed",
               "qFineLayout",
@@ -182,11 +182,11 @@
           {
             "name": "script-append-child",
             "mutations": 4,
-            "queryCalls": 87,
+            "queryCalls": 68,
             "recomputes": 8,
-            "cacheHits": 79,
+            "cacheHits": 60,
             "verifiedCacheHits": 10,
-            "dependencyReads": 5226,
+            "dependencyReads": 778,
             "tracedStages": [
               "qFineComputed",
               "qFineLayout",
@@ -197,11 +197,11 @@
             ]
           }
         ],
-        "queryCalls": 309,
-        "recomputes": 35,
-        "cacheHits": 274,
-        "verifiedCacheHits": 31,
-        "dependencyReads": 17704,
+        "queryCalls": 242,
+        "recomputes": 33,
+        "cacheHits": 209,
+        "verifiedCacheHits": 33,
+        "dependencyReads": 2751,
         "tracedStages": [
           "qFineComputed",
           "qFineLayout",
@@ -212,19 +212,21 @@
         ]
       },
       "subtreeReuse": {
-        "scenario": "120 overflow:hidden panels; text edit inside one panel",
-        "documentNodes": 2766,
-        "boundaryHits": 120,
-        "boundaryMisses": 601,
-        "boundaryStores": 601,
-        "bypassed": 0,
-        "replayCorrect": true
+        "scenario": "120 cards; 12 text, style and child-list updates per batch",
+        "documentNodes": 2841,
+        "rounds": 7,
+        "mutations": 406,
+        "boundaryHits": 2109,
+        "boundaryMisses": 2576,
+        "fullLayoutMisses": 5111,
+        "replayCorrect": true,
+        "matchingFrames": 7
       },
       "paintDamage": {
         "scenario": "120 static panels; text edit inside one div",
-        "unchangedCommands": 56,
+        "unchangedCommands": 40,
         "changedCommands": 2,
-        "damageAreaPx2": 5324.8,
+        "damageAreaPx2": 8519.68,
         "viewportAreaPx2": 172800,
         "repaired": true,
         "identicalNoop": true
@@ -2010,8 +2012,8 @@
     {
       "id": "hand-written-surface",
       "label": "Hand-written surface (smaller = more readable)",
-      "ourValue": 90624,
-      "ourDisplay": "90,624 lines",
+      "ourValue": 116639,
+      "ourDisplay": "116,639 lines",
       "competitor": {
         "engine": "Chromium / Chrome",
         "metric": "hand-written-lines",
@@ -2024,13 +2026,13 @@
         "confidence": "cited"
       },
       "verdict": "WIN",
-      "rationale": "Our hand-written surface is ~397× smaller than Chromium's cited ~36,000,000 lines — one person can read it front to back. (Honest caveat: smaller surface buys readability, not feature parity.)"
+      "rationale": "Our hand-written surface is ~309× smaller than Chromium's cited ~36,000,000 lines — one person can read it front to back. (Honest caveat: smaller surface buys readability, not feature parity.)"
     },
     {
       "id": "compat-per-loc",
       "label": "compat-per-LOC (North Star)",
-      "ourValue": 0.0004965572033898305,
-      "ourDisplay": "0.0005 passes/line",
+      "ourValue": 0.00038580577679849795,
+      "ourDisplay": "0.0004 passes/line",
       "competitor": {
         "engine": "Chromium / Chrome",
         "metric": "compat-per-loc",
@@ -2048,17 +2050,17 @@
     {
       "id": "mechanism-density",
       "label": "mechanism-density (features per 1k hand-written lines)",
-      "ourValue": 9.95321327683616,
-      "ourDisplay": "9.95 features/kloc",
+      "ourValue": 7.827570538156191,
+      "ourDisplay": "7.83 features/kloc",
       "competitor": null,
       "verdict": "WIN",
-      "rationale": "902 platform features (CSS properties + DOM members) over 90,624 hand-written lines = 9.95 features / 1k lines. Platform-as-Data makes coverage grow per data row, not per hand-written line — the mechanism advantage Chromium's hand-rolled surface cannot match."
+      "rationale": "913 platform features (CSS properties + DOM members) over 116,639 hand-written lines = 7.83 features / 1k lines. Platform-as-Data makes coverage grow per data row, not per hand-written line — the mechanism advantage Chromium's hand-rolled surface cannot match."
     },
     {
       "id": "css-coverage",
       "label": "CSS-property coverage (raw count)",
-      "ourValue": 350,
-      "ourDisplay": "350 properties",
+      "ourValue": 361,
+      "ourDisplay": "361 properties",
       "competitor": {
         "engine": "CSS specifications (proxy for Chromium coverage)",
         "metric": "css-property-count",
@@ -2071,7 +2073,7 @@
         "confidence": "order-of-magnitude"
       },
       "verdict": "GAP",
-      "rationale": "We implement 350 curated properties vs the several-hundred-property long tail Chromium covers. This is the honest breadth gap — closed one data row at a time (Platform-as-Data), not by hand-writing each."
+      "rationale": "We implement 361 curated properties vs the several-hundred-property long tail Chromium covers. This is the honest breadth gap — closed one data row at a time (Platform-as-Data), not by hand-writing each."
     },
     {
       "id": "raw-interop",

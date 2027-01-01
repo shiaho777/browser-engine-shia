@@ -1,0 +1,40 @@
+{
+  "name": "official-css-scroll-into-view",
+  "owner": "cssom-view",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "css/cssom-view/scroll-behavior-scrollintoview-nested.html",
+    "css/cssom-view/scrollIntoView-container.html",
+    "css/cssom-view/scrollIntoView-horizontal-partially-visible.html",
+    "css/cssom-view/scrollIntoView-horizontal-tb-writing-mode-and-rtl-direction.html",
+    "css/cssom-view/scrollIntoView-horizontal-tb-writing-mode.html",
+    "css/cssom-view/scrollIntoView-inline-image.html",
+    "css/cssom-view/scrollIntoView-multiple-nested.html",
+    "css/cssom-view/scrollIntoView-multiple.html",
+    "css/cssom-view/scrollIntoView-nearest-oversized-element.html",
+    "css/cssom-view/scrollIntoView-nearest-visible-element.html",
+    "css/cssom-view/scrollIntoView-root-overflow-clip.html",
+    "css/cssom-view/scrollIntoView-scrollMargin.html",
+    "css/cssom-view/scrollIntoView-scrollPadding.html",
+    "css/cssom-view/scrollIntoView-scrolling-box-with-large-border.html",
+    "css/cssom-view/scrollIntoView-scrolling-container.html",
+    "css/cssom-view/scrollIntoView-shadow.html",
+    "css/cssom-view/scrollIntoView-sideways-lr-writing-mode-and-rtl-direction.html",
+    "css/cssom-view/scrollIntoView-sideways-lr-writing-mode.html",
+    "css/cssom-view/scrollIntoView-sideways-rl-writing-mode-and-rtl-direction.html",
+    "css/cssom-view/scrollIntoView-sideways-rl-writing-mode.html",
+    "css/cssom-view/scrollIntoView-smooth.html",
+    "css/cssom-view/scrollIntoView-vertical-lr-writing-mode-and-rtl-direction.html",
+    "css/cssom-view/scrollIntoView-vertical-lr-writing-mode.html",
+    "css/cssom-view/scrollIntoView-vertical-rl-writing-mode.html",
+    "html/semantics/embedded-content/the-img-element/image-loading-lazy-srcset.html"
+  ],
+  "reftests": [
+    "css/cssom-view/scrollIntoView-should-treat-slot-as-scroll-container.html"
+  ],
+  "baselinePassCount": 117,
+  "minSubtestCount": 117,
+  "minPassPercent": 100
+}

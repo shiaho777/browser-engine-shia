@@ -1,0 +1,18 @@
+{
+  "name": "official-html-microtask-checkpoints",
+  "owner": "html",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "html/webappapis/microtask-queuing/queue-microtask-exceptions.any.js",
+    "html/webappapis/microtask-queuing/queue-microtask.any.js",
+    "html/webappapis/microtask-queuing/queue-microtask.window.js",
+    "html/webappapis/scripting/event-loops/microtask_after_raf.html",
+    "html/webappapis/scripting/event-loops/microtask_after_script.html",
+    "html/webappapis/scripting/event-loops/task_microtask_ordering.html"
+  ],
+  "baselinePassCount": 12,
+  "minSubtestCount": 12,
+  "minPassPercent": 100
+}

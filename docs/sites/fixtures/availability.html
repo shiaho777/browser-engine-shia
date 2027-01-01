@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>到货提醒</title>
+<style>
+  html { background: white; color: #192837; font: 14px/20px system-ui, sans-serif; }
+  body { margin: 16px; }
+  h1 { font-size: 20px; line-height: 24px; margin: 0 0 16px; }
+  form { box-sizing: border-box; width: 350px; padding: 12px; border: 1px solid #8798a9; }
+  label { display: block; box-sizing: border-box; padding-left: 24px; position: relative; height: 30px; line-height: 30px; }
+  input { position: absolute; top: 8px; left: 0; margin: 0; width: 14px; height: 14px; }
+  button { display: block; box-sizing: border-box; margin-top: 12px; width: 100px; height: 34px;
+    background: #e9f1fb; color: #192837; border: 1px solid #344e6d; border-radius: 4px; font: 14px/20px system-ui, sans-serif; }
+  p { margin: 12px 0 0; }
+</style>
+<main>
+  <h1>到货提醒</h1>
+  <form action="/fixtures/availability-confirmed.html" method="get">
+    <label><input id="notify" type="checkbox" name="notify" value="1" aria-describedby="notice" required>我确认订阅到货提醒</label>
+    <button id="submit" type="submit">提交</button>
+    <p id="notice" role="status">等待确认</p>
+  </form>
+</main>
+<script>
+  const notify = document.getElementById("notify");
+  const notice = document.getElementById("notice");
+  notify.addEventListener("invalid", (event) => {
+    event.preventDefault();
+    notice.textContent = "请先确认订阅";
+    notify.setAttribute("aria-invalid", "true");
+  });
+  notify.addEventListener("change", () => {
+    notify.removeAttribute("aria-invalid");
+    notice.textContent = notify.checked ? "已确认，可以提交" : "等待确认";
+  });
+</script>
+</html>

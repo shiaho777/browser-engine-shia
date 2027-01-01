@@ -1,0 +1,20 @@
+{
+  "name": "official-html-linked-stylesheets",
+  "owner": "html",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "html/semantics/document-metadata/the-link-element/link-stylesheet-error-status-fires-error.html",
+    "html/semantics/document-metadata/the-link-element/stylesheet-appropriate-time-to-obtain.html",
+    "html/semantics/document-metadata/the-link-element/stylesheet-media-change-no-fetch.html",
+    "html/semantics/document-metadata/the-link-element/stylesheet-not-removed-until-next-stylesheet-loads.html"
+  ],
+  "reftests": [
+    "html/semantics/document-metadata/the-link-element/stylesheet-change-href.html",
+    "html/semantics/document-metadata/the-link-element/stylesheet-remove-href.html"
+  ],
+  "baselinePassCount": 9,
+  "minSubtestCount": 9,
+  "minPassPercent": 100
+}

@@ -1,0 +1,16 @@
+{
+  "name": "official-css-url-resolution",
+  "owner": "cascade",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "css/css-values/urls/resolve-relative-to-stylesheet.html"
+  ],
+  "reftests": [
+    "css/css-images/image-set/image-set-empty-url-rendering.html"
+  ],
+  "baselinePassCount": 4,
+  "minSubtestCount": 4,
+  "minPassPercent": 100
+}

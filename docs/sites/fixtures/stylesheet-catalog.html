@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<base href="/fixtures/">
+<title>商品样式</title>
+<style>
+  html { background: white; color: #1b3044; font: 14px/24px system-ui, sans-serif; }
+  body { margin: 16px; }
+  h1 { margin: 0 0 16px; font-size: 20px; line-height: 24px; }
+  button { display: block; box-sizing: border-box; width: 112px; height: 34px; background: #e9f1fb;
+    color: #1b3044; border: 1px solid #344e6d; border-radius: 4px; font: 14px/24px system-ui, sans-serif; }
+  p { margin: 8px 0 12px; }
+  #cover, #detail { width: 220px; height: 80px; }
+  #detail { margin-top: 8px; }
+</style>
+<script>
+  function themeReady() {
+    const cover = document.getElementById("cover");
+    const expected = new URL("catalog-theme/cover.svg", document.baseURI).href;
+    if (getComputedStyle(cover).backgroundImage === 'url("' + expected + '")') {
+      document.getElementById("status").textContent = "商品封面已就绪";
+    }
+  }
+</script>
+<link id="theme" rel="stylesheet" href="catalog-theme.css" onload="themeReady()">
+</head>
+<body>
+<h1>商品样式</h1>
+<button id="open" type="button">查看详情</button>
+<p id="status" role="status">正在加载商品</p>
+<div id="cover" role="img" aria-label="商品封面"></div>
+<div id="detail" role="img" aria-label="商品细节" hidden></div>
+<script>
+  const button = document.getElementById("open");
+  const detail = document.getElementById("detail");
+  const status = document.getElementById("status");
+  button.addEventListener("click", () => {
+    detail.hidden = false;
+    const expected = new URL("catalog-theme/detail.svg", document.baseURI).href;
+    if (getComputedStyle(detail).backgroundImage === 'url("' + expected + '")') {
+      status.textContent = "商品详情已打开";
+    }
+  });
+</script>
+</body>
+</html>

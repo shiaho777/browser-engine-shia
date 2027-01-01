@@ -83,12 +83,13 @@ reaching the shaper.
 2. **Thai/Lao/Khmer/Myanmar have no dictionary iterator** — `SA` text keeps
    word-level breaking (the honest fallback; ICU/dictionary data is a
    follow-up, not a stub).
-3. `line-break: strict` resolves to the `normal` ruleset — our subset has no
-   looser rules to tighten (strict additionally forbids breaks before small
-   kana, which `normal` already does here).
-4. `RI` stays unconditionally paired — the real rule alternates per RI
-   count; emoji-ZWJ sequences are not modeled (ZWJ is stripped as `BN`).
-5. `hyphens: auto` ≡ `manual` — no language dictionaries yet; `none`
+3. `line-break: strict` additionally forbids breaks before the line-start
+   prohibitions (prolonged sound mark, iteration marks, spacing voiced marks,
+   middle dot) on top of the `normal` ruleset.
+4. `RI` pairs split between flags (GB12/GB13); emoji-ZWJ sequences stay one
+   unit and the joiner survives to the shaper.
+5. `hyphens: auto` uses the generated en-US TeX pattern table for English
+   (`lang`/`xml:lang` tags); other languages keep `manual` behaviour. `none`
    suppresses the break and the char (per spec it's invisible either way).
 6. A soft-hyphen break between two *different* text members drops the hyphen
    glyph (the `shyAfter` flag lives on the owning member's last unit).

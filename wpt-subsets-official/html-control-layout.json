@@ -1,0 +1,20 @@
+{
+  "name": "official-html-control-layout",
+  "owner": "layout",
+  "root": "html/rendering",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "browserHarness": true,
+  "files": [
+    "widgets/input-text-size.html",
+    "widgets/text-control-client-width.html"
+  ],
+  "reftests": [
+    "non-replaced-elements/form-controls/input-line-height.html",
+    "non-replaced-elements/form-controls/input-placeholder-line-height.html",
+    "non-replaced-elements/form-controls/select-sizing-001.html",
+    "non-replaced-elements/form-controls/text-transform.html"
+  ],
+  "baselinePassCount": 11,
+  "minSubtestCount": 11,
+  "minPassPercent": 100
+}

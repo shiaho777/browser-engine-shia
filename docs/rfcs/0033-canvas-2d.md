@@ -75,14 +75,16 @@ generator`; non-parsing values are ignored per spec). Element wiring:
   *and* `setAttribute("width"|"height")` both resize through
   `engine.resize(w,h)` → `reset()` (HTML §"set bitmap dimensions"). The
   defaults reflect as `300`/`150`.
-- `toDataURL()` → real `encodeSurfaceToPng` bytes → base64 (PNG only —
-  jpeg/webp is a documented boundary; cold CanvasKit → the 1×1 fallback
-  the stub used, which is also the spec's zero-size behavior).
+- `toDataURL()` → PNG via the Node encoder, JPEG via jpeg-js, WebP via
+  CanvasKit when warm; base64 with the bytes' actual MIME type (an
+  unsupported/failed format falls back to PNG; cold CanvasKit → the 1×1
+  fallback the stub used, which is also the spec's zero-size behavior).
 - `toBlob(cb)` delivers a real `{type,size,arrayBuffer}` payload — never
   `null` when a bitmap exists.
 - `OffscreenCanvas` constructs a detached engine; `getContext("2d")` works
   identically; `width`/`height` setters resize the backing bitmap.
-  `transferToImageBitmap`/`convertToBlob` are honest absences.
+  `transferToImageBitmap()` returns a real `ImageBitmap` and clears the
+  backing bitmap; `convertToBlob` is still absent.
 - `Path2D` is a sandbox global; `new Path2D(other)`/`new Path2D(dString)`
   clone/parse where supported.
 - **`ctx.canvas` returns the element wrapper** (`canvasRef`), and the
@@ -158,25 +160,28 @@ boot — `onAfterClassic` never fires on the `runScripts:false` path.)
 
 ## Honest boundaries
 
-1. **`toDataURL`/`toBlob` are PNG-only** — `"image/jpeg"`/`"image/webp"`
-   MIME arguments are accepted but ignored (the repo encoder emits PNG).
-   CanvasKit-cold calls return the spec's 1×1 transparent PNG.
+1. **WebP needs warm CanvasKit** — the encoder is CanvasKit's; a cold
+   process falls back to PNG. JPEG is pure JS (jpeg-js) and always works.
+   `OffscreenCanvas.convertToBlob` is not implemented.
 2. **`{alpha:false}`** (opaque canvas) binds at first `getContext` on
    `<canvas>`; `OffscreenCanvas`'s options argument is accepted but the
    alpha knob is not yet honored there.
 3. **Cold-CanvasKit degradation**: until the WASM module settles, the
-   engine records ops but `rasterize()`/`getImageData`/`toDataURL` yield
-   `undefined`/fallback — construction kicks `loadCanvasKit()` early so
-   steady-state code never sees it; hit-testing falls back to JS-flattened
-   geometry.
-4. **No `ImageBitmap`/`transferToImageBitmap`/`convertToBlob`**, no
-   `drawImage` from `HTMLVideoElement`/`SVGImageElement`/`ImageBitmap`
-   sources — `CanvasImageSource` admits canvas elements, OffscreenCanvas,
-   `<img>` (decoded), and `ImageData`-shaped sources only.
-5. **`filter`, `letterSpacing`, `wordSpacing`, `textRendering`, lang/
-   direction-affecting font features** are parsed-and-stored fields, not
-   rasterized effects; shadows use CanvasKit's `Shadow` flags only for
-   blur+offset+color (no spread/inset semantics).
+   engine reports correctly-sized transparent pixels (never `undefined` or
+   1×1), and the first call after warm rasterizes the recorded ops; the
+   constructor kicks `loadCanvasKit()` early so steady-state code never sees
+   the cold path. Hit-testing falls back to JS-flattened geometry.
+4. **`ImageBitmap` is same-realm and limited**: `createImageBitmap` accepts a
+   canvas/OffscreenCanvas/`<img>`/ImageData source; a cross-origin `<img>` or
+   tainted canvas rejects with `SecurityError`. Blob sources, resize options,
+   and `transferFromImageBitmap` are absent. `drawImage(<video>)` blits the
+   media engine's current frame; `SVGImageElement` is not a source (SVG
+   rendering is the repository's global `先不做` boundary).
+5. **`ctx.filter` rasterizes `blur()` only** — other filter functions are
+   accepted by the setter but no-op; shadows use CanvasKit's `Shadow` flags
+   only for blur+offset+color (no spread/inset semantics). `ctx.direction`
+   drives text alignment (`start`/`end`) and RTL glyph order; the
+   `letterSpacing`/`wordSpacing`/`textRendering` properties are not exposed.
 6. `strokeText` uses the paint stroke pass — text-stroke-specific paint
    order is approximated, not full glyph-outline stroking.
 7. **Pixel format is straight-alpha RGBA8888** end to end; `putImageData`

@@ -46,27 +46,58 @@ its own subtree plus the incoming containing sizes — when it:
 
 - establishes a BFC (`establishesBfc`: floats, abs/fixed, non-visible
   overflow, `display:flow-root`, `inline-block`), or
-- is a flex/grid/table/multicol/ruby container or a replaced element, or
+- is a flex/grid/table/multicol/ruby container or a replaced element,
 - is a flex/grid **item** (Flexbox §4 / Grid §3.4: items are independent
-  formatting contexts — outside floats and margins never reach in).
+  formatting contexts — outside floats and margins never reach in), or
+- is an **ordinary in-flow block whose internal layout cannot see outside
+  state**: static position, no float, no floats anywhere in the shared BFC,
+  no escaping float in its subtree, and top AND bottom border/padding
+  barriers so margins cannot collapse across the box. Padded cards/panels are
+  therefore replayable; bare blocks still re-lay out.
 
-On produce, the fragments emitted inside the call (`fragMark..nextId`) plus
-the returned (unregistered, pre-placement) root are stored under the node's
-`NodeId` keyed by `{width, containingHeight, forceContentHeight,
-forcedContentWidth, epoch}`. On a hit the entry replays: every recorded
-fragment is cloned under a FRESH `FragmentId` (`children` remapped), so the
-emitted tree keeps unique ids and stays frozen. The root is NOT registered —
-the parent's placement pass offsets and registers it exactly like a freshly
-produced fragment, so a clean subtree can land at new coordinates for free
-(this is what makes reparented/floating panels reusable).
+On produce, the subtree's descendants are collected by WALKING the produced
+fragment (a nested replay contributes cached ids below the allocation
+range) and stored with the returned (unregistered, pre-placement) root under
+the node's `NodeId`, keyed by `{width, containingHeight,
+forceContentHeight, forcedContentWidth, epoch}`.
+
+On a hit the entry replays **without cloning**: the cached frozen
+`Fragment` objects are re-registered under their existing ids. A per-store
+`nextId` high-water mark makes new allocations start above every cached id,
+so a replayed id can never collide with a freshly produced one. Replay
+rejects the entry (falling back to real layout) if any cached id is already
+live in the current tree — a node laid out twice would otherwise create a
+DAG instead of a tree. The root itself is NOT registered — the parent's
+placement pass offsets and registers it with a fresh id, so a clean subtree
+can land at new coordinates for free.
 
 **Never cached:** subtrees that pushed out-of-flow requests to an ancestor
 frame (their static positions are external inputs the replay cannot
 reproduce) — detected by diffing the abs-stack's top frame across the call;
 subtrees laid out inside a measurement probe (`probeDepth > 0`); nodes inside
 a virtual writing-mode space; `display:none`; and anything non-boundary —
-plain in-flow blocks always re-lay out because sibling floats and margin
-collapse reach inside them.
+bare in-flow blocks re-lay out because sibling floats and margin collapse
+reach inside them.
+
+### Cross-render style memo
+
+`createComputedStyleResolver` accepts a caller-owned
+`Map<NodeId, ComputedStyle>`. `app/page.ts` keeps it on `PageState.styleMemo`
+with a key fingerprint (sheet rule/selector/declaration counts + viewport
+size). On a repaint:
+
+- no incremental damage store, a key mismatch, `damage.global`, or an author
+  sheet containing structural/sibling selectors (`:first-child`, `:nth-*`,
+  `:has`, `+`/`~`, …) together with any damage → a fresh map;
+- otherwise entries survive only when `incremental.clean(id)` holds and the
+  node is still in the DOM.
+
+Clean nodes therefore return the SAME frozen `ComputedStyle` object across
+renders; content-dirty subtrees and their inherited descendants are
+recomputed. `:not([attr])` alone is not treated as structural (the attribute
+change dirties the node itself), but a structural pseudo inside `:not(...)`
+still triggers the conservative path. Fast-scroll repaints have no damage
+oracle, so they start a fresh style memo.
 
 ### Epoch
 
@@ -89,29 +120,32 @@ under another epoch are ignored.
 
 ## Verification
 
-- `packages/layout/src/incremental.test.ts` (9): clean-BFC replay ≡
+- `packages/layout/src/incremental.test.ts` (11): clean-BFC replay ≡
   cache-free geometry; fresh-id replay (no collisions); OOF-leak subtree
-  never cached; non-boundary blocks never cached; width/epoch invalidation;
+  never cached; bare non-boundary blocks never cached; padded plain blocks
+  replay; escaping floats disable plain-block reuse; width/epoch invalidation;
   flex-item boundaries; repositioned-parent replay; frozen text-run shared.
 - `packages/app/src/incremental-layout.test.ts` (4): guest `textContent`
   edit → repaint hits ≥1 boundary AND the page PNG is **byte-identical to a
   fresh full load of the mutated document**; deep attribute edit taints only
   its subtree; scrollY change bumps the epoch; inserted `<style>` sets
   `global`.
-- `packages/benchmark` `subtreeReuse` evidence: 120 `overflow:hidden` panels
-  (1806 nodes) — one text edit replays all 119 undamaged panels
-  (`boundaryHits`), `replayCorrect` checks the warm tree against an all-miss
-  control relayout of the same document state.
+- `packages/benchmark` `subtreeReuse` drives 120 cards in two live pages
+  through identical batches of text, style, and child-list mutations. The
+  control expires cached boundaries before each repaint. The evidence
+  reports boundary recomputations, geometry equality, and matching PNG
+  frames. The layout-timing command measures repaint medians after warmup.
 
 ## Honest boundaries
 
-- **Reuse ≈ clone cost**: replay re-allocates fragment objects (fresh ids).
-  On shallow subtrees warm vs cold layout time is roughly parity; the win
-  scales with per-subtree produce cost (shaping, deep nesting) minus clone
-  cost. The benchmark records both numbers — it does not claim a wall-clock
-  win where none was measured.
-- Non-boundary nodes (plain in-flow blocks) still re-lay out — most real
-  block content is in-flow, so a mutation near the top still re-walks much
+- **Replay is allocation-free for descendants** (cached frozen objects are
+  re-registered under their ids); only each replayed subtree root is a fresh
+  object. Fragment ids are monotonic across a store's lifetime — long
+  sessions grow the number, which is harmless but no longer starts at 0.
+  Cached subtrees pin their fragment objects until the entry is replaced.
+- Non-boundary nodes (bare in-flow blocks without isolation barriers) still
+  re-lay out — most block content is in-flow, so a mutation near the top
+  still re-walks much
   of the document. Damage narrows *boundary work*, not the outer walk.
 - Reuse is conservative: content-dirty ancestors, sibling-restyle selectors,
   OOF leaks, probes, and virtual writing modes all fall back to re-layout.

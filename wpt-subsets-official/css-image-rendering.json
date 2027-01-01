@@ -1,0 +1,14 @@
+{
+  "name": "official-css-image-rendering",
+  "owner": "paint",
+  "root": ".",
+  "pinnedCommit": "55297a88972b2a9e9f99f14025586cc7f1d57e6f",
+  "files": [],
+  "reftests": [
+    "css/css-images/image-rendering-mixed-scaled.html",
+    "css/css-images/image-rendering-border-image.html"
+  ],
+  "baselinePassCount": 2,
+  "minSubtestCount": 2,
+  "minPassPercent": 100
+}
