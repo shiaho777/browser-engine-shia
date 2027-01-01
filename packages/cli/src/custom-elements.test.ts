@@ -231,9 +231,38 @@ void test("customElements: `:defined` — defined CE matches, undefined CE does 
     __r = log;
     `,
   );
-  // x-undef is the only non-:defined element — builtins (html/head/body/em),
-  // the defined CE, and the is=customized span all match.
-  assert.equal(out, JSON.stringify(["def:true", "undef:false", "builtin:true", "is-defined:true", "undef-count:0", "notdef-count:1"]));
+  // x-def is autonomous, so `span is=x-def` is not that definition. x-undef
+  // and that span are the only non-:defined elements.
+  assert.equal(out, JSON.stringify(["def:true", "undef:false", "builtin:true", "is-defined:false", "undef-count:0", "notdef-count:2"]));
+});
+
+void test("customElements: :defined matches is= only when extends is the host tag", () => {
+  const out = run(
+    new FineSession(
+      "<html><head><style>" +
+        "button:defined { color: rgb(0, 128, 0) }" +
+        "span:defined { color: rgb(0, 0, 128) }" +
+        "</style></head><body>" +
+        '<button id="ok" is="x-button"></button>' +
+        '<span id="no" is="x-button"></span>' +
+        '<span id="plain"></span>' +
+        "</body></html>",
+    ),
+    `
+    class XButton extends HTMLButtonElement {}
+    customElements.define("x-button", XButton, { extends: "button" });
+    const m = (id) => document.getElementById(id).matches(":defined");
+    const color = (id) => getComputedStyle(document.getElementById(id)).color;
+    __r = [m("ok"), m("no"), m("plain"), color("ok"), color("no"), color("plain")];
+    `,
+  );
+  const rows = JSON.parse(out) as unknown[];
+  assert.equal(rows[0], true);
+  assert.equal(rows[1], false);
+  assert.equal(rows[2], true);
+  assert.equal(rows[3], "rgb(0, 128, 0)");
+  assert.notEqual(rows[4], "rgb(0, 0, 128)");
+  assert.equal(rows[5], "rgb(0, 0, 128)");
 });
 
 void test("customElements: customized built-in via `{ extends }` + `is=` attr on createElement", () => {
@@ -281,6 +310,185 @@ void test("customElements: `new XFoo()` / `new HTMLElement()` remain illegal; up
   );
 });
 
+void test("customElements: a queued connectedCallback runs before a later reaction in the same checkpoint", () => {
+  const out = run(
+    new FineSession(DOC),
+    `
+    const log = [];
+    class ParentElement extends HTMLElement {
+      connectedCallback() {
+        log.push("begin");
+        this.firstChild.remove();
+        log.push("end");
+      }
+    }
+    class ChildElement extends HTMLElement {
+      connectedCallback() { log.push("connected"); }
+      disconnectedCallback() { log.push("disconnected"); }
+    }
+    customElements.define("parent-element", ParentElement);
+    customElements.define("child-element", ChildElement);
+    const parent = document.createElement("parent-element");
+    const child = document.createElement("child-element");
+    parent.appendChild(child);
+    document.body.appendChild(parent);
+    log.push("sync");
+    __r = log;
+    `,
+  );
+  assert.equal(out, JSON.stringify(["begin", "connected", "disconnected", "end", "sync"]));
+});
+
+void test("customElements: a missing callback does not flush reactions already queued on the element", () => {
+  const out = run(
+    new FineSession(DOC),
+    `
+    const log = [];
+    class ParentElement extends HTMLElement {
+      connectedCallback() {
+        log.push("begin");
+        this.firstChild.remove();
+        log.push("end");
+      }
+    }
+    class ChildElement extends HTMLElement {
+      connectedCallback() { log.push("connected"); }
+    }
+    customElements.define("parent-element", ParentElement);
+    customElements.define("child-element", ChildElement);
+    const parent = document.createElement("parent-element");
+    parent.appendChild(document.createElement("child-element"));
+    document.body.appendChild(parent);
+    log.push("sync");
+    __r = log;
+    `,
+  );
+  assert.equal(out, JSON.stringify(["begin", "end", "connected", "sync"]));
+});
+
+void test("customElements: adoptNode detaches in-document and adoptedCallback runs across documents", () => {
+  const out = run(
+    new FineSession(DOC),
+    `
+    const log = [];
+    class XFoo extends HTMLElement {
+      adoptedCallback(oldDoc) {
+        log.push("adopted:" + (oldDoc === document) + ":" + (this.ownerDocument === document));
+      }
+      disconnectedCallback() { log.push("disconnected"); }
+      connectedCallback() { log.push("connected"); }
+    }
+    customElements.define("x-foo", XFoo);
+    const el = document.createElement("x-foo");
+    const inner = document.createElement("span");
+    el.appendChild(inner);
+    document.body.appendChild(el);
+    log.push("same");
+    document.adoptNode(el);
+    log.push("parent:" + (el.parentNode === null));
+    log.push("still-main:" + (el.ownerDocument === document));
+    const other = document.implementation.createHTMLDocument("elsewhere");
+    other.adoptNode(el);
+    log.push("owner-other:" + (el.ownerDocument === other));
+    log.push("inner-other:" + (inner.ownerDocument === other));
+    document.body.appendChild(el);
+    const host = document.createElement("div");
+    let shadow = "no";
+    try { document.adoptNode(host.attachShadow({ mode: "open" })); }
+    catch (e) { shadow = e.name; }
+    log.push("shadow:" + shadow);
+    __r = log;
+    `,
+  );
+  assert.equal(
+    out,
+    JSON.stringify([
+      "connected",
+      "same",
+      "disconnected",
+      "parent:true",
+      "still-main:true",
+      "adopted:true:false",
+      "owner-other:true",
+      "inner-other:true",
+      "adopted:false:true",
+      "connected",
+      "shadow:NotSupportedError",
+    ]),
+  );
+});
+
+void test("customElements: Unicode names are valid; non-local-names and reserved names are not", () => {
+  const out = run(
+    new FineSession(DOC),
+    `
+    const log = [];
+    const alpha = "a-" + String.fromCodePoint(0x3B1);
+    const emoji = "a-" + String.fromCodePoint(0x1F171);
+    const tryDef = (name) => {
+      try { customElements.define(name, class extends HTMLElement {}); return "ok"; }
+      catch (e) { return e.name; }
+    };
+    log.push("alpha:" + tryDef(alpha));
+    log.push("emoji:" + tryDef(emoji));
+    log.push("space:" + tryDef("a b-c"));
+    log.push("slash:" + tryDef("a/b-c"));
+    log.push("gt:" + tryDef("a>b-c"));
+    log.push("greek:" + tryDef(String.fromCodePoint(0x3B1) + "-foo"));
+    log.push("null:" + tryDef("a\\0-b"));
+    log.push("upper:" + tryDef("a-B"));
+    const pending = document.createElement("math-" + String.fromCodePoint(0x3B2));
+    log.push("pending:" + pending.matches(":defined"));
+    log.push("alpha-el:" + document.createElement(alpha).matches(":defined"));
+    log.push("reserved:" + document.createElement("font-face").matches(":defined"));
+    log.push("badlocal:" + document.createElement("a/b-c").matches(":defined"));
+    const plain = document.createElement("button");
+    plain.setAttribute("is", "a/b-c");
+    log.push("badis:" + plain.matches(":defined"));
+    const builtin = document.createElement("button", { is: emoji });
+    log.push("emoji-is:" + builtin.matches(":defined"));
+    const isName = "b-" + String.fromCodePoint(0x3B1);
+    customElements.define(isName, class extends HTMLButtonElement {}, { extends: "button" });
+    const ok = document.createElement("button", { is: isName });
+    log.push("goodis:" + ok.matches(":defined"));
+    const wrong = document.createElement("div", { is: isName });
+    log.push("wrongis:" + wrong.matches(":defined"));
+    const late = document.createElement("button");
+    late.setAttribute("is", isName);
+    log.push("late-is:" + late.matches(":defined") + "/" + (late instanceof customElements.get(isName)));
+    try { document.createElement(alpha).attachShadow({ mode: "open" }); log.push("shadow:ok"); }
+    catch (e) { log.push("shadow:" + e.name); }
+    try { document.createElement("font-face").attachShadow({ mode: "open" }); log.push("reserved-shadow:ok"); }
+    catch (e) { log.push("reserved-shadow:" + e.name); }
+    __r = log;
+    `,
+  );
+  assert.equal(
+    out,
+    JSON.stringify([
+      "alpha:ok",
+      "emoji:ok",
+      "space:SyntaxError",
+      "slash:SyntaxError",
+      "gt:SyntaxError",
+      "greek:SyntaxError",
+      "null:SyntaxError",
+      "upper:SyntaxError",
+      "pending:false",
+      "alpha-el:true",
+      "reserved:true",
+      "badlocal:true",
+      "badis:true",
+      "emoji-is:false",
+      "goodis:true",
+      "wrongis:false",
+      "late-is:true/false",
+      "shadow:ok",
+      "reserved-shadow:NotSupportedError",
+    ]),
+  );
+});
+
 void test("customElements: whenDefined resolves with the ctor; rejects on invalid names", async () => {
   const r = runScriptsOnSession(
     new FineSession(DOC),
@@ -301,7 +509,7 @@ void test("customElements: whenDefined resolves with the ctor; rejects on invali
   assert.equal(sandbox["__bad"], "SyntaxError");
 });
 
-void test("customElements: callback throwing inside ctor does not break the DOM; errors reach onListenerError", () => {
+void test("customElements: failed construction leaves the DOM usable without running lifecycle callbacks", () => {
   const session = new FineSession(DOC);
   const r = runScriptsOnSession(
     session,
@@ -313,13 +521,14 @@ void test("customElements: callback throwing inside ctor does not break the DOM;
         connectedCallback() { log.push("conn"); }
       }
       customElements.define("x-bad", XBad);
-      const el = document.createElement("x-bad");   // ctor throws — element still exists+upgraded
-      log.push("exists:" + (el instanceof XBad));
-      document.getElementById("a").appendChild(el); // connected still fires
+      const el = document.createElement("x-bad");
+      log.push("defined:" + el.matches(":defined"));
+      document.getElementById("a").appendChild(el);
+      log.push("connected:" + el.isConnected);
       __r = log;
       `,
     ],
   );
   assert.equal(r.error, null);
-  assert.equal(JSON.stringify((r.sandbox as Record<string, unknown>)["__r"]), JSON.stringify(["exists:true", "conn"]));
+  assert.equal(JSON.stringify((r.sandbox as Record<string, unknown>)["__r"]), JSON.stringify(["defined:false", "connected:true"]));
 });

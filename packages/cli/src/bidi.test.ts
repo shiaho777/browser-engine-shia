@@ -16,7 +16,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { DomTree, FragmentTree, NodeId } from "@browser-engine/ir";
+import type { DomTree, FragmentId, FragmentTree, NodeId } from "@browser-engine/ir";
 import { parseHtml } from "@browser-engine/html-parser";
 import { parseCss } from "@browser-engine/css-parser";
 import { cascade } from "@browser-engine/cascade";
@@ -24,8 +24,10 @@ import {
   BIDI_CTRL,
   bidiClass,
   layout,
+  metricsShaper,
   resolveLevels,
   visualOrderParts,
+  type TextShaper,
 } from "@browser-engine/layout";
 import { uaStylesheet } from "./stylesheets.js";
 
@@ -38,11 +40,11 @@ const c = String.fromCodePoint;
 // ---------------------------------------------------------------------------
 
 /** parseHtml → cascade(UA + author) → layout for `html`. */
-function lay(html: string, css = ""): { dom: DomTree; tree: FragmentTree } {
+function lay(html: string, css = "", shaper?: TextShaper): { dom: DomTree; tree: FragmentTree } {
   const dom: DomTree = parseHtml(enc(html));
   const sheets = [uaStylesheet(), ...(css !== "" ? [parseCss(enc(css))] : [])];
   const styleOf = (n: NodeId) => cascade(dom, sheets, n);
-  return { dom, tree: layout(dom, styleOf) };
+  return { dom, tree: layout(dom, styleOf, shaper === undefined ? {} : { shaper }) };
 }
 
 interface TextFrag {
@@ -87,7 +89,8 @@ void test("bidiClass covers strongs, weak types, neutrals, and controls", () => 
   assert.equal(bidiClass("\t"), "S");
   assert.equal(bidiClass("\n"), "B");
   assert.equal(bidiClass("!"), "ON");
-  assert.equal(bidiClass("‏"), "BN"); // RLM is a boundary neutral
+  assert.equal(bidiClass("\u2061"), "BN"); // FUNCTION APPLICATION is a boundary neutral
+  assert.equal(bidiClass("\u200F"), "R"); // RLM is a strong right-to-left mark
   assert.equal(bidiClass(c(BIDI_CTRL.LRE)), "LRE");
   assert.equal(bidiClass(c(BIDI_CTRL.RLO)), "RLO");
   assert.equal(bidiClass(c(BIDI_CTRL.FSI)), "FSI");
@@ -210,6 +213,16 @@ void test("layout: direction:rtl reverses word order and start-aligns right", ()
   assert.ok(frags[0]!.x > 0, "text-align:start on rtl resolves to the right edge");
 });
 
+void test("overflowing RTL text uses the line's right edge across alignments", () => {
+  for (const align of ["start", "end", "left", "right", "center", "justify"]) {
+    const style = `p{width:0;direction:rtl;white-space:pre;text-align:${align}}`;
+    const leaves = textFrags(lay("<p>multiple words</p>", style));
+    assert.equal(leaves.length, 1);
+    assert.ok(leaves[0]!.x < 0, align);
+    assert.ok(Math.abs(leaves[0]!.x + leaves[0]!.width) < 0.01, align);
+  }
+});
+
 void test("layout: unicode-bidi:bidi-override forces the container's direction", () => {
   const frags = textFrags(
     lay(`<p class=x>ab cd</p>`, ".x{unicode-bidi:bidi-override;direction:rtl}"),
@@ -304,3 +317,82 @@ void test("layout: pure-LTR documents are byte-identical (no bidi drift)", () =>
   const a = textFrags(lay("<p>The quick brown fox jumps 42 times</p>"));
   assert.equal(a[0]!.glyphs, "Thequickbrownfoxjumps42times");
 });
+
+function glyphLines({ dom, tree }: { dom: DomTree; tree: FragmentTree }): { text: string; x: number }[][] {
+  const rows = new Map<number, { text: string; x: number }[]>();
+  const add = (text: string, x: number, y: number): void => {
+    const row = rows.get(y) ?? [];
+    row.push({ text, x });
+    rows.set(y, row);
+  };
+  const visit = (id: FragmentId, parentX: number, parentY: number): void => {
+    const fragment = tree.fragments.get(id)!;
+    const atomic = dom.nodes.get(fragment.node)?.attrs?.get("data-atom");
+    if (atomic !== undefined) {
+      add(atomic, parentX + Number(fragment.box.borderBox.x), parentY + Number(fragment.box.borderBox.y));
+    }
+    for (const glyph of fragment.text?.glyphs ?? []) {
+      const y = parentY + Number(fragment.box.contentBox.y) + Number(glyph.y);
+      add(c(glyph.glyphId), parentX + Number(fragment.box.contentBox.x) + Number(glyph.x), y);
+    }
+    for (const child of fragment.children) {
+      visit(child, parentX + Number(fragment.box.marginBox.x), parentY + Number(fragment.box.marginBox.y));
+    }
+  };
+  visit(tree.root, 0, 0);
+  return [...rows.entries()].sort(([a], [b]) => a - b).map(([, row]) => row.sort((a, b) => a.x - b.x));
+}
+
+void test("layout: bidi reorders each wrapped line without moving words between lines", () => {
+  const lines = glyphLines(lay('<p dir="rtl">אבג דהו זחט יכל</p>', "p{width:75px}"));
+  assert.deepEqual(lines.map((line) => line.map(({ text }) => text).join("")), ["דהואבג", "יכלזחט"]);
+});
+
+void test("layout: preserved spaces reset to the paragraph level at a soft wrap", () => {
+  const css = "p{font-size:16px;width:50px;white-space:break-spaces}";
+  const plain = glyphLines(lay('<p dir="ltr">אבג  דהו</p>', css));
+  const split = glyphLines(lay('<p dir="ltr"><span>אבג  </span><span>דהו</span></p>', css));
+  for (const lines of [plain, split]) {
+    assert.deepEqual(lines.map((line) => line.map(({ text }) => text).join("")), ["אבג", "דהו"]);
+    assert.equal(lines[0]![0]!.x, lines[1]![0]!.x);
+  }
+});
+
+void test("layout: RTL paragraph puts wrapped LTR text before its trailing spaces in reading order", () => {
+  const lines = glyphLines(lay('<p dir="rtl"><span>abc  </span><span>def</span></p>',
+    "p{font-size:16px;width:50px;white-space:break-spaces}"));
+  assert.deepEqual(lines.map((line) => line.map(({ text }) => text).join("")), ["abc", "def"]);
+  assert.equal(lines[0]![0]!.x, lines[1]![0]!.x);
+});
+
+void test("layout: a terminal forced line separator does not add an unoccupied line", () => {
+  const r = lay('<p dir="ltr">אבג \u2028</p>', "p{font-size:16px;line-height:1.25;white-space:pre}");
+  const paragraph = [...r.tree.fragments.values()].find((fragment) => r.dom.nodes.get(fragment.node)?.tag === "p");
+  assert.equal(paragraph?.box.contentBox.height, 20);
+});
+
+const directionalShaper: TextShaper = {
+  shapeLine(text, font) {
+    return metricsShaper.shapeLine(font.direction === "rtl" ? Array.from(text).reverse().join("") : text, font);
+  },
+};
+
+for (const { html, lines } of [
+  { html: '<p dir="ltr">A<bdi dir="rtl">א</bdi>ב</p>', lines: ["Aאב"] },
+  { html: '<p dir="ltr">א[<img alt="" data-atom="■">ב]Z</p>', lines: ["]ב■[אZ"] },
+  {
+    html: '<p dir="rtl">א (<bdi dir="ltr">A<span>[</span><span data-atom="■"></span><span>]</span>B</bdi>) ב</p>',
+    lines: ["ב)A[■]B(א"],
+  },
+  {
+    html: '<p dir="ltr">א <span style="unicode-bidi:embed;direction:rtl">-<img alt="" data-atom="■">א</span> +B</p>',
+    lines: ["א■-א+B"],
+  },
+  { html: '<p dir="ltr">א<span dir="rtl">ב?<br>ג?<span>.</span>ד</span>ה</p>', lines: ["א?ב", "ד.?גה"] },
+]) {
+  void test(`layout: resolves boundary neutrals in ${html}`, () => {
+    const css = "p{font-size:16px;line-height:1.25;margin:0;width:300px} [data-atom]{display:inline-block;width:16px;height:12px;vertical-align:top}";
+    const actual = glyphLines(lay(html, css, directionalShaper));
+    assert.deepEqual(actual.map((line) => line.map(({ text }) => text).join("")), lines);
+  });
+}

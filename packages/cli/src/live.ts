@@ -47,7 +47,7 @@ import { cascade } from "@browser-engine/cascade";
 import { layout } from "@browser-engine/layout";
 import { paint } from "@browser-engine/paint";
 
-import { documentStylesheets } from "./stylesheets.js";
+import { controlChromeOf, documentStylesheets } from "./stylesheets.js";
 import {
   DEFAULT_MEDIA_ENVIRONMENT,
   type MediaEnvironment,
@@ -98,6 +98,7 @@ export const qLivePaint: QueryDef<Url, DisplayList> = define((db, url: Url) => {
     fragments,
     (node) => db.query(qLiveComputed, { url, node }),
     (node) => images.get(node),
+    { dom, controlOf: controlChromeOf(dom) },
   );
 }, "qLivePaint");
 

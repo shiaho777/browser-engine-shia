@@ -42,13 +42,15 @@ function serve(handler: (req: IncomingMessage, res: ServerResponse) => void): Pr
 }
 
 /** Pump host microtasks + guest drains until __r appears. */
-const pump = async (r: EventDrivenRun): Promise<Record<string, unknown>> => {
+const pump = async (r: EventDrivenRun, result = "__r"): Promise<Record<string, unknown>> => {
   const sandbox = r.sandbox as Record<string, unknown>;
-  for (let i = 0; i < 200 && sandbox["__r"] === undefined; i += 1) {
+  const deadline = performance.now() + 30_000;
+  while (sandbox[result] === undefined && performance.now() < deadline) {
     await r.flushAsync?.();
     r.drain?.();
     await new Promise((res) => setTimeout(res, 5));
   }
+  assert.notEqual(sandbox[result], undefined, "the guest streaming operation did not finish");
   return sandbox;
 };
 
@@ -281,11 +283,13 @@ void test("streaming: XHR fires progress events per wire chunk with real loaded/
           const xhr = new XMLHttpRequest();
           const prog = [];
           xhr.onprogress = (e) => prog.push(e.loaded + "/" + e.total + "/" + e.lengthComputable + "/" + xhr.responseText);
-          xhr.onload = () => prog.push("load:" + xhr.status + "/" + xhr.responseText + "/rs" + xhr.readyState);
+          xhr.onload = () => {
+            prog.push("load:" + xhr.status + "/" + xhr.responseText + "/rs" + xhr.readyState);
+            __r = prog;
+          };
+          xhr.onerror = () => { __r = [...prog, "error"]; };
           xhr.open("GET", "/body");
           xhr.send();
-          await new Promise(rr => setTimeout(rr, 400));
-          __r = prog;
         })().catch(e => { __r = ["ERR:" + e.message]; })
       `,
       ],
@@ -301,6 +305,41 @@ void test("streaming: XHR fires progress events per wire chunk with real loaded/
     assert.ok(progressEvents.length >= 2, `expected per-chunk progress, got ${JSON.stringify(r)}`);
     assert.deepEqual(r[r.length - 1], "load:200/onetwoend/rs4");
   } finally {
+    await srv.close();
+  }
+});
+
+void test("XHR only reports HEADERS_RECEIVED after a server accepts the byte range", async () => {
+  const srv = await serve((req, res) => {
+    assert.equal(req.headers.range, "bytes=0-2");
+    res.writeHead(206, { "content-range": "bytes 0-2/9", "content-length": "3" });
+    res.end("abc");
+  });
+  const previousEntries = Object.getOwnPropertyDescriptor(Object.prototype, "entries");
+  Object.defineProperty(Object.prototype, "entries", { configurable: true, value: () => [] });
+  try {
+    const browserFetch = networkStackToBrowserFetch(createBrowserNetworkStack({ baseUrl: srv.url }), srv.url);
+    const result = await runScriptsOnSessionReal(new FineSession(DOC, srv.url), [
+      `const xhr = new XMLHttpRequest();
+       xhr.open('GET', '/clip');
+       xhr.setRequestHeader('Range', 'bytes=0-2');
+       xhr.onreadystatechange = () => {
+         if (xhr.readyState !== 2) return;
+         window.headerStatus = xhr.status;
+         if (xhr.status !== 206) xhr.abort();
+       };
+       xhr.onload = () => { window.mediaPart = xhr.responseText; };
+       xhr.send();
+       window.stateAfterSend = xhr.readyState;`,
+    ], undefined, { browserFetch });
+    const sandbox = await pump(result, "mediaPart");
+    assert.equal(result.error, null);
+    assert.equal(sandbox["stateAfterSend"], 1);
+    assert.equal(sandbox["headerStatus"], 206);
+    assert.equal(sandbox["mediaPart"], "abc");
+  } finally {
+    if (previousEntries === undefined) Reflect.deleteProperty(Object.prototype, "entries");
+    else Object.defineProperty(Object.prototype, "entries", previousEntries);
     await srv.close();
   }
 });

@@ -30,6 +30,13 @@ export interface GuestResponse {
   readonly status: number;
   readonly ok: boolean;
   readonly headers: Readonly<Record<string, string>>;
+  /** Fetch response type. `"opaque"` hides status, headers, URL, and body. */
+  readonly type?: string;
+  readonly url?: string;
+  readonly statusText?: string;
+  readonly redirected?: boolean;
+  /** Null on an opaque filtered response (no readable stream). */
+  readonly body?: null;
   /** Resolve the body as UTF-8 text. */
   text(): Promise<string>;
   /** Resolve the body parsed as JSON. */
@@ -54,12 +61,42 @@ export function createGuestFetch(stack: NetworkStack): GuestFetch {
   return function guestFetch(input: unknown, init?: unknown): Promise<GuestResponse> {
     // Normalise synchronously so a malformed call throws before any I/O.
     const request = toNetworkRequest(input, init);
-    return stack.request(request).then((response: NetworkResponse) => toGuestResponse(response));
+    if (request.mode === "no-cors") {
+      const method = (request.method ?? "GET").toUpperCase();
+      if (method !== "GET" && method !== "HEAD" && method !== "POST") {
+        return Promise.reject(
+          new TypeError(`Failed to fetch: '${method}' is not a CORS-safelisted method`),
+        );
+      }
+      if (request.redirect !== undefined && request.redirect !== "follow") {
+        return Promise.reject(
+          new TypeError(`Failed to fetch: request mode "no-cors" requires redirect mode "follow"`),
+        );
+      }
+    }
+    return stack.request(request).then((response: NetworkResponse) => toGuestResponse(response, request.mode));
   };
 }
 
 /** Wrap a {@link NetworkResponse} as a guest-visible {@link GuestResponse}. */
-function toGuestResponse(response: NetworkResponse): GuestResponse {
+function toGuestResponse(response: NetworkResponse, mode: string | undefined): GuestResponse {
+  // no-cors: the stack still performed the request (cookies, cache). Script
+  // only sees an opaque filtered response — not the internal status or bytes.
+  if (mode === "no-cors") {
+    return {
+      status: 0,
+      ok: false,
+      statusText: "",
+      url: "",
+      type: "opaque",
+      redirected: false,
+      body: null,
+      headers: {},
+      bytes: () => Promise.resolve(new Uint8Array()),
+      text: () => Promise.resolve(""),
+      json: () => Promise.reject(new SyntaxError("Unexpected end of JSON input")),
+    };
+  }
   const decode = (): string => new TextDecoder().decode(response.body);
   return {
     status: response.status,
@@ -87,14 +124,21 @@ function toNetworkRequest(input: unknown, init?: unknown): NetworkRequest {
   const url = readUrl(input);
   const options = init ?? (typeof input === "object" && input !== null ? input : undefined);
 
-  const request: { url: string; method?: string; headers?: Record<string, string>; body?: Uint8Array } = {
-    url,
-  };
+  const request: {
+    url: string;
+    method?: string;
+    headers?: Record<string, string>;
+    body?: Uint8Array;
+    mode?: string;
+    redirect?: string;
+  } = { url };
   if (typeof options === "object" && options !== null) {
     const opts = options as Record<string, unknown>;
     if (typeof opts["method"] === "string") {
       request.method = opts["method"];
     }
+    if (typeof opts["mode"] === "string") request.mode = opts["mode"];
+    if (typeof opts["redirect"] === "string") request.redirect = opts["redirect"];
     const headers = opts["headers"];
     if (typeof headers === "object" && headers !== null) {
       const out: Record<string, string> = {};

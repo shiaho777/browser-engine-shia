@@ -4,6 +4,7 @@
 <script src="/resources/testharness.js"></script>
 <script src="/resources/testharnessreport.js"></script>
 <style>
+  input { width: 64px; }
   input:not([type="text"]) { width: 31px; }
   div > :not(input) { height: 17px; }
   input:checked { color: rgb(1, 2, 3); }
@@ -21,7 +22,7 @@
 <script>
 test(function () {
   assert_equals(getComputedStyle(document.getElementById("checkbox")).getPropertyValue("width"), "31px");
-  assert_equals(getComputedStyle(document.getElementById("text")).getPropertyValue("width"), "auto");
+  assert_equals(getComputedStyle(document.getElementById("text")).getPropertyValue("width"), "64px");
   assert_equals(getComputedStyle(document.getElementById("plain")).getPropertyValue("height"), "17px");
 }, ":not() excludes matching inner compounds");
 

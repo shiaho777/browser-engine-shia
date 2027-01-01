@@ -17,6 +17,7 @@ import { isNotImplemented } from "@browser-engine/ir";
 import { NaiveDb } from "@browser-engine/kernel";
 import { CSS_PROPERTIES, parsePropertyValue } from "@browser-engine/generator";
 import { encodePng } from "@browser-engine/test-harness";
+import { renderDisplayListOnGpu } from "@browser-engine/backend";
 
 import {
   qComputed,
@@ -368,4 +369,161 @@ void test("M2: an <img> with no decodable source emits no image command (externa
   db.setInput(SourceBytes, URL, new TextEncoder().encode(doc));
   const list = db.query(qPaint, URL);
   assert.equal(list.commands.filter((c) => c.op === "image").length, 0);
+});
+
+function paintDoc(html: string) {
+  const db = new NaiveDb();
+  const url: Url = "test://appearance";
+  db.setInput(SourceBytes, url, new TextEncoder().encode(html));
+  return { db, url, list: db.query(qPaint, url), dom: db.query(qDom, url) };
+}
+
+function elementId(dom: ReturnType<typeof paintDoc>["dom"], tag: string): number | undefined {
+  for (const [id, node] of dom.nodes) {
+    if (node.kind === "element" && node.tag === tag) return Number(id);
+  }
+  return undefined;
+}
+
+void test("headings request a bold face by default and allow author weight overrides", () => {
+  const { db, url, dom } = paintDoc(`<!doctype html><style>h6 { font-weight: 400 }</style>
+    <h1>Heading</h1><h2>Heading</h2><h3>Heading</h3><h4>Heading</h4><h5>Heading</h5><h6>Heading</h6>`);
+  const weights = Array.from({ length: 6 }, (_, index) => {
+    const id = elementId(dom, `h${index + 1}`);
+    assert.ok(id !== undefined);
+    return db.query(qComputed, { url, node: nodeId(id) })["fontWeight"];
+  });
+  assert.deepEqual(weights, [700, 700, 700, 700, 700, 400]);
+});
+
+function widgetChrome(commands: readonly { readonly op: string }[]) {
+  const borders = commands.filter((c) => {
+    if (c.op !== "border") return false;
+    const color = (c as unknown as { edges: { top: { color: { r: number; g: number } } } }).edges.top.color;
+    return color.r === 118 && color.g === 118;
+  });
+  const arrow = commands.filter((c) => c.op === "line");
+  return { borders, arrow };
+}
+
+void test("selects retain the default border and paint the arrow only for a menulist", () => {
+  const closed = paintDoc("<div></div><select><option>Hi</option></select>");
+  const selectId = elementId(closed.dom, "select");
+  const divId = elementId(closed.dom, "div");
+  assert.ok(selectId !== undefined && divId !== undefined);
+  assert.equal(closed.db.query(qComputed, { url: closed.url, node: nodeId(selectId) })["appearance"], "auto");
+  assert.equal(closed.db.query(qComputed, { url: closed.url, node: nodeId(divId) })["appearance"], "none");
+  const chrome = widgetChrome(closed.list.commands);
+  assert.equal(chrome.borders.length, 1);
+  assert.equal(chrome.arrow.length, 2);
+
+  const plain = paintDoc(`<select style="appearance: none"><option>Hi</option></select>`);
+  const noneId = elementId(plain.dom, "select");
+  assert.ok(noneId !== undefined);
+  assert.equal(plain.db.query(qComputed, { url: plain.url, node: nodeId(noneId) })["appearance"], "none");
+  const hidden = widgetChrome(plain.list.commands);
+  assert.equal(hidden.borders.length, 1);
+  assert.equal(hidden.arrow.length, 0);
+
+  const multi = widgetChrome(paintDoc(`<select multiple><option>A</option><option>B</option></select>`).list.commands);
+  assert.equal(multi.borders.length, 1);
+  assert.equal(multi.arrow.length, 0);
+  const sized = widgetChrome(paintDoc(`<select size="4"><option>A</option></select>`).list.commands);
+  assert.equal(sized.borders.length, 1);
+  assert.equal(sized.arrow.length, 0);
+
+  const keyword = widgetChrome(
+    paintDoc(`<div style="appearance: menulist; width: 80px; height: 24px"></div>`).list.commands,
+  );
+  assert.equal(keyword.borders.length, 1);
+  assert.equal(keyword.arrow.length, 2);
+});
+
+void test("a positioned empty pseudo-element paints its transparent border joins", () => {
+  const { list } = paintDoc(`<style>
+    .control { position: relative; width: 80px; height: 24px; background: white }
+    .control::after { content: ""; position: absolute; top: 50%; right: 8px;
+      width: 0; height: 0; border: 5px solid transparent; border-top-color: red; border-bottom: 0 }
+  </style><div class="control"></div>`);
+  const border = list.commands.find((command) => command.op === "border" && command.edges.top.color.r === 255);
+  assert.ok(border?.op === "border");
+  assert.deepEqual([border.rect.width, border.rect.height], [10, 5]);
+  const { pixels, width } = renderDisplayListOnGpu(list, 120, 60);
+  const greenAt = (x: number, y: number): number | undefined => pixels[(y * width + x) * 4 + 1];
+  assert.equal(greenAt(border.rect.x + 4, border.rect.y + 1), 0);
+  assert.equal(greenAt(border.rect.x + 1, border.rect.y + 4), 255);
+});
+
+void test("a percentage-translated track enters its ancestor's clipped viewport", () => {
+  const { list } = paintDoc(`<!doctype html><style>
+    body{margin:0}.clip{width:100px;height:30px;overflow:hidden;background:white}
+    .track{width:100px;height:30px;--shift:0%;transform:translate(var(--shift))}
+    .panel{position:absolute;left:100px;width:100px;height:30px;background:blue}
+  </style><div class="clip"><div class="track" style="--shift:-100%"><div class="panel"></div></div></div>`);
+  const { pixels, width } = renderDisplayListOnGpu(list, 220, 70);
+  const sample = (x: number, y: number): number[] => [...pixels.subarray((y * width + x) * 4, (y * width + x) * 4 + 4)];
+  assert.deepEqual(sample(50, 15), [0, 0, 255, 255]);
+  assert.deepEqual(sample(150, 15), [255, 255, 255, 255]);
+});
+
+void test("a bottom-anchored oversized gradient mask leaves the image visible above it", () => {
+  const { list } = paintDoc(`<!doctype html><style>
+    body{margin:0}.clip{position:relative;width:100px;height:100px;overflow:hidden;background:blue}
+    .shade{position:absolute;bottom:0;left:0;width:100%;height:220px;background:red;
+      mask-image:linear-gradient(0deg,black 10%,transparent 20%)}
+  </style><div class="clip"><div class="shade"></div></div>`);
+  const { pixels, width } = renderDisplayListOnGpu(list, 140, 120);
+  const rgb = (x: number, y: number): number[] => [...pixels.subarray((y * width + x) * 4, (y * width + x) * 4 + 3)];
+  assert.deepEqual(rgb(50, 20), [0, 0, 255]);
+  assert.deepEqual(rgb(50, 95), [255, 0, 0]);
+});
+
+void test("absolute boxes keep their order among positioned siblings inside a static block", () => {
+  const { list } = paintDoc(`<!doctype html><style>
+    body{margin:0}.outer{position:relative;margin:6px 8px;width:100px;height:50px}
+    .nested{margin-left:11px;padding-top:7px}
+    .placeholder{position:absolute;inset:0;background:red}
+    .photo{position:relative;width:65px;height:30px;background:blue}
+  </style><div class="outer"><div class="nested">
+    <div class="placeholder"></div><div class="photo"></div>
+  </div></div>`);
+  const { pixels, width } = renderDisplayListOnGpu(list, 130, 75);
+  const rgb = (x: number, y: number): number[] => [...pixels.subarray((y * width + x) * 4, (y * width + x) * 4 + 3)];
+  assert.deepEqual(rgb(5, 5), [255, 255, 255]);
+  assert.deepEqual(rgb(9, 7), [255, 0, 0]);
+  assert.deepEqual(rgb(40, 23), [0, 0, 255]);
+});
+
+void test("legacy multiline clamping wraps nested CJK link text and cuts it after two lines", () => {
+  const { db, url, dom, list } = paintDoc(`<!doctype html><style>
+    body{margin:0}h3{width:80px;font-size:16px;line-height:16px;display:-webkit-box;
+      -webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+  </style><h3><a href="/">很长很长很长很长很长很长很长很长很长很长很长很长很长很长</a></h3>`);
+  const heading = elementId(dom, "h3");
+  const box = [...db.query(qLayout, url).fragments.values()].find((f) => f.node === heading)?.box.borderBox;
+  assert.deepEqual([box?.width, box?.height], [80, 32]);
+  const text = list.commands.filter((command) => command.op === "text");
+  const rows = new Set(text.flatMap((command) => command.glyphs.map((glyph) => glyph.offset.y)));
+  assert.equal(rows.size, 2);
+});
+
+void test("inline-block sizing and zero padding overrides survive the full pipeline", () => {
+  const db = new NaiveDb();
+  db.setInput(SourceBytes, URL, new TextEncoder().encode(`<!doctype html><style>
+    body{margin:0}section{display:block;width:400px}
+    .box{display:inline-block;box-sizing:border-box}
+    section .fit{padding:10px}.fit#fit{padding-bottom:0}
+    #fixed{width:100%;padding:10px}
+  </style>
+  <section><div class="box fit" id="fit"><div style="width:150px;height:32px"></div></div></section>
+  <section><a class="box" id="fixed">Full width</a></section>`));
+  const dom = db.query(qDom, URL);
+  const tree = db.query(qLayout, URL);
+  const fragment = (id: string) => {
+    const node = [...dom.nodes.values()].find((candidate) => candidate.attrs?.get("id") === id);
+    return [...tree.fragments.values()].find((candidate) => candidate.node === node?.id);
+  };
+  assert.equal(fragment("fit")?.box.borderBox.width, 170);
+  assert.equal(fragment("fit")?.box.borderBox.height, 42);
+  assert.equal(fragment("fixed")?.box.borderBox.width, 400);
 });

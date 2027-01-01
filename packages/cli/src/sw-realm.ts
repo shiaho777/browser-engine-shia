@@ -20,52 +20,36 @@
  * - `skipWaiting()`/`clients.claim()` resolve immediately — there is no
  *   incumbent-worker waiting state to skip;
  * - no `FetchEvent.handled`, `preloadResponse`, `navigationPreload`,
- *   `isReload`, `resultingClientId`, `replacesClientId`, `push`/`sync`/
- *   `notificationclick` events, and no `importScripts` beyond the dedicated-
- *   worker channel.
+ *   `isReload`, `resultingClientId`, `replacesClientId`, `notificationclick`,
+ *   and no `importScripts` beyond the dedicated-worker channel;
+ * - `push`/`sync` events are real (PushMessageData text/json/arrayBuffer/blob,
+ *   SyncEvent.tag/lastChance); the PUSH SERVICE itself is a host seam — the
+ *   registry injects payloads, there is no vendor endpoint/encryption.
  */
+import { workerLocation } from "./worker-location.js";
 import { parentPort, workerData } from "node:worker_threads";
 import vm from "node:vm";
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+
+import { CacheDirectory, type StoredCacheEntry } from "./sw-cache.js";
+import { createWorkerGlobalContext } from "./worker-global-context.js";
+import { requestWorkerImport } from "./worker-script-import.js";
+import { Event, makeBlobClass } from "@browser-engine/guest";
+import { installWindowListeners } from "./window-events.js";
+import { registerPromiseRealm } from "./promise-events.js";
+import { bindMessageRealm, installMessageChannel } from "./message-channel.js";
+import { makeImageDataConstructor } from "./image-data.js";
+import { createImageBitmapApi } from "./image-bitmap.js";
 
 const data = workerData as {
   source: string;
   url: string;
   scope: string;
+  cachesDir?: string;
 };
-
-/** Blocking fetch for `importScripts` — identical to the dedicated worker. */
-function syncFetch(url: string): Uint8Array | undefined {
-  try {
-    if (url.startsWith("data:")) {
-      const comma = url.indexOf(",");
-      if (comma < 0) return undefined;
-      const meta = url.slice(5, comma);
-      const body = url.slice(comma + 1);
-      return new TextEncoder().encode(
-        meta.endsWith(";base64") ? Buffer.from(body, "base64").toString("utf8") : decodeURIComponent(body),
-      );
-    }
-    if (url.startsWith("file://")) {
-      return new Uint8Array(readFileSync(fileURLToPath(url)));
-    }
-    if (/^https?:/i.test(url)) {
-      const out = execFileSync("curl", ["-sfL", "--max-time", "10", url], {
-        maxBuffer: 8 * 1024 * 1024,
-      });
-      return new Uint8Array(out);
-    }
-    return undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 // ---- protocol -------------------------------------------------------------
 // Inbound (parent → worker):
-//   {type:"dispatch", id, event:"install"|"activate"|"fetch"|"message", request?}
+//   {type:"dispatch", id, event:"install"|"activate"|"fetch"|"message"|"push"|"sync", request?}
 // Outbound (worker → parent):
 //   {type:"evaluated"}            — top-level script eval finished
 //   {type:"result", id, response?}— dispatch settled (fetch events carry a
@@ -81,6 +65,9 @@ interface SerializedRequest {
   url: string;
   method: string;
   headers: Record<string, string>;
+  mode?: string;
+  destination?: string;
+  credentials?: string;
   body?: Uint8Array;
   clientId?: string;
 }
@@ -92,26 +79,22 @@ interface SerializedResponse {
   body: Uint8Array;
 }
 
-const listeners = new Map<string, ((ev: unknown) => void)[]>();
 let swFetchSeq = 0;
-const swFetchPending = new Map<number, { resolve: (r: unknown) => void; reject: (e: unknown) => void }>();
+const swFetchPending = new Map<number, { resolve: (r: SerializedResponse) => void; reject: (e: unknown) => void }>();
 
 /** Loop-back fetch: parent does the real request through the page's stack. */
-function realmFetch(url: unknown, init?: { method?: string; headers?: Record<string, string>; body?: Uint8Array }): Promise<unknown> {
-  const resolved = new URL(String(url instanceof RequestShim ? url.url : url), data.url).href;
+async function realmFetch(input: unknown, init?: RequestInit): Promise<SerializedResponse> {
+  const request = new RequestShim(input, init).toWire();
   const id = swFetchSeq++;
-  const p = new Promise<unknown>((resolve, reject) => swFetchPending.set(id, { resolve, reject }));
-  parentPort?.postMessage({
-    type: "swFetch",
-    id,
-    req: {
-      url: resolved,
-      method: init?.method ?? "GET",
-      headers: init?.headers ?? {},
-      ...(init?.body !== undefined ? { body: init.body } : {}),
-    },
+  return new Promise<SerializedResponse>((resolve, reject) => {
+    swFetchPending.set(id, { resolve, reject });
+    try {
+      parentPort?.postMessage({ type: "swFetch", id, req: request });
+    } catch (error) {
+      swFetchPending.delete(id);
+      reject(error instanceof Error ? error : new Error(String(error)));
+    }
   });
-  return p;
 }
 
 // ---- minimal fetch API surface (Headers/Request/Response) -----------------
@@ -165,25 +148,35 @@ function bodyBytes(body: unknown): Uint8Array {
   return new TextEncoder().encode(typeof body === "string" ? body : JSON.stringify(body) ?? "");
 }
 
+interface RequestInit {
+  readonly method?: string;
+  readonly headers?: ConstructorParameters<typeof HeadersShim>[0];
+  readonly body?: unknown;
+  readonly mode?: string;
+  readonly destination?: string;
+  readonly credentials?: string;
+  readonly clientId?: string;
+}
+
 class RequestShim {
   readonly url: string;
   readonly method: string;
   readonly headers: HeadersShim;
+  readonly mode: string;
+  readonly destination: string;
+  readonly credentials: string;
   readonly #body: Uint8Array;
   readonly clientId: string | undefined;
-  constructor(url: unknown, init?: { method?: string; headers?: unknown; body?: unknown; clientId?: string }) {
-    if (url instanceof RequestShim) {
-      this.url = url.url;
-      this.method = init?.method ?? url.method;
-      this.headers = new HeadersShim(url.headers);
-      this.#body = init?.body !== undefined ? bodyBytes(init.body) : url.#body;
-    } else {
-      this.url = new URL(String(url), data.url).href;
-      this.method = (init?.method ?? "GET").toUpperCase();
-      this.headers = new HeadersShim(init?.headers as Record<string, string> | undefined);
-      this.#body = bodyBytes(init?.body);
-    }
-    this.clientId = init?.clientId;
+  constructor(input: unknown, init?: RequestInit) {
+    const previous = input instanceof RequestShim ? input : undefined;
+    this.url = previous?.url ?? new URL(String(input), data.url).href;
+    this.method = (init?.method ?? previous?.method ?? "GET").toUpperCase();
+    this.headers = new HeadersShim(init?.headers ?? previous?.headers);
+    this.#body = init?.body !== undefined || previous === undefined ? bodyBytes(init?.body) : previous.#body;
+    this.mode = init?.mode ?? previous?.mode ?? "cors";
+    this.destination = init?.destination ?? previous?.destination ?? "";
+    this.credentials = init?.credentials ?? previous?.credentials ?? "same-origin";
+    this.clientId = init?.clientId ?? previous?.clientId;
   }
   clone(): RequestShim {
     return new RequestShim(this);
@@ -202,6 +195,9 @@ class RequestShim {
       url: this.url,
       method: this.method,
       headers: this.headers.toJSON(),
+      mode: this.mode,
+      destination: this.destination === "" ? "empty" : this.destination,
+      credentials: this.credentials,
       ...(this.#body.byteLength > 0 ? { body: this.#body } : {}),
       ...(this.clientId !== undefined ? { clientId: this.clientId } : {}),
     };
@@ -253,53 +249,139 @@ class ResponseShim {
   }
 }
 
-// ---- CacheStorage (worker-local, per Cache API semantics) ------------------
+// ---- CacheStorage (disk-backed when the profile supplies a directory) ------
+const cacheDir =
+  typeof data.cachesDir === "string" && data.cachesDir !== ""
+    ? new CacheDirectory(data.cachesDir, data.url)
+    : null;
 function reqKey(input: unknown): string {
-  return input instanceof RequestShim ? input.url : new URL(String(input), data.url).href;
+  const url = new URL(input instanceof RequestShim ? input.url : String(input), data.url);
+  url.hash = "";
+  return url.href;
+}
+
+function cacheRequest(input: unknown): RequestShim {
+  const request = input instanceof RequestShim ? input : new RequestShim(input);
+  if (request.method !== "GET" || !/^https?:/.test(request.url)) {
+    throw new RealmTypeError("A cache request must use GET over HTTP or HTTPS");
+  }
+  return request;
+}
+
+function cacheEntry(response: SerializedResponse): StoredCacheEntry {
+  if (response.status === 206 || response.headers["vary"]?.split(",").some((value) => value.trim() === "*") === true) {
+    throw new RealmTypeError("Cannot store a partial response or Vary: * in Cache");
+  }
+  return { url: response.url, status: response.status, headers: response.headers, body: response.body };
 }
 class CacheShim {
-  readonly #entries = new Map<string, ResponseShim>();
+  readonly #name: string;
+  readonly #memory = new Map<string, StoredCacheEntry>();
+  constructor(name: string) {
+    this.#name = name;
+  }
+  #read(): Map<string, StoredCacheEntry> {
+    return cacheDir === null ? new Map(this.#memory) : cacheDir.read(this.#name);
+  }
+  #write(entries: ReadonlyMap<string, StoredCacheEntry>): void {
+    if (cacheDir !== null) {
+      cacheDir.write(this.#name, entries);
+      return;
+    }
+    this.#memory.clear();
+    for (const [key, entry] of entries) this.#memory.set(key, entry);
+  }
   match(input: unknown): Promise<unknown> {
-    const hit = this.#entries.get(reqKey(input));
-    return Promise.resolve(hit === undefined ? undefined : hit.clone());
+    const hit = this.#read().get(reqKey(input));
+    return Promise.resolve(
+      hit === undefined
+        ? undefined
+        : ResponseShim.fromWire({
+            url: hit.url,
+            status: hit.status,
+            ok: hit.status >= 200 && hit.status < 300,
+            headers: { ...hit.headers },
+            body: hit.body,
+          }),
+    );
   }
   put(request: unknown, response: unknown): Promise<void> {
-    if (!(response instanceof ResponseShim)) return Promise.reject(new TypeError("Cache.put: response must be a Response"));
-    this.#entries.set(reqKey(request), response.clone());
-    return Promise.resolve();
+    return Promise.resolve().then(() => {
+      if (!(response instanceof ResponseShim)) {
+        throw new RealmTypeError("Cache.put: response must be a Response");
+      }
+      const key = reqKey(cacheRequest(request));
+      const entry = cacheEntry(response.toWire());
+      const current = this.#read();
+      current.set(key, entry);
+      this.#write(current);
+    });
   }
-  async add(request: unknown): Promise<void> {
-    const res = (await realmFetch(request)) as ResponseShim;
-    this.#entries.set(reqKey(request), res.clone());
+  add(request: unknown): Promise<void> {
+    return this.addAll([request]);
+  }
+  async addAll(inputs: Iterable<unknown>): Promise<void> {
+    if (inputs == null || typeof inputs[Symbol.iterator] !== "function") throw new RealmTypeError("Cache.addAll requires a sequence");
+    const requests = [...inputs].map(cacheRequest);
+    const keys = requests.map(reqKey);
+    if (new Set(keys).size !== keys.length) throw new DOMException("Cache.addAll has duplicate requests", "InvalidStateError");
+    const results = await Promise.all(requests.map(async (request) => {
+      const response = await realmFetch(request);
+      if (!response.ok) throw new RealmTypeError(`Cache.addAll received HTTP ${response.status}`);
+      return cacheEntry(response);
+    }));
+    if (results.length === 0) return;
+    const current = this.#read();
+    for (const [index, key] of keys.entries()) current.set(key, results[index]!);
+    this.#write(current);
   }
   delete(request: unknown): Promise<boolean> {
-    return Promise.resolve(this.#entries.delete(reqKey(request)));
+    const entries = this.#read();
+    const had = entries.delete(reqKey(request));
+    if (had) this.#write(entries);
+    return Promise.resolve(had);
   }
   keys(): Promise<unknown[]> {
-    return Promise.resolve([...this.#entries.keys()].map((url) => new RequestShim(url)));
+    return Promise.resolve([...this.#read().keys()].map((url) => new RequestShim(url)));
   }
 }
 const cacheStores = new Map<string, CacheShim>();
+function cacheNames(): string[] {
+  return cacheDir === null ? [...cacheStores.keys()] : cacheDir.names();
+}
 const cachesShim = {
   open: (name: unknown): Promise<CacheShim> => {
     const key = String(name);
     let c = cacheStores.get(key);
     if (c === undefined) {
-      c = new CacheShim();
+      c = new CacheShim(key);
       cacheStores.set(key, c);
     }
     return Promise.resolve(c);
   },
   match: async (input: unknown): Promise<unknown> => {
-    for (const c of cacheStores.values()) {
-      const hit = await c.match(input);
+    for (const name of cacheNames()) {
+      let store = cacheStores.get(name);
+      if (store === undefined) {
+        store = new CacheShim(name);
+        cacheStores.set(name, store);
+      }
+      const hit = await store.match(input);
       if (hit !== undefined) return hit;
     }
     return undefined;
   },
-  keys: (): Promise<string[]> => Promise.resolve([...cacheStores.keys()]),
-  has: (name: unknown): Promise<boolean> => Promise.resolve(cacheStores.has(String(name))),
-  delete: (name: unknown): Promise<boolean> => Promise.resolve(cacheStores.delete(String(name))),
+  keys: (): Promise<string[]> => Promise.resolve(cacheNames()),
+  has: (name: unknown): Promise<boolean> =>
+    Promise.resolve(cacheDir === null ? cacheStores.has(String(name)) : cacheDir.has(String(name))),
+  delete: (name: unknown): Promise<boolean> => {
+    const key = String(name);
+    if (cacheDir !== null) {
+      cacheStores.delete(key);
+      return Promise.resolve(cacheDir.delete(key));
+    }
+    return Promise.resolve(cacheStores.delete(key));
+  },
 };
 
 // ---- ExtendableEvent / FetchEvent ------------------------------------------
@@ -331,6 +413,9 @@ class FetchEventShim extends ExtendableEventShim {
     this.request = new RequestShim(payload.url, {
       method: payload.method,
       headers: payload.headers,
+      ...(payload.mode !== undefined ? { mode: payload.mode } : {}),
+      ...(payload.destination !== undefined ? { destination: payload.destination === "empty" ? "" : payload.destination } : {}),
+      ...(payload.credentials !== undefined ? { credentials: payload.credentials } : {}),
       ...(payload.body !== undefined ? { body: payload.body } : {}),
       ...(payload.clientId !== undefined ? { clientId: payload.clientId } : {}),
     });
@@ -344,6 +429,52 @@ class FetchEventShim extends ExtendableEventShim {
   }
   get responded(): Promise<unknown> | null {
     return this.#responded;
+  }
+}
+
+class PushMessageDataShim {
+  readonly #bytes: Uint8Array;
+  constructor(payload: unknown) {
+    if (payload instanceof Uint8Array) this.#bytes = payload.slice();
+    else if (typeof payload === "string") this.#bytes = new TextEncoder().encode(payload);
+    else if (payload === null || payload === undefined) this.#bytes = new Uint8Array(0);
+    else this.#bytes = new TextEncoder().encode(JSON.stringify(payload));
+  }
+  arrayBuffer(): Promise<ArrayBuffer> {
+    return Promise.resolve(this.#bytes.slice().buffer);
+  }
+  blob(): Promise<object> {
+    const bytes = this.#bytes;
+    return Promise.resolve({
+      type: "application/octet-stream",
+      size: bytes.byteLength,
+      arrayBuffer: (): Promise<ArrayBuffer> => Promise.resolve(bytes.slice().buffer),
+      text: (): Promise<string> => Promise.resolve(new TextDecoder().decode(bytes)),
+    });
+  }
+  json(): Promise<unknown> {
+    return Promise.resolve(JSON.parse(new TextDecoder().decode(this.#bytes)) as unknown);
+  }
+  text(): Promise<string> {
+    return Promise.resolve(new TextDecoder().decode(this.#bytes));
+  }
+}
+
+class PushEventShim extends ExtendableEventShim {
+  readonly data: PushMessageDataShim | null;
+  constructor(payload: unknown) {
+    super("push");
+    this.data = payload === null || payload === undefined ? null : new PushMessageDataShim(payload);
+  }
+}
+
+class SyncEventShim extends ExtendableEventShim {
+  readonly tag: string;
+  readonly lastChance: boolean;
+  constructor(tag: string, lastChance: boolean) {
+    super("sync");
+    this.tag = tag;
+    this.lastChance = lastChance;
   }
 }
 
@@ -366,8 +497,10 @@ class MessageEventShim extends ExtendableEventShim {
 }
 
 // ---- the global scope -------------------------------------------------------
-const sandbox: Record<string, unknown> = {
-  location: { href: data.url, toString: () => data.url },
+const ctx = createWorkerGlobalContext("ServiceWorkerGlobalScope");
+const sandbox: Record<string, unknown> = ctx;
+Object.assign(sandbox, {
+  location: workerLocation(data.url),
   registration: {
     scope: data.scope,
     // `active`/`installing`/`waiting` handles are the same worker face
@@ -383,15 +516,21 @@ const sandbox: Record<string, unknown> = {
   clearInterval,
   queueMicrotask,
   console,
+  Event,
+  Blob: makeBlobClass(),
   caches: cachesShim,
-  fetch: (url: unknown, init?: unknown): Promise<unknown> =>
-    realmFetch(url, init as { method?: string; headers?: Record<string, string>; body?: Uint8Array }).then(
-      (wire) => ResponseShim.fromWire(wire as SerializedResponse),
-    ),
+  fetch: (input: unknown, init?: RequestInit): Promise<ResponseShim> =>
+    realmFetch(input, init).then((response) => ResponseShim.fromWire(response)),
   Headers: HeadersShim,
   Request: RequestShim,
   Response: ResponseShim,
-  skipWaiting: (): Promise<void> => Promise.resolve(),
+  PushMessageData: PushMessageDataShim,
+  PushEvent: PushEventShim,
+  SyncEvent: SyncEventShim,
+  skipWaiting: (): Promise<void> => {
+    parentPort?.postMessage({ type: "skipWaiting" });
+    return Promise.resolve();
+  },
   clients: {
     claim: (): Promise<void> => Promise.resolve(),
     matchAll: (): Promise<unknown[]> => Promise.resolve([]),
@@ -399,52 +538,48 @@ const sandbox: Record<string, unknown> = {
   importScripts: (...urls: unknown[]): void => {
     for (const raw of urls) {
       const resolved = new URL(String(raw), data.url).href;
-      const bytes = syncFetch(resolved);
+      const bytes = requestWorkerImport(resolved, request => parentPort?.postMessage(request));
       if (bytes === undefined) {
         throw new Error(`importScripts: failed to load '${resolved}'`);
       }
       vm.runInContext(new TextDecoder().decode(bytes), ctx, { filename: resolved });
     }
   },
-  addEventListener: (type: unknown, fn: unknown): void => {
-    if (typeof fn !== "function") return;
-    const t = String(type);
-    const list = listeners.get(t) ?? [];
-    list.push(fn as (ev: unknown) => void);
-    listeners.set(t, list);
-  },
-  removeEventListener: (type: unknown, fn: unknown): void => {
-    const list = listeners.get(String(type));
-    if (list === undefined) return;
-    const i = list.indexOf(fn as (ev: unknown) => void);
-    if (i >= 0) list.splice(i, 1);
-  },
-};
-sandbox["self"] = sandbox;
-sandbox["globalThis"] = sandbox;
+});
 sandbox["oninstall"] = null;
 sandbox["onactivate"] = null;
 sandbox["onfetch"] = null;
 sandbox["onmessage"] = null;
+sandbox["onpush"] = null;
+sandbox["onsync"] = null;
+installWindowListeners(sandbox, undefined, { reportException: (error) => { throw error; } });
+registerPromiseRealm(ctx, sandbox);
+const dispatchGlobal = sandbox["dispatchEvent"] as (event: object) => boolean;
 
-const ctx = vm.createContext(sandbox);
+const RealmTypeError = vm.runInContext("TypeError", ctx) as typeof TypeError;
+const RealmPromise = vm.runInContext("Promise", ctx) as PromiseConstructor;
+const RealmPixelArray = vm.runInContext("Uint8ClampedArray", ctx) as Uint8ClampedArrayConstructor;
+sandbox["ImageData"] = makeImageDataConstructor(() => RealmPixelArray, message => new RealmTypeError(message));
+const bitmapApi = createImageBitmapApi(() => RealmPromise, undefined, message => new RealmTypeError(message));
+sandbox["ImageBitmap"] = bitmapApi.ImageBitmap;
+sandbox["createImageBitmap"] = bitmapApi.createImageBitmap;
+installMessageChannel(sandbox, task => setImmediate(task), false);
+bindMessageRealm(sandbox, ctx);
+Object.assign(sandbox, { DOMException });
 
-async function dispatchEvent(name: string, ev: ExtendableEventShim): Promise<void> {
-  const prop = `on${name}`;
-  const handler = sandbox[prop];
-  if (typeof handler === "function") (handler as (e: unknown) => void)(ev);
-  for (const fn of [...(listeners.get(name) ?? [])]) fn(ev);
+async function dispatchEvent(ev: ExtendableEventShim): Promise<void> {
+  dispatchGlobal(ev);
   await ev.settle();
 }
 
-parentPort?.on("message", (msg: { type: string; id?: number; event?: string; request?: SerializedRequest; data?: unknown; clientId?: string; ok?: boolean; response?: SerializedResponse; error?: string }) => {
+parentPort?.on("message", (msg: { type: string; id?: number; event?: string; request?: SerializedRequest; data?: unknown; clientId?: string; tag?: string; lastChance?: boolean; ok?: boolean; response?: SerializedResponse; error?: string }) => {
   if (msg.type === "dispatch" && msg.id !== undefined) {
     const id = msg.id;
     const run = async (): Promise<void> => {
       const name = msg.event ?? "";
       if (name === "fetch") {
         const ev = new FetchEventShim(msg.request ?? { url: "", method: "GET", headers: {} });
-        await dispatchEvent("fetch", ev);
+        await dispatchEvent(ev);
         let response: SerializedResponse | null = null;
         if (ev.responded !== null) {
           // Non-Response respondWith is a spec error → treat as unhandled
@@ -454,10 +589,16 @@ parentPort?.on("message", (msg: { type: string; id?: number; event?: string; req
         }
         parentPort?.postMessage({ type: "result", id, response });
       } else if (name === "message") {
-        await dispatchEvent("message", new MessageEventShim({ data: msg.data, ...(msg.clientId !== undefined ? { clientId: msg.clientId } : {}) }));
+        await dispatchEvent(new MessageEventShim({ data: msg.data, ...(msg.clientId !== undefined ? { clientId: msg.clientId } : {}) }));
+        parentPort?.postMessage({ type: "result", id });
+      } else if (name === "push") {
+        await dispatchEvent(new PushEventShim(msg.data ?? null));
+        parentPort?.postMessage({ type: "result", id });
+      } else if (name === "sync") {
+        await dispatchEvent(new SyncEventShim(msg.tag ?? "", msg.lastChance === true));
         parentPort?.postMessage({ type: "result", id });
       } else {
-        await dispatchEvent(name, new ExtendableEventShim(name));
+        await dispatchEvent(new ExtendableEventShim(name));
         parentPort?.postMessage({ type: "result", id });
       }
     };
@@ -471,7 +612,7 @@ parentPort?.on("message", (msg: { type: string; id?: number; event?: string; req
     if (pending === undefined) return;
     swFetchPending.delete(msg.id);
     if (msg.ok === true && msg.response !== undefined) pending.resolve(msg.response);
-    else pending.reject(new Error(msg.error ?? "swFetch failed"));
+    else pending.reject(new RealmTypeError(msg.error ?? "Service worker fetch failed"));
   }
 });
 

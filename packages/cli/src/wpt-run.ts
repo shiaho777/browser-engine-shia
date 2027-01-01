@@ -108,6 +108,7 @@ export function formatWptReport(root: string, report: WptSuiteReport): string {
     `passed: ${report.passed}`,
     `failed: ${report.failed}`,
     `errored: ${report.errored}`,
+    `harness errors: ${report.harnessErrors}`,
   ];
 
   const failingFiles = [...report.byFile.entries()].filter(([, file]) => file.failed > 0 || file.harnessError !== null);
@@ -139,6 +140,7 @@ function serializableReport(report: WptSuiteReport): object {
     passed: report.passed,
     failed: report.failed,
     errored: report.errored,
+    harnessErrors: report.harnessErrors,
     trace: report.trace,
     byFile: Object.fromEntries(report.byFile),
   };

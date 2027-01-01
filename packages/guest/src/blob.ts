@@ -14,11 +14,25 @@ export interface GuestBlob {
   slice(start?: unknown, end?: unknown, contentType?: unknown): GuestBlob;
   arrayBuffer(): Promise<ArrayBuffer>;
   text(): Promise<string>;
+  bytes(): Uint8Array;
 }
 
 export interface GuestFile extends GuestBlob {
   readonly name: string;
   readonly lastModified: number;
+}
+
+interface BlobData {
+  readonly bytes: Uint8Array;
+  readonly type: string;
+  readonly name?: string;
+  readonly lastModified?: number;
+}
+
+const blobData = new WeakMap<object, BlobData>();
+
+export function getGuestBlobData(value: object): BlobData | undefined {
+  return blobData.get(value);
 }
 
 function toBytes(part: unknown): Uint8Array {
@@ -58,6 +72,7 @@ export function makeBlobClass(): new (parts?: readonly unknown[], options?: { re
       this.#bytes = bytes;
       const rawType = options?.type;
       this.type = typeof rawType === "string" ? rawType.toLowerCase().replace(/[^a-z0-9/#.+-]/g, "") : "";
+      blobData.set(this, { bytes, type: this.type });
     }
 
     get size(): number {
@@ -85,6 +100,11 @@ export function makeBlobClass(): new (parts?: readonly unknown[], options?: { re
     text(): Promise<string> {
       return Promise.resolve(new TextDecoder().decode(this.#bytes));
     }
+
+    /** Synchronous bytes for multipart encoding (the payload is already eager). */
+    bytes(): Uint8Array {
+      return this.#bytes;
+    }
   }
   return Blob;
 }
@@ -100,6 +120,7 @@ export function makeFileClass(): new (parts: readonly unknown[], name: string, o
       this.name = String(name);
       const lm = options?.lastModified;
       this.lastModified = typeof lm === "number" ? lm : Date.now();
+      blobData.set(this, { bytes: this.bytes(), type: this.type, name: this.name, lastModified: this.lastModified });
     }
   }
   return File;
@@ -109,22 +130,26 @@ export function makeFileClass(): new (parts: readonly unknown[], name: string, o
 export class ObjectUrlRegistry {
   readonly #urls = new Map<string, GuestBlob>();
 
-  createObjectURL(blob: unknown): string {
-    if (blob === null || typeof blob !== "object" || !("size" in blob)) {
+  createObjectURL(blob: unknown, origin = "null"): string {
+    if (blob === null || typeof blob !== "object" || getGuestBlobData(blob) === undefined) {
       throw new TypeError("createObjectURL requires a Blob");
     }
-    const url = `blob:null/${randomUUID()}`;
+    const url = `blob:${origin}/${randomUUID()}`;
     this.#urls.set(url, blob as GuestBlob);
     return url;
   }
 
   revokeObjectURL(url: unknown): void {
-    this.#urls.delete(String(url));
+    this.#urls.delete(String(url).split("#", 1)[0]!);
   }
 
   /** Fetch the Blob behind a minted URL (host-side use). */
   resolve(url: string): GuestBlob | undefined {
-    return this.#urls.get(url);
+    return this.#urls.get(url.split("#", 1)[0]!);
+  }
+
+  clear(): void {
+    this.#urls.clear();
   }
 
   get size(): number {

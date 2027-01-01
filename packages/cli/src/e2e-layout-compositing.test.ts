@@ -129,7 +129,7 @@ void test("Req 5.x: a real display:table document lays rows top-to-bottom", () =
   );
   const rows = elementsByTag(dom, "tr");
   const rowFrag = fragmentForNode(tree, rows[0]!.id);
-  assert.equal(Number(rowFrag.box.borderBox.width), 200, "table row spans the table content width");
+  assert.equal(Number(rowFrag.box.borderBox.width), 196, "table row spans the grid inside the outer border spacing");
 });
 
 void test("Req 5.3: a real float:left document takes the box out of flow", () => {
@@ -141,6 +141,21 @@ void test("Req 5.3: a real float:left document takes the box out of flow", () =>
   const flowFrag = fragmentForNode(tree, elementsByTag(dom, "span")[1]!.id);
   assert.equal(Number(floatFrag.box.borderBox.x), 0, "float sits at the left edge");
   assert.equal(Number(flowFrag.box.borderBox.y), 0, "in-flow content flows beside the float (y stays 0)");
+});
+
+void test("a float shares the current inline row or defers without breaking adjacent content", () => {
+  const html = '<!doctype html><div><span class="first"></span><span class="float"></span><span class="last"></span></div>';
+  const css = "div { line-height: 30px } span { display: inline-block; vertical-align: top; height: 20px }"
+    + " .first { width: 130px } .float { width: 90px; height: 50px } .last { width: 60px }";
+  const positions = (containerWidth: number, side: "left" | "right"): number[][] => {
+    const { dom, tree } = layoutDoc(html, `${css} div { width: ${containerWidth}px } .float { float: ${side} }`);
+    return elementsByTag(dom, "span").map(node => {
+      const box = fragmentForNode(tree, node.id).box.borderBox;
+      return [Number(box.x), Number(box.y)];
+    });
+  };
+  assert.deepEqual(positions(320, "left"), [[90, 0], [0, 0], [220, 0]]);
+  assert.deepEqual(positions(200, "right"), [[0, 0], [110, 30], [130, 0]]);
 });
 
 void test("Req 5.4: a real position:absolute document places the box at its insets, out of flow", () => {
@@ -439,7 +454,7 @@ void test("max-height clamps an auto content height that overflows", () => {
   // A tall child gives the parent a large auto content height; max-height caps it.
   const { dom, tree } = layoutDoc(
     '<div class="p"><span class="tall"></span></div>',
-    ".p { width: 100px; max-height: 30px } .tall { height: 200px }",
+    ".p { width: 100px; max-height: 30px } .tall { display: block; height: 200px }",
   );
   const p = fragmentForNode(tree, elementsByTag(dom, "div")[0]!.id);
   assert.equal(Number(p.box.contentBox.height), 30, "max-height caps the auto content height");
@@ -483,7 +498,7 @@ void test("the clip rectangle is the padding box, and the box's own background i
   const sheets = [
     parseCss(
       enc(
-        ".p { width: 100px; height: 50px; padding-top: 5px; padding-right: 5px; padding-bottom: 5px; padding-left: 5px; overflow: hidden; background-color: blue } .c { height: 20px; background-color: red }",
+        ".p { display: block; width: 100px; height: 50px; padding-top: 5px; padding-right: 5px; padding-bottom: 5px; padding-left: 5px; overflow: hidden; background-color: blue } .c { display: block; height: 20px; background-color: red }",
       ),
     ),
   ];

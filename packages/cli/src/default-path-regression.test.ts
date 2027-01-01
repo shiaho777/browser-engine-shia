@@ -53,7 +53,7 @@ function pipeline(html: string, css: string): { tree: FragmentTree; ops: string[
 
 // A plain block document that declares NONE of the new layout/compositing props.
 const PLAIN_HTML = "<div><div></div><div></div></div>";
-const PLAIN_CSS = ".a { color: red } div { width: 200px; height: 30px }";
+const PLAIN_CSS = ".a { color: red } div { display: block; width: 200px; height: 30px }";
 
 void test("Req 7.2: a plain document triggers NO advanced layout branch (block geometry only)", () => {
   const { tree } = pipeline(PLAIN_HTML, PLAIN_CSS);

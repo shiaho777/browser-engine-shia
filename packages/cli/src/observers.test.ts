@@ -117,6 +117,72 @@ void test("MutationObserver: takeRecords drains the queue; disconnect cancels de
   assert.equal(out, JSON.stringify(["took:1:childList"]));
 });
 
+void test("MutationObserver: a removed subtree keeps subtree observers until notification", () => {
+  const out = run(
+    new FineSession(DOC),
+    `
+    const log = [];
+    const a = document.getElementById("a");
+    const s = document.getElementById("s");
+    new MutationObserver((records) => {
+      for (const r of records) log.push(r.type + "@" + (r.target.id || "?") + ":" + (r.attributeName || ""));
+    }).observe(a, { subtree: true, childList: true, attributes: true, characterData: true });
+    a.removeChild(s);
+    s.setAttribute("data-x", "1");
+    s.appendChild(document.createElement("i"));
+    s.firstChild.data = "yo";
+    log.push("sync");
+    queueMicrotask(() => { s.setAttribute("data-y", "2"); });
+    __r = log;
+    `,
+  );
+  assert.equal(out, JSON.stringify([
+    "sync",
+    "childList@a:",
+    "attributes@s:data-x",
+    "childList@s:",
+    "characterData@?:",
+  ]));
+});
+
+void test("MutationObserver: subtree:false does not follow a removed node", () => {
+  const out = run(
+    new FineSession(DOC),
+    `
+    const log = [];
+    const a = document.getElementById("a");
+    const s = document.getElementById("s");
+    new MutationObserver((records) => {
+      for (const r of records) log.push(r.type + "@" + (r.target.id || "?"));
+    }).observe(a, { childList: true, attributes: true });
+    a.removeChild(s);
+    s.setAttribute("data-x", "1");
+    __r = log;
+    `,
+  );
+  assert.equal(out, JSON.stringify(["childList@a"]));
+});
+
+void test("MutationObserver: attribute-only subtree still watches until the checkpoint, then stops", () => {
+  const out = run(
+    new FineSession(DOC),
+    `
+    const log = [];
+    const a = document.getElementById("a");
+    const s = document.getElementById("s");
+    new MutationObserver((records) => {
+      for (const r of records) log.push(r.attributeName);
+    }).observe(a, { subtree: true, attributes: true });
+    a.removeChild(s);
+    s.setAttribute("data-x", "1");
+    log.push("sync");
+    queueMicrotask(() => { s.setAttribute("data-y", "2"); log.push("after"); });
+    __r = log;
+    `,
+  );
+  assert.equal(out, JSON.stringify(["sync", "data-x", "after"]));
+});
+
 void test("MutationObserver: observe() without any observation flag throws; bad target throws", () => {
   const out = run(
     new FineSession(DOC),
@@ -180,6 +246,45 @@ void test("ResizeObserver: box option and disconnect/unobserve", () => {
   assert.equal(out, JSON.stringify(["a:100x100"]));
 });
 
+void test("ResizeObserver: scroll pinning preserves the observed box size", () => {
+  const out = run(
+    new FineSession(
+      '<html><body><div id="s" style="position:sticky;top:0;width:80px;height:30px;margin-top:300px"></div>' +
+        '<div style="height:2000px"></div></body></html>',
+    ),
+    `
+    const log = [];
+    new ResizeObserver((entries) => {
+      for (const e of entries) log.push(e.contentRect.y + "x" + e.contentRect.height);
+    }).observe(document.getElementById("s"));
+    queueMicrotask(() => {
+      window.scrollTo(0, 400);
+      log.push("scrolled");
+    });
+    __r = log;
+    `,
+  );
+  assert.equal(out, JSON.stringify(["scrolled", "0x30"]));
+});
+
+void test("ResizeObserver: scrolling a static box does not deliver again", () => {
+  const out = run(
+    new FineSession(DOC),
+    `
+    const log = [];
+    new ResizeObserver((entries) => {
+      for (const e of entries) log.push(e.contentRect.width + "x" + e.contentRect.height);
+    }).observe(document.getElementById("a"));
+    queueMicrotask(() => {
+      window.scrollTo(0, 500);
+      log.push("scrolled");
+    });
+    __r = log;
+    `,
+  );
+  assert.equal(out, JSON.stringify(["scrolled", "100x100"]));
+});
+
 void test("IntersectionObserver: real geometry — in-viewport intersects, far-off does not", () => {
   const out = run(
     new FineSession(DOC),
@@ -200,27 +305,85 @@ void test("IntersectionObserver: real geometry — in-viewport intersects, far-o
   assert.equal(out, JSON.stringify(["a:true:1.00", "far:false"]));
 });
 
+void test("IntersectionObserverEntry exposes native feature checks and reports a revealed target", () => {
+  const out = run(new FineSession(DOC), `
+    const prototype = IntersectionObserverEntry.prototype;
+    __r = ["intersectionRatio" in prototype, "isIntersecting" in prototype,
+      PerformanceObserver.supportedEntryTypes.includes("resource")];
+    const target = document.getElementById("far");
+    const observer = new IntersectionObserver(([entry]) => {
+      __r.push([entry instanceof IntersectionObserverEntry, entry.target === target,
+        entry.isIntersecting, entry.intersectionRatio]);
+      if (!entry.isIntersecting) window.scrollTo(0, 2000);
+    });
+    observer.observe(target);
+  `);
+  assert.equal(out, JSON.stringify([true, true, true, [true, true, false, 0], [true, true, true, 1]]));
+});
+
 void test("IntersectionObserver: threshold crossing and root option identity", () => {
   const out = run(
     new FineSession(DOC),
     `
     const log = [];
     const a = document.getElementById("a");
-    // #a is 100x100 fully inside an 800x600 viewport ⇒ ratio 1.0, crossing
-    // every threshold; a mutation shrinking the viewport-visible part moves it.
     const io = new IntersectionObserver((entries) => {
       for (const e of entries) log.push(e.target.id + ":" + e.isIntersecting + ":" + e.intersectionRatio.toFixed(2));
+      if (log.length === 1) queueMicrotask(() => {
+        a.style.marginTop = "-60px";
+      });
     }, { threshold: [0, 0.5, 1] });
     io.observe(a);
-    queueMicrotask(() => {
-      a.style.marginTop = "-60px"; // 40% still visible ⇒ ratio 0.4 ⇒ threshold index drop
-      __r = log;
-    });
+    __r = log;
     `,
   );
   // margin-top:-60 pulls #a's border box to y=-52 (body margin contributes 8)
   // ⇒ 48 of 100 px visible ⇒ ratio 0.48, threshold index drops.
   assert.equal(out, JSON.stringify(["a:true:1.00", "a:true:0.48"]));
+});
+
+void test("IntersectionObserver: document scroll moves the viewport and delivers on the next microtask", () => {
+  const out = run(
+    new FineSession(DOC),
+    `
+    const log = [];
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) log.push(e.target.id + ":" + e.isIntersecting);
+    });
+    io.observe(document.getElementById("a"));
+    io.observe(document.getElementById("far"));
+    window.scrollTo(0, 2000);
+    log.push("sync");
+    __r = log;
+    `,
+  );
+  // Same-turn scroll is visible to the first observation. The callback runs
+  // after the script, not inside scrollTo.
+  assert.equal(out, JSON.stringify(["sync", "a:false", "far:true"]));
+});
+
+void test("IntersectionObserver: scrolling an element root reveals a child after the checkpoint", () => {
+  const out = run(
+    new FineSession(
+      '<html><body><div id="clip" style="width:100px;height:40px;overflow:auto">' +
+        '<div id="inner" style="width:20px;height:20px;margin-top:500px"></div></div></body></html>',
+    ),
+    `
+    const log = [];
+    const clip = document.getElementById("clip");
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) log.push(e.isIntersecting ? "in" : "out");
+      if (entries.some(e => !e.isIntersecting)) queueMicrotask(() => {
+        clip.scrollTop = 500;
+        log.push("sync2");
+      });
+    }, { root: clip });
+    io.observe(document.getElementById("inner"));
+    log.push("sync1");
+    __r = log;
+    `,
+  );
+  assert.equal(out, JSON.stringify(["sync1", "out", "sync2", "in"]));
 });
 
 void test("IntersectionObserver: element root bounds clip the intersection", () => {
@@ -242,4 +405,71 @@ void test("IntersectionObserver: element root bounds clip the intersection", () 
   );
   // inner is 50x100 at y=60 inside a 100px-tall clip root ⇒ 40% visible.
   assert.equal(out, JSON.stringify(["true:0.40:100x100"]));
+});
+
+void test("intersection margins include nested scrollports and exclude unrelated roots", () => {
+  const out = run(new FineSession(
+    '<html><body><div id="port" style="width:200px;height:50px;overflow:auto;border:3px solid">' +
+    '<div style="height:60px"></div><div id="target" style="height:10px"></div></div><div id="other">other</div></body></html>'
+  ), `
+    const port = document.getElementById("port");
+    const target = document.getElementById("target");
+    const log = [];
+    const observer = new IntersectionObserver(entries => {
+      log.push(entries.map(e => [e.target.id, e.isIntersecting, e.intersectionRatio, e.rootBounds.height]));
+      observer.observe(target);
+    }, { root: port, rootMargin: "10% 0px", threshold: [] });
+    observer.observe(target);
+    observer.observe(document.getElementById("other"));
+    const nested = new IntersectionObserver(([entry]) => log.push(entry.intersectionRatio), {scrollMargin: "20px"});
+    nested.observe(target);
+    __r = [observer.thresholds, nested.scrollMargin, log];
+  `);
+  assert.equal(out, JSON.stringify([[0], "20px 20px 20px 20px", [[["target", true, 1, 90], ["other", false, 0, 90]], 1]]));
+});
+
+void test("intersection observers reject malformed margins and preserve duplicate thresholds", () => {
+  const out = run(new FineSession(DOC), `
+    const log = [];
+    for (const margin of ["2em", "0 0", "1px 2px 3px 4px 5px"]) {
+      try { new IntersectionObserver(() => {}, {scrollMargin:margin}); } catch (e) { log.push(e.name); }
+    }
+    const io = new IntersectionObserver(() => {}, {root:document, threshold:new Set([.5,0])});
+    __r = [log, io.root === document, io.thresholds, new IntersectionObserver(() => {}, {threshold:[.5,.5]}).thresholds];
+  `);
+  assert.equal(out, JSON.stringify([["SyntaxError","SyntaxError","SyntaxError"], true, [0,.5], [.5,.5]]));
+});
+
+void test("user timing measures marks, clones detail and delivers buffered records", () => {
+  const out = run(new FineSession(DOC), `
+    const log = [];
+    const detail = { value: 3 };
+    const a = performance.mark("begin", {startTime: 4, detail});
+    detail.value++;
+    const obs = new PerformanceObserver(list => log.push(list.getEntries().map(row => row.entryType)));
+    obs.observe({type:"mark", buffered:true});
+    obs.observe({type:"measure"});
+    const b = performance.measure("delta", {start:"begin", end:11});
+    performance.clearMarks("begin");
+    let error;
+    try { performance.measure("bad", "begin"); } catch(e) { error = e.name; }
+    __r = [a.detail.value, b.duration, performance.getEntriesByType("mark").length, error, log];
+  `);
+  assert.equal(out, JSON.stringify([3, 7, 0, "SyntaxError", [["mark","measure"]]]));
+});
+
+void test("long tasks go only to the active observer with a snapshot of attribution", () => {
+  const out = run(new FineSession(DOC), `
+    __r = [];
+    const obs = new PerformanceObserver((list, observer) => {
+      observer.disconnect();
+      const entry = list.getEntriesByName("self", "longtask")[0];
+      __r.push(list instanceof PerformanceObserverEntryList, entry instanceof PerformanceLongTaskTiming,
+        entry.duration >= 50, entry.attribution[0] instanceof TaskAttributionTiming,
+        performance.getEntriesByType("longtask").length, observer.takeRecords().length);
+    });
+    obs.observe({type:"longtask"});
+    setTimeout(() => { const end = performance.now() + 52; while (performance.now() < end) {} }, 0);
+  `);
+  assert.equal(out, JSON.stringify([true, true, true, true, 0, 0]));
 });

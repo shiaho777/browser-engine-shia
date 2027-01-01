@@ -21,16 +21,34 @@
  * broken subresource is a graceful web condition (the document renders without
  * it), never a thrown error.
  */
-import type { DomNode, DomTree, NodeId } from "@browser-engine/ir";
+import { isHtmlElement, type DomNode, type DomTree, type NodeId } from "@browser-engine/ir";
 import { crossoriginSettings } from "@browser-engine/guest";
+import type { MediaEnvironment } from "@browser-engine/css-parser";
 
-import { isActiveStylesheetLink } from "./link-rel.js";
+import { imageSourceCandidates, parseSrcset } from "./images.js";
+import { isActiveStylesheetLink, isEnabledStylesheetLink } from "./link-rel.js";
+
+import { resolveUrl } from "./resource-url.js";
+
+export { resolveUrl };
 
 /** Fetch a URL to bytes, or `undefined` on any failure (injected for tests). */
 export type FetchFn = (url: string) => Promise<Uint8Array | undefined>;
 
 /** A loaded subresource cache, keyed by ABSOLUTE resolved URL. */
 export type ResourceCache = ReadonlyMap<string, Uint8Array>;
+
+export interface ResourceSource {
+  readonly url: string;
+  readonly originClean?: boolean;
+  readonly referrerPolicy?: string;
+}
+
+export interface ResourceLoader {
+  (href: string): Uint8Array | undefined;
+  readonly source?: (href: string) => ResourceSource | undefined;
+  readonly requiresElementRequest?: (href: string) => boolean;
+}
 
 /** Stable diagnostic for one attempted external resource fetch. */
 export interface ResourceLoadEvent {
@@ -109,7 +127,7 @@ function browserHeaders(url: string): Record<string, string> {
   return headers;
 }
 
-export const defaultFetch: FetchFn = async (url: string) => {
+export const defaultFetch = async (url: string, resolved?: (url: string) => void): Promise<Uint8Array | undefined> => {
   const controller = new AbortController();
   const timer = setTimeout(() => {
     controller.abort();
@@ -123,7 +141,9 @@ export const defaultFetch: FetchFn = async (url: string) => {
     if (!res.ok) {
       return undefined;
     }
-    return new Uint8Array(await res.arrayBuffer());
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    resolved?.(res.url || url);
+    return bytes;
   } catch {
     return undefined;
   } finally {
@@ -131,29 +151,19 @@ export const defaultFetch: FetchFn = async (url: string) => {
   }
 };
 
-/** Resolve a possibly-relative href against the document base URL, or `null`. */
-export function resolveUrl(href: string, baseUrl: string): string | null {
-  try {
-    return new URL(href, baseUrl).href;
-  } catch {
-    return null;
-  }
-}
-
 /** The URL base used for document subresources: frozen first `<base href>`, else the document URL. */
 export function documentBaseUrl(dom: DomTree, documentUrl: string): string {
-  for (const node of documentOrder(dom)) {
-    if (node.kind !== "element" || node.tag !== "base") {
-      continue;
-    }
-    const href = node.attrs?.get("href");
-    if (href === undefined) {
-      continue;
-    }
-    const resolved = resolveUrl(href, documentUrl);
-    return resolved === null || isDisallowedBaseUrl(resolved) ? documentUrl : resolved;
-  }
-  return documentUrl;
+  return explicitDocumentBaseUrl(dom, documentUrl) ?? documentUrl;
+}
+
+export function explicitDocumentBaseUrl(dom: DomTree, documentUrl: string): string | null {
+  const href = resourceElements(dom, true).base;
+  return href === undefined ? null : resolveDocumentBaseHref(href, documentUrl);
+}
+
+export function resolveDocumentBaseHref(href: string, documentUrl: string): string {
+  const resolved = resolveUrl(href, documentUrl);
+  return resolved === null || isDisallowedBaseUrl(resolved) ? documentUrl : resolved;
 }
 
 /** HTML disallows data:/javascript: document bases; they freeze back to the fallback URL. */
@@ -176,13 +186,16 @@ export function discoverSubresources(
   documentUrl: string,
   options: {
     readonly stylesheetsOnly?: boolean;
+    readonly stylesheetMedia?: MediaEnvironment;
+    readonly shouldFetchStylesheet?: (link: DomNode) => boolean;
     /** RFC 0027: the document's CSP — `style-src`/`img-src` gate each
      *  discovered URL; `upgrade-insecure-requests`/`block-all-mixed-content`
      *  rewrite/refuse http targets. */
     readonly csp?: import("./csp.js").CspContext | null;
   } = {},
 ): string[] {
-  const baseUrl = documentBaseUrl(dom, documentUrl);
+  const { base, elements } = resourceElements(dom);
+  const baseUrl = base === undefined ? documentUrl : resolveDocumentBaseHref(base, documentUrl);
   const urls = new Set<string>();
   const stylesheetsOnly = options.stylesheetsOnly === true;
   const csp = options.csp ?? null;
@@ -204,26 +217,16 @@ export function discoverSubresources(
       urls.add(abs);
     }
   };
-  for (const node of documentOrder(dom)) {
+  for (const node of elements) {
     if (node.kind !== "element") {
       continue;
     }
-    if (isActiveStylesheetLink(node)) {
-      add(node.attrs?.get("href"), { allowEmpty: true, kind: "style" });
+    if (isActiveStylesheetLink(node, options.stylesheetMedia)) {
+      if (options.shouldFetchStylesheet?.(node) !== false) {
+        add(node.attrs?.get("href"), { allowEmpty: true, kind: "style" });
+      }
     } else if (!stylesheetsOnly && node.tag === "img") {
-      add(node.attrs?.get("src"), { kind: "img" });
-      const srcset = node.attrs?.get("srcset");
-      if (srcset !== undefined && srcset.length > 0) {
-        const first = srcset.split(",")[0]?.trim().split(/\s+/)[0];
-        add(first, { kind: "img" });
-      }
-    } else if (node.tag === "source") {
-      add(node.attrs?.get("src"), { kind: "img" });
-      const srcset = node.attrs?.get("srcset");
-      if (srcset !== undefined && srcset.length > 0) {
-        const first = srcset.split(",")[0]?.trim().split(/\s+/)[0];
-        add(first, { kind: "img" });
-      }
+      for (const src of imageSourceCandidates(node, false, dom)) add(src, { kind: "img" });
     }
   }
   return [...urls];
@@ -240,7 +243,19 @@ export function collectCrossoriginSettings(
   dom: DomTree,
   documentUrl: string,
 ): ReadonlyMap<string, { readonly mode: "cors"; readonly credentials: "same-origin" | "include" }> {
-  const baseUrl = documentBaseUrl(dom, documentUrl);
+  return crossoriginMap(dom, documentUrl, resourceElements(dom));
+}
+
+export function documentFetchSettings(dom: DomTree, documentUrl: string, responsePolicy?: string) {
+  const resources = resourceElements(dom);
+  return {
+    referrerPolicy: referrerFromElements(resources.elements, responsePolicy),
+    crossMap: crossoriginMap(dom, documentUrl, resources),
+  };
+}
+
+function crossoriginMap(dom: DomTree, documentUrl: string, { base, elements }: ResourceElements) {
+  const baseUrl = base === undefined ? documentUrl : resolveDocumentBaseHref(base, documentUrl);
   const out = new Map<string, { mode: "cors"; credentials: "same-origin" | "include" }>();
   const collect = (
     href: string | undefined,
@@ -250,17 +265,21 @@ export function collectCrossoriginSettings(
     const abs = resolveUrl(href, baseUrl);
     if (abs !== null) out.set(abs, settings);
   };
-  for (const node of documentOrder(dom)) {
+  for (const node of elements) {
     if (node.kind !== "element") continue;
     const settings = crossoriginSettings(node.attrs?.get("crossorigin"));
     if (settings === null) continue;
-    if (node.tag === "img" || (node.tag === "source" &&
-        (node.parent === null || node.parent === undefined ||
-          (dom.nodes.get(node.parent)?.tag !== "video" && dom.nodes.get(node.parent)?.tag !== "audio")))) {
+    if (node.tag === "img") {
       collect(node.attrs?.get("src"), settings);
-      const srcset = node.attrs?.get("srcset");
-      if (srcset !== undefined && srcset.length > 0) {
-        collect(srcset.split(",")[0]?.trim().split(/\s+/)[0], settings);
+      for (const { url } of parseSrcset(node.attrs?.get("srcset") ?? "")) collect(url, settings);
+      const parent = node.parent === null ? undefined : dom.nodes.get(node.parent);
+      if (parent?.tag === "picture") {
+        for (const id of parent.children) {
+          if (id === node.id) break;
+          const source = dom.nodes.get(id);
+          if (source?.tag !== "source") continue;
+          for (const { url } of parseSrcset(source.attrs?.get("srcset") ?? "")) collect(url, settings);
+        }
       }
     } else if (node.tag === "video" || node.tag === "audio") {
       // RFC 0035: `crossorigin` media fetches are cors-mode too (the media
@@ -290,23 +309,21 @@ export function collectSubresourceDestinations(
   dom: DomTree,
   documentUrl: string,
 ): ReadonlyMap<string, "image" | "style" | "video" | "audio"> {
-  const baseUrl = documentBaseUrl(dom, documentUrl);
+  const { base, elements } = resourceElements(dom);
+  const baseUrl = base === undefined ? documentUrl : resolveDocumentBaseHref(base, documentUrl);
   const out = new Map<string, "image" | "style" | "video" | "audio">();
   const add = (href: string | undefined, dest: "image" | "style" | "video" | "audio"): void => {
     if (href === undefined || href.length === 0 || isDataUrl(href)) return;
     const abs = resolveUrl(href, baseUrl);
     if (abs !== null) out.set(abs, dest);
   };
-  for (const node of documentOrder(dom)) {
+  for (const node of elements) {
     if (node.kind !== "element") continue;
     if (isActiveStylesheetLink(node)) {
       add(node.attrs?.get("href"), "style");
     } else if (node.tag === "img") {
       add(node.attrs?.get("src"), "image");
-      const srcset = node.attrs?.get("srcset");
-      if (srcset !== undefined && srcset.length > 0) {
-        add(srcset.split(",")[0]?.trim().split(/\s+/)[0], "image");
-      }
+      for (const { url } of parseSrcset(node.attrs?.get("srcset") ?? "")) add(url, "image");
     } else if (node.tag === "video" || node.tag === "audio") {
       // RFC 0035: media elements declare their real Fetch destinations —
       // "video"/"audio" for the resource + <source> children, "image" for
@@ -326,30 +343,98 @@ export function collectSubresourceDestinations(
         : undefined;
       if (parent === "video" || parent === "audio") continue;
       add(node.attrs?.get("src"), "image");
-      const srcset = node.attrs?.get("srcset");
-      if (srcset !== undefined && srcset.length > 0) {
-        add(srcset.split(",")[0]?.trim().split(/\s+/)[0], "image");
-      }
+      for (const { url } of parseSrcset(node.attrs?.get("srcset") ?? "")) add(url, "image");
     }
   }
   return out;
 }
 
-/** Traverse connected nodes in tree order without assuming `dom.nodes` is a concrete Map. */
-function documentOrder(dom: DomTree): DomNode[] {
-  const out: DomNode[] = [];
-  const visit = (id: NodeId): void => {
-    const node = dom.nodes.get(id);
-    if (node === undefined) {
-      return;
+type ResourceElements = {
+  base: string | undefined;
+  elements: DomNode[];
+  images: boolean;
+  svg: boolean;
+  complex?: boolean;
+  imageIds?: NodeId[];
+  mediaIds?: NodeId[];
+};
+const parsedResources = new WeakMap<DomTree, ResourceElements>();
+const trackedResources = new WeakSet<DomTree>();
+
+export function trackResourceElements(dom: DomTree): void {
+  trackedResources.add(dom);
+}
+
+function resourceTag(tag: string | undefined): boolean {
+  return tag === "link" || tag === "img" || tag === "source" || tag === "meta" ||
+    tag === "script" || tag === "video" || tag === "audio";
+}
+
+export function invalidateResourceElements(dom: DomTree, tag?: string): void {
+  if (tag === undefined || tag === "base" || resourceTag(tag)) parsedResources.delete(dom);
+}
+
+export function mayHaveDocumentImages(dom: DomTree): boolean {
+  return parsedResources.get(dom)?.images ?? true;
+}
+
+export function mayHaveInlineSvg(dom: DomTree): boolean {
+  return parsedResources.get(dom)?.svg ?? true;
+}
+
+const noResources: readonly NodeId[] = Object.freeze([]);
+
+export function indexedResourceIds(dom: DomTree, key: "imageIds" | "mediaIds"): readonly NodeId[] | undefined {
+  const index = parsedResources.get(dom);
+  if (!index || index.complex) return;
+  return index[key] ?? noResources;
+}
+
+function resourceElements(dom: DomTree, baseOnly = false): ResourceElements {
+  const cached = parsedResources.get(dom);
+  if (cached) return cached;
+  const reusable = trackedResources.has(dom) || Object.isFrozen(dom) && Object.isFrozen(dom.nodes);
+  const collect = reusable || !baseOnly;
+  const result: ResourceElements = { base: undefined, elements: [], images: false, svg: false };
+  const pending = [dom.root];
+  while (pending.length) {
+    const node = dom.nodes.get(pending.pop()!);
+    if (!node) continue;
+    if (node.kind === "element") {
+      const tag = node.tag;
+      if (node.shadow !== undefined) result.images = result.svg = true;
+      if (node.shadow !== undefined || tag === "template" || tag === "iframe" || tag === "embed" || tag === "object") {
+        result.complex = true;
+      }
+      if (tag === "img" || tag === "image") {
+        result.images = true;
+        if (reusable && !result.complex) {
+          if (result.imageIds?.length === 512) result.complex = true;
+          else (result.imageIds ??= []).push(node.id);
+        }
+      }
+      if (reusable && !result.complex && (tag === "video" || tag === "audio")) (result.mediaIds ??= []).push(node.id);
+      if (tag === "svg") result.svg = true;
+      if (tag === "template" && node.templateContent === undefined && isHtmlElement(node)) continue;
+      if (tag === "base" && result.base === undefined) {
+        result.base = node.attrs?.get("href");
+        if (!collect && result.base !== undefined) return result;
+      } else if (collect && resourceTag(tag)) result.elements.push(node);
     }
-    out.push(node);
-    for (const child of node.children) {
-      visit(child);
+    const children = node.children;
+    for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]!);
+  }
+  if (reusable && result.elements.length <= 512) {
+    if (result.complex) {
+      delete result.imageIds;
+      delete result.mediaIds;
+    } else {
+      if (result.imageIds) Object.freeze(result.imageIds);
+      if (result.mediaIds) Object.freeze(result.mediaIds);
     }
-  };
-  visit(dom.root);
-  return out;
+    parsedResources.set(dom, result);
+  }
+  return result;
 }
 
 /** URL schemes are ASCII case-insensitive. */
@@ -377,6 +462,8 @@ export async function loadResourcesWithTrace(
   fetchFn: FetchFn = defaultFetch,
   options: {
     readonly stylesheetsOnly?: boolean;
+    readonly stylesheetMedia?: MediaEnvironment;
+    readonly shouldFetchStylesheet?: (link: DomNode) => boolean;
     readonly existing?: ResourceCache;
     /** RFC 0027: CSP gate for the discovered URLs (style-src/img-src +
      *  upgrade/mixed-content). */
@@ -384,11 +471,19 @@ export async function loadResourcesWithTrace(
   } = {},
 ): Promise<ResourceLoadResult> {
   const urls = discoverSubresources(dom, baseUrl, options);
+  return loadResourceUrlsWithTrace(urls, fetchFn, options.existing);
+}
+
+export async function loadResourceUrlsWithTrace(
+  urls: Iterable<string>,
+  fetchFn: FetchFn = defaultFetch,
+  existing?: ResourceCache,
+): Promise<ResourceLoadResult> {
   const cache = new Map<string, Uint8Array>();
-  if (options.existing !== undefined) {
-    for (const [k, v] of options.existing) cache.set(k, v);
+  if (existing !== undefined) {
+    for (const [k, v] of existing) cache.set(k, v);
   }
-  const pending = urls.filter((url) => !cache.has(url));
+  const pending = [...urls].filter((url) => !cache.has(url));
   const events = await Promise.all(
     pending.map(async (url): Promise<ResourceLoadEvent> => {
       const bytes = await fetchFn(url);
@@ -413,41 +508,95 @@ export async function loadResourcesWithTrace(
 export function cacheLoader(
   cache: ResourceCache,
   baseUrl: string,
-): (href: string) => Uint8Array | undefined {
-  return (href: string) => {
+  sources?: ReadonlyMap<string, ResourceSource>,
+  elementRequests?: ReadonlySet<string>,
+): ResourceLoader {
+  const load = (href: string): Uint8Array | undefined => {
     const abs = resolveUrl(href, baseUrl);
     return abs === null ? undefined : cache.get(abs);
   };
+  return Object.assign(load, {
+    ...(sources === undefined ? {} : { source: (href: string) => sources.get(resolveUrl(href, baseUrl) ?? href) }),
+    ...(elementRequests === undefined || elementRequests.size === 0 ? {} : {
+      requiresElementRequest: (href: string) => elementRequests.has(resolveUrl(href, baseUrl) ?? href),
+    }),
+  });
 }
 
-/**
- * The document's referrer policy from `<meta name="referrer" content="…">`
- * (RFC 0009). Per HTML, the LAST element in tree order whose content is a
- * recognized policy wins; unrecognized/empty values and absent metas fall back
- * to `undefined` (the caller applies the network stack's default).
- */
-export function documentReferrerPolicy(dom: DomTree): string | undefined {
-  const KNOWN: ReadonlySet<string> = new Set([
-    "no-referrer",
-    "no-referrer-when-downgrade",
-    "origin",
-    "origin-when-cross-origin",
-    "same-origin",
-    "strict-origin",
-    "strict-origin-when-cross-origin",
-    "unsafe-url",
-  ]);
+const REFERRER_POLICIES: ReadonlySet<string> = new Set([
+  "no-referrer",
+  "no-referrer-when-downgrade",
+  "origin",
+  "origin-when-cross-origin",
+  "same-origin",
+  "strict-origin",
+  "strict-origin-when-cross-origin",
+  "unsafe-url",
+]);
+
+export function referrerPolicyToken(value: string | undefined): string | undefined {
+  const normalized = value?.trim().toLowerCase();
+  return normalized !== undefined && REFERRER_POLICIES.has(normalized) ? normalized : undefined;
+}
+
+export function headerReferrerPolicy(value: string | undefined): string | undefined {
   let policy: string | undefined;
-  for (const node of documentOrder(dom)) {
+  for (const token of value?.split(",") ?? []) {
+    const candidate = referrerPolicyToken(token);
+    if (candidate !== undefined) policy = candidate;
+  }
+  return policy;
+}
+
+export function documentReferrerPolicy(dom: DomTree, responsePolicy?: string): string | undefined {
+  return referrerFromElements(resourceElements(dom).elements, responsePolicy);
+}
+
+function referrerFromElements(elements: readonly DomNode[], responsePolicy?: string): string | undefined {
+  let policy = headerReferrerPolicy(responsePolicy);
+  for (const node of elements) {
     if (node.kind !== "element" || node.tag !== "meta") continue;
     const name = node.attrs?.get("name");
     if (name === undefined || name.trim().toLowerCase() !== "referrer") continue;
-    const content = node.attrs?.get("content");
-    if (content === undefined) continue;
-    const v = content.trim().toLowerCase();
-    if (KNOWN.has(v)) policy = v;
+    const candidate = referrerPolicyToken(node.attrs?.get("content"));
+    if (candidate !== undefined) policy = candidate;
   }
   return policy;
+}
+
+interface StylesheetRequestSettings {
+  readonly mode: "cors" | "no-cors";
+  readonly credentials: "same-origin" | "include";
+  readonly referrerPolicy?: string;
+}
+
+export function collectStylesheetRequestSettings(
+  dom: DomTree, documentUrl: string, referrerPolicy: string | undefined, csp: import("./csp.js").CspContext,
+): ReadonlyMap<string, StylesheetRequestSettings | null> {
+  const { base, elements } = resourceElements(dom);
+  const baseUrl = base === undefined ? documentUrl : resolveDocumentBaseHref(base, documentUrl);
+  const result = new Map<string, StylesheetRequestSettings | null>();
+  for (const node of elements) {
+    if (!isEnabledStylesheetLink(node)) continue;
+    const href = node.attrs?.get("href");
+    if (href === undefined || isDataUrl(href)) continue;
+    const resolved = resolveUrl(href, baseUrl);
+    if (resolved === null) continue;
+    const { url, blocked } = csp.gateSubresourceUrl(resolved);
+    if (blocked) continue;
+    const previous = result.get(url);
+    if (previous === null) continue;
+    const cors = crossoriginSettings(node.attrs?.get("crossorigin"));
+    const policy = referrerPolicyToken(node.attrs?.get("referrerpolicy")) ?? referrerPolicy;
+    const mode = cors?.mode ?? "no-cors";
+    const credentials = cors?.credentials ?? "include";
+    if (previous === undefined) {
+      result.set(url, { mode, credentials, ...(policy === undefined ? {} : { referrerPolicy: policy }) });
+    } else if (mode !== previous.mode || credentials !== previous.credentials) {
+      result.set(url, null);
+    }
+  }
+  return result;
 }
 
 /** Re-export the NodeId type position used by image-cache callers. */

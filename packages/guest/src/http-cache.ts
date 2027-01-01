@@ -7,16 +7,19 @@
  */
 
 import type { NetworkRequest, NetworkResponse } from "./network.js";
+import type { AddressSpace } from "./private-network.js";
+import { createHash } from "node:crypto";
 
 export interface CacheEntry {
   readonly url: string;
+  readonly responseUrl: string;
+  readonly addressSpace?: AddressSpace;
   readonly status: number;
   /** Response headers (lowercased names), minus per-request `Set-Cookie`. */
   readonly headers: Readonly<Record<string, string>>;
   readonly body: Uint8Array;
   /** Wall-clock ms when the response completed (freshness baseline). */
   readonly storedAt: number;
-  /** Request-header values for the response's `Vary` fields, sorted. */
   readonly varyKey: readonly string[];
   /** `Vary` field names this entry keys on. */
   readonly varyFields: readonly string[];
@@ -53,20 +56,93 @@ function parseHttpDate(value: string | undefined): number {
 
 /** The set of methods a cache may serve/store (safe + reusable by spec). */
 const CACHEABLE_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
-const STORABLE_STATUS: ReadonlySet<number> = new Set([200, 203, 204, 206, 301, 308, 404, 410]);
+const STORABLE_STATUS: ReadonlySet<number> = new Set([200, 203, 204, 301, 308, 404, 410]);
+
+function isRangeRequest(req: NetworkRequest): boolean {
+  return Object.keys(req.headers ?? {}).some((name) => name.toLowerCase() === "range");
+}
+
+/**
+ * Credential partition for the cache key. The HTTP spec keys entries by URL +
+ * `Vary`; a browser additionally must not let one credential context read a
+ * response stored by another. The credentials mode and a digest of the
+ * `Authorization` header are part of the key (the header is hashed so the
+ * map never retains the secret in a diagnostic dump).
+ */
+function partitionKey(url: string, req: NetworkRequest): string {
+  const credentials = req.credentials ?? "same-origin";
+  const method = (req.method ?? "GET").toUpperCase();
+  const auth = varyValue(req, "authorization");
+  const cookies = varyValue(req, "cookie");
+  const origin = req.initiator && URL.canParse(req.initiator) ? new URL(req.initiator).origin : "";
+  return [method, origin, credentials, auth, cookies, url].join("\0");
+}
 
 export class HttpCache {
   readonly #entries = new Map<string, CacheEntry[]>();
+  readonly #usage = new Map<CacheEntry, string>();
+  #bytes = 0;
+  #background = false;
 
-  /** Count of stored entries — diagnostics/tests. */
+  get #byteLimit(): number {
+    return this.#background ? Math.min(this.maxBytes, 4 * 1024 * 1024) : this.maxBytes;
+  }
+
+  get #entryLimit(): number {
+    return this.#background ? Math.min(this.maxEntries, 96) : this.maxEntries;
+  }
+
+  setBackground(background: boolean): void {
+    this.#background = background;
+    this.#makeRoom(0, 0);
+  }
+
+  constructor(readonly maxBytes = 32 * 1024 * 1024, readonly maxEntries = 512) {}
+
   get size(): number {
-    let n = 0;
-    for (const list of this.#entries.values()) n += list.length;
-    return n;
+    return this.#usage.size;
+  }
+
+  get byteLength(): number {
+    return this.#bytes;
   }
 
   clear(): void {
     this.#entries.clear();
+    this.#usage.clear();
+    this.#bytes = 0;
+  }
+
+  #remove(entry: CacheEntry): void {
+    const key = this.#usage.get(entry);
+    if (key === undefined) return;
+    this.#usage.delete(entry);
+    this.#bytes -= entry.body.byteLength;
+    const list = this.#entries.get(key)!;
+    list.splice(list.indexOf(entry), 1);
+    if (!list.length) this.#entries.delete(key);
+  }
+
+  invalidate(url: string): void {
+    for (const entry of this.#usage.keys()) if (entry.url === url) this.#remove(entry);
+  }
+
+  #makeRoom(bytes: number, count: number): void {
+    while (this.#usage.size + count > this.#entryLimit || this.#bytes + bytes > this.#byteLimit) {
+      const oldest = this.#usage.keys().next().value;
+      if (!oldest) break;
+      this.#remove(oldest);
+    }
+  }
+
+  #put(key: string, entry: CacheEntry): void {
+    if (entry.body.byteLength > this.#byteLimit || this.#entryLimit < 1) return;
+    this.#makeRoom(entry.body.byteLength, 1);
+    const list = this.#entries.get(key);
+    if (list) list.unshift(entry);
+    else this.#entries.set(key, [entry]);
+    this.#usage.set(entry, key);
+    this.#bytes += entry.body.byteLength;
   }
 
   /**
@@ -77,11 +153,14 @@ export class HttpCache {
    */
   lookup(url: string, req: NetworkRequest): LookupResult {
     const method = (req.method ?? "GET").toUpperCase();
-    if (!CACHEABLE_METHODS.has(method)) return { kind: "miss" };
-    const list = this.#entries.get(url);
+    if (req.opaqueInitiator || req.cache === "no-store" || !CACHEABLE_METHODS.has(method) || isRangeRequest(req)) return { kind: "miss" };
+    const key = partitionKey(url, req);
+    const list = this.#entries.get(key);
     if (list === undefined || list.length === 0) return { kind: "miss" };
     const entry = list.find((e) => varyMatches(e, req));
     if (entry === undefined) return { kind: "miss" };
+    this.#usage.delete(entry);
+    this.#usage.set(entry, key);
     // A request `Cache-Control: no-cache` forces revalidation regardless.
     const reqCc = parseCacheControl(req.headers?.["cache-control"]);
     if (reqCc.has("no-cache") || reqCc.has("no-store")) {
@@ -96,38 +175,38 @@ export class HttpCache {
    */
   store(url: string, req: NetworkRequest, res: NetworkResponse): void {
     const method = (req.method ?? "GET").toUpperCase();
-    if (!CACHEABLE_METHODS.has(method) || !STORABLE_STATUS.has(res.status)) return;
+    if (req.opaqueInitiator || !CACHEABLE_METHODS.has(method) || isRangeRequest(req) || req.cache === "no-store") return;
+    const key = partitionKey(url, req);
+    const matching = this.#entries.get(key)?.filter(entry => varyMatches(entry, req));
+    if (matching) for (const entry of matching) this.#remove(entry);
+    if (!STORABLE_STATUS.has(res.status) || res.body.byteLength > this.#byteLimit) return;
     const cc = parseCacheControl(res.headers["cache-control"]);
     const reqCc = parseCacheControl(req.headers?.["cache-control"]);
-    if (cc.has("no-store") || reqCc.has("no-store")) return;
+    if (cc.has("no-store") || reqCc.has("no-store") || req.cache === "no-store") return;
     const varyHeader = res.headers["vary"];
     const varyFields =
       varyHeader === undefined
         ? []
         : varyHeader.split(",").map((v) => v.trim().toLowerCase()).filter((v) => v !== "");
     if (varyFields.includes("*")) return;
-    const varyKey = varyFields
-      .map((f) => `${f}=${(req.headers?.[f] ?? "").toLowerCase()}`)
-      .sort();
+    const varyKey = varyFields.map((field) => varyValue(req, field));
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(res.headers)) {
-      if (k === "set-cookie") continue; // set-cookie is state, not representation
+      if (/^set-cookie2?$/i.test(k)) continue; // set-cookie is state, not representation
       headers[k] = v;
     }
     const entry: CacheEntry = {
       url,
+      responseUrl: res.url || url,
+      ...(res.addressSpace !== undefined ? { addressSpace: res.addressSpace } : {}),
       status: res.status,
       headers,
-      body: res.body,
+      body: res.body.buffer.byteLength > res.body.byteLength * 2 ? new Uint8Array(res.body) : res.body,
       storedAt: Date.now(),
       varyKey,
       varyFields,
     };
-    const list = this.#entries.get(url) ?? [];
-    const idx = list.findIndex((e) => varyMatches(e, req));
-    if (idx >= 0) list[idx] = entry;
-    else list.push(entry);
-    this.#entries.set(url, list);
+    this.#put(key, entry);
   }
 
   /** Conditional request headers for a stale entry. */
@@ -145,18 +224,25 @@ export class HttpCache {
    * §4.3.4) and returns the response the caller should serve: stored body,
    * merged headers, status 200.
    */
-  revalidated(url: string, req: NetworkRequest, res304: NetworkResponse): NetworkResponse | null {
-    const list = this.#entries.get(url);
-    const idx = list?.findIndex((e) => varyMatches(e, req)) ?? -1;
-    if (list === undefined || idx < 0) return null;
-    const merged = { ...list[idx]!.headers };
+  revalidated(url: string, req: NetworkRequest, res304: NetworkResponse, source?: CacheEntry): NetworkResponse | null {
+    const key = partitionKey(url, req);
+    const prior = source ?? this.#entries.get(key)?.find(e => varyMatches(e, req));
+    if (!prior) return null;
+    const merged = { ...prior.headers };
     for (const [k, v] of Object.entries(res304.headers)) {
-      if (k === "set-cookie") continue;
+      if (/^set-cookie2?$/i.test(k)) continue;
       merged[k] = v;
     }
-    const refreshed: CacheEntry = { ...list[idx]!, headers: merged, storedAt: Date.now() };
-    list[idx] = refreshed;
-    return { url, status: refreshed.status, ok: true, headers: merged, body: refreshed.body };
+    const varyFields = (merged["vary"] ?? "").split(",").map(v => v.trim().toLowerCase()).filter(Boolean);
+    const refreshed: CacheEntry = {
+      ...prior, headers: merged, storedAt: Date.now(), varyFields, varyKey: varyFields.map(field => varyValue(req, field)),
+      ...(res304.addressSpace !== undefined ? { addressSpace: res304.addressSpace } : {}),
+    };
+    if (this.#usage.get(prior) === key) {
+      this.#remove(prior);
+      if (!varyFields.includes("*") && !parseCacheControl(merged["cache-control"]).has("no-store")) this.#put(key, refreshed);
+    }
+    return this.toResponse(refreshed);
   }
 
   /** Rebuild the served response for a fresh hit. */
@@ -164,7 +250,10 @@ export class HttpCache {
     const prior = Number(entry.headers["age"] ?? 0);
     const resident = Math.max(0, Math.floor((Date.now() - entry.storedAt) / 1000));
     const headers = { ...entry.headers, age: String(prior + resident) };
-    return { url: entry.url, status: entry.status, ok: entry.status >= 200 && entry.status < 300, headers, body: entry.body };
+    return {
+      url: entry.responseUrl, status: entry.status, ok: entry.status >= 200 && entry.status < 300, headers, body: entry.body,
+      ...(entry.addressSpace !== undefined ? { addressSpace: entry.addressSpace } : {}),
+    };
   }
 
   #isFresh(entry: CacheEntry): boolean {
@@ -173,12 +262,9 @@ export class HttpCache {
     // entries age, so this effectively means always revalidate once stale).
     if (cc.has("no-cache")) return false;
     const now = Date.now();
-    // Freshness lifetime: s-maxage ≻ max-age ≻ Expires ≻ heuristic.
     let lifetime = Number.NaN;
-    const sMax = cc.get("s-maxage");
     const maxAge = cc.get("max-age");
-    if (typeof sMax === "string") lifetime = Number(sMax) * 1000;
-    else if (typeof maxAge === "string") lifetime = Number(maxAge) * 1000;
+    if (typeof maxAge === "string") lifetime = Number(maxAge) * 1000;
     else {
       const exp = parseHttpDate(entry.headers["expires"]);
       const date = parseHttpDate(entry.headers["date"]);
@@ -195,15 +281,19 @@ export class HttpCache {
     // Apparent age: now − Date header, corrected by resident time (§4.2.3).
     const date = parseHttpDate(entry.headers["date"]);
     const apparent = Number.isNaN(date) ? 0 : Math.max(0, entry.storedAt - date);
-    const age = apparent + (now - entry.storedAt) + Number(entry.headers["age"] ?? 0) * 1000;
+    const age = Math.max(apparent, Number(entry.headers["age"] ?? 0) * 1000) + now - entry.storedAt;
     return age < lifetime;
   }
 }
 
+function varyValue(req: NetworkRequest, field: string): string {
+  const headers = req.headers;
+  if (headers === undefined) return "";
+  const key = Object.hasOwn(headers, field) ? field : Object.keys(headers).find(name => name.toLowerCase() === field);
+  const value = key === undefined ? undefined : headers[key];
+  return value === undefined ? "" : createHash("sha256").update(value.trim()).digest("base64");
+}
+
 function varyMatches(entry: CacheEntry, req: NetworkRequest): boolean {
-  if (entry.varyFields.length === 0) return entry.varyKey.length === 0;
-  const key = entry.varyFields
-    .map((f) => `${f}=${(req.headers?.[f] ?? "").toLowerCase()}`)
-    .sort();
-  return key.length === entry.varyKey.length && key.every((v, i) => v === entry.varyKey[i]);
+  return entry.varyFields.every((field, index) => entry.varyKey[index] === varyValue(req, field));
 }

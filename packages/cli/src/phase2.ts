@@ -461,7 +461,7 @@ const CSS_LAYOUT_TESTS: WptSubset = [
       // Block children stack top-to-bottom: y is monotonic and the next child's
       // y equals the running sum of prior margin-box heights (design.md §8.2).
       const dom = parseHtml(encode('<div><div class="a"></div><div class="b"></div></div>'));
-      const sheets = [parseCss(encode(".a { height: 30px } .b { height: 40px }"))];
+      const sheets = [parseCss(encode("div { display: block } .a { height: 30px } .b { height: 40px }"))];
       const tree = layout(dom, (node) => cascade(dom, sheets, node));
       const divs = elementsByTag(dom, "div"); // [outer, a, b] in document order.
       const fragA = fragmentForNode(tree, divs[1]!.id);

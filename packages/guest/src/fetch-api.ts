@@ -20,7 +20,7 @@
 import { makeBlobClass } from "./blob.js";
 import { DOMException } from "./abort.js";
 import { coerceGuestString } from "./coerce.js";
-import { NotImplemented } from "@browser-engine/ir";
+import { NetworkCertificateError } from "./certificate-error.js";
 
 // ---------------------------------------------------------------------------
 // Headers
@@ -65,6 +65,17 @@ export interface RealmErrors {
 }
 
 export const HOST_REALM_ERRORS: RealmErrors = { TypeError, RangeError, DOMException };
+
+/** Opaque (and other filtered) response headers are immutable. */
+const immutableHeaders = new WeakMap<object, true>();
+
+function lockHeaders(headers: object): void {
+  immutableHeaders.set(headers, true);
+}
+
+function headersLocked(headers: object): boolean {
+  return immutableHeaders.get(headers) === true;
+}
 
 export function makeHeaders(init?: HeadersInit, errs: RealmErrors = HOST_REALM_ERRORS): GuestHeaders {
   const entries: [string, string][] = [];
@@ -116,7 +127,7 @@ export function makeHeaders(init?: HeadersInit, errs: RealmErrors = HOST_REALM_E
       yield* api.entries();
     },
     toJSON(): Record<string, string> {
-      const out: Record<string, string> = {};
+      const out = Object.create(null) as Record<string, string>;
       for (const [k] of entries) if (!(k in out)) out[k] = api.get(k)!;
       return out;
     },
@@ -153,12 +164,13 @@ export function makeHeaders(init?: HeadersInit, errs: RealmErrors = HOST_REALM_E
 }
 
 // ---------------------------------------------------------------------------
-// ReadableStream — buffered source (the transport delivers whole bodies; the
-// stream is the spec's CONSUMPTION surface, not wire chunking).
+// ReadableStream — byte pull-queue (RFC 0040). Default readers yield the
+// producer's chunks; BYOB readers fill a caller-supplied view from the same
+// queue; pipeTo/pipeThrough move those bytes into a WritableStream.
 // ---------------------------------------------------------------------------
 
 export interface GuestStreamReader {
-  read(): Promise<{ value: Uint8Array | undefined; done: boolean }>;
+  read(view?: Uint8Array): Promise<{ value: Uint8Array | undefined; done: boolean }>;
   cancel(reason?: unknown): Promise<void>;
   releaseLock(): void;
   readonly closed: Promise<void>;
@@ -167,8 +179,417 @@ export interface GuestStreamReader {
 export interface GuestReadableStream {
   readonly locked: boolean;
   cancel(reason?: unknown): Promise<void>;
-  getReader(): GuestStreamReader;
+  getReader(options?: { mode?: unknown }): GuestStreamReader;
+  pipeTo(dest: unknown, options?: unknown): Promise<void>;
+  pipeThrough(transform: unknown, options?: unknown): GuestReadableStream;
   [Symbol.asyncIterator](): AsyncIterableIterator<Uint8Array>;
+}
+
+export interface GuestWritableStream {
+  readonly locked: boolean;
+  abort(reason?: unknown): Promise<void>;
+  close(): Promise<void>;
+  getWriter(): GuestStreamWriter;
+}
+
+export interface GuestStreamWriter {
+  readonly closed: Promise<void>;
+  readonly ready: Promise<void>;
+  readonly desiredSize: number | null;
+  write(chunk: unknown): Promise<void>;
+  close(): Promise<void>;
+  abort(reason?: unknown): Promise<void>;
+  releaseLock(): void;
+}
+
+interface AbortLike {
+  aborted?: boolean;
+  reason?: unknown;
+  addEventListener?(type: string, fn: () => void): void;
+  removeEventListener?(type: string, fn: () => void): void;
+}
+
+interface ByteQueue {
+  chunks: Uint8Array[];
+  done: boolean;
+  failure: unknown;
+  locked: boolean;
+  waiters: Array<() => void>;
+}
+
+function wakeQueue(q: ByteQueue): void {
+  const pending = q.waiters.splice(0);
+  for (const w of pending) w();
+}
+
+function waitQueue(q: ByteQueue): Promise<void> {
+  return new Promise((resolve) => q.waiters.push(resolve));
+}
+
+function failureError(failure: unknown): Error {
+  return failure instanceof Error
+    ? failure
+    : new Error(failure === null ? "stream error" : JSON.stringify(failure));
+}
+
+/** Drop one producer chunk, including a zero-length chunk (buffered empty bodies). */
+function shiftChunk(q: ByteQueue): Uint8Array | undefined {
+  return q.chunks.shift();
+}
+
+/** Copy up to `view.byteLength` queued bytes into `view`. Returns the count. */
+function pullInto(q: ByteQueue, view: Uint8Array): number {
+  let off = 0;
+  while (off < view.byteLength && q.chunks.length > 0) {
+    const head = q.chunks[0]!;
+    if (head.byteLength === 0) {
+      q.chunks.shift();
+      continue;
+    }
+    const take = Math.min(head.byteLength, view.byteLength - off);
+    view.set(head.subarray(0, take), off);
+    off += take;
+    if (take === head.byteLength) q.chunks.shift();
+    else q.chunks[0] = head.subarray(take);
+  }
+  return off;
+}
+
+function byobView(view: unknown): Uint8Array {
+  if (!ArrayBuffer.isView(view)) throw new TypeError("BYOB read requires an ArrayBuffer view");
+  const v = view as ArrayBufferView;
+  if (v.byteLength === 0) throw new TypeError("BYOB read view must be non-empty");
+  return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+}
+
+function readerClosed(): { promise: Promise<void>; resolve: () => void; reject: (e: unknown) => void } {
+  let resolve: () => void = () => {};
+  let reject: (e: unknown) => void = () => {};
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  void promise.catch(() => undefined);
+  return { promise, resolve, reject };
+}
+
+function lockQueue(q: ByteQueue): void {
+  if (q.locked) throw new TypeError("ReadableStream is locked");
+  q.locked = true;
+}
+
+function defaultReader(q: ByteQueue, cancel: (reason?: unknown) => Promise<void>): GuestStreamReader {
+  lockQueue(q);
+  const closed = readerClosed();
+  let released = false;
+  return {
+    async read(): Promise<{ value: Uint8Array | undefined; done: boolean }> {
+      if (released) throw new TypeError("Reader is released");
+      for (;;) {
+        if (q.failure !== undefined) {
+          const err = failureError(q.failure);
+          closed.reject(err);
+          throw err;
+        }
+        const next = shiftChunk(q);
+        if (next !== undefined) return { value: next, done: false };
+        if (q.done) {
+          closed.resolve();
+          return { value: undefined, done: true };
+        }
+        await waitQueue(q);
+      }
+    },
+    cancel,
+    releaseLock(): void {
+      released = true;
+      q.locked = false;
+    },
+    get closed(): Promise<void> {
+      return closed.promise;
+    },
+  };
+}
+
+function byobReader(q: ByteQueue, cancel: (reason?: unknown) => Promise<void>): GuestStreamReader {
+  lockQueue(q);
+  const closed = readerClosed();
+  let released = false;
+  return {
+    async read(view?: Uint8Array): Promise<{ value: Uint8Array | undefined; done: boolean }> {
+      if (released) throw new TypeError("Reader is released");
+      const target = byobView(view);
+      for (;;) {
+        if (q.failure !== undefined) {
+          const err = failureError(q.failure);
+          closed.reject(err);
+          throw err;
+        }
+        const n = pullInto(q, target);
+        if (n > 0) {
+          return { value: new Uint8Array(target.buffer, target.byteOffset, n), done: false };
+        }
+        if (q.done) {
+          closed.resolve();
+          return { value: undefined, done: true };
+        }
+        await waitQueue(q);
+      }
+    },
+    cancel,
+    releaseLock(): void {
+      released = true;
+      q.locked = false;
+    },
+    get closed(): Promise<void> {
+      return closed.promise;
+    },
+  };
+}
+
+function readerFor(q: ByteQueue, cancel: (reason?: unknown) => Promise<void>, options?: { mode?: unknown }): GuestStreamReader {
+  const mode = options === undefined || options === null ? undefined : options.mode;
+  if (mode === undefined || mode === "default") return defaultReader(q, cancel);
+  if (mode === "byob") return byobReader(q, cancel);
+  throw new TypeError(`ReadableStream reader mode '${String(mode)}' is not supported`);
+}
+
+function bytesOfChunk(chunk: unknown): Uint8Array {
+  if (typeof chunk === "string") return new TextEncoder().encode(chunk);
+  if (chunk instanceof ArrayBuffer) return new Uint8Array(chunk);
+  if (ArrayBuffer.isView(chunk)) {
+    const v = chunk as ArrayBufferView;
+    return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+  }
+  throw new TypeError("ReadableStream chunk must be bytes or a string");
+}
+
+interface WritableState {
+  locked: boolean;
+  state: "writable" | "closed" | "errored";
+  sink: {
+    write?: (chunk: unknown) => unknown;
+    close?: () => unknown;
+    abort?: (reason: unknown) => unknown;
+  };
+  resolveClosed: () => void;
+  rejectClosed: (e: unknown) => void;
+}
+
+function writableClosed(): { promise: Promise<void>; resolve: () => void; reject: (e: unknown) => void } {
+  return readerClosed();
+}
+
+async function writeChunk(st: WritableState, chunk: unknown): Promise<void> {
+  if (st.state !== "writable") throw new TypeError("WritableStream is closed");
+  try {
+    await st.sink.write?.(chunk);
+  } catch (e) {
+    st.state = "errored";
+    st.rejectClosed(e);
+    throw e;
+  }
+}
+
+async function closeWritable(st: WritableState): Promise<void> {
+  if (st.state !== "writable") throw new TypeError("WritableStream is closed");
+  st.state = "closed";
+  try {
+    await st.sink.close?.();
+  } catch (e) {
+    st.state = "errored";
+    st.rejectClosed(e);
+    throw e;
+  }
+  st.locked = false;
+  st.resolveClosed();
+}
+
+async function abortWritable(st: WritableState, reason: unknown): Promise<void> {
+  if (st.state === "closed") throw new TypeError("WritableStream is closed");
+  if (st.state === "errored") return;
+  st.state = "errored";
+  st.locked = false;
+  try {
+    await st.sink.abort?.(reason);
+  } catch (e) {
+    st.rejectClosed(e);
+    throw e;
+  }
+  st.rejectClosed(reason instanceof Error ? reason : new Error(String(reason ?? "aborted")));
+}
+
+/** A WritableStream sink. `write` is awaited, so pipeTo observes backpressure. */
+export function makeWritableStream(sink?: {
+  write?: (chunk: unknown) => unknown;
+  close?: () => unknown;
+  abort?: (reason: unknown) => unknown;
+}): GuestWritableStream {
+  const closed = writableClosed();
+  const st: WritableState = {
+    locked: false,
+    state: "writable",
+    sink: sink ?? {},
+    resolveClosed: closed.resolve,
+    rejectClosed: closed.reject,
+  };
+  const writer: GuestStreamWriter = {
+    get closed(): Promise<void> {
+      return closed.promise;
+    },
+    get ready(): Promise<void> {
+      return Promise.resolve();
+    },
+    get desiredSize(): number | null {
+      return st.state === "writable" ? 1 : null;
+    },
+    write: (chunk) => writeChunk(st, chunk),
+    close: () => closeWritable(st),
+    abort: (reason) => abortWritable(st, reason),
+    releaseLock(): void {
+      st.locked = false;
+    },
+  };
+  return {
+    get locked(): boolean {
+      return st.locked;
+    },
+    abort: (reason) => abortWritable(st, reason),
+    close: () => closeWritable(st),
+    getWriter(): GuestStreamWriter {
+      if (st.locked) throw new TypeError("WritableStream is locked");
+      st.locked = true;
+      return writer;
+    },
+  };
+}
+
+function abortReason(signal: AbortLike): unknown {
+  if (signal.reason !== undefined) return signal.reason;
+  return new DOMException("The operation was aborted.", "AbortError");
+}
+
+function isAborted(signal: AbortLike | undefined): boolean {
+  return signal !== undefined && signal.aborted === true;
+}
+
+function readOrAbort(reader: GuestStreamReader, signal: AbortLike | undefined): Promise<{ value: Uint8Array | undefined; done: boolean }> {
+  const readP = reader.read();
+  void readP.catch(() => undefined);
+  if (signal === undefined) return readP;
+  if (signal.aborted === true) return Promise.reject(abortReason(signal));
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      reject(abortReason(signal));
+    };
+    signal.addEventListener?.("abort", onAbort);
+    readP.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener?.("abort", onAbort);
+        resolve(value);
+      },
+      (e: unknown) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener?.("abort", onAbort);
+        reject(e);
+      },
+    );
+  });
+}
+
+/** Streams `pipeTo`: pull chunks and write them. One buffer submission is not faked into extra progress. */
+export function pipeReadableTo(stream: GuestReadableStream, dest: unknown, options?: unknown): Promise<void> {
+  const opts = (typeof options === "object" && options !== null ? options : {}) as {
+    preventClose?: boolean;
+    preventAbort?: boolean;
+    preventCancel?: boolean;
+    signal?: AbortLike;
+  };
+  const writable = dest as Partial<GuestWritableStream> | null;
+  if (writable === null || typeof writable !== "object" || typeof writable.getWriter !== "function") {
+    return Promise.reject(new TypeError("pipeTo requires a WritableStream"));
+  }
+  if (stream.locked) return Promise.reject(new TypeError("ReadableStream is locked"));
+  if (writable.locked === true) return Promise.reject(new TypeError("WritableStream is locked"));
+  let reader: GuestStreamReader;
+  try {
+    reader = stream.getReader();
+  } catch (e) {
+    return Promise.reject(e instanceof Error ? e : new TypeError(String(e)));
+  }
+  let writer: GuestStreamWriter;
+  try {
+    writer = writable.getWriter();
+  } catch (e) {
+    reader.releaseLock();
+    return Promise.reject(e instanceof Error ? e : new TypeError(String(e)));
+  }
+  const signal = opts.signal;
+  return (async (): Promise<void> => {
+    try {
+      if (isAborted(signal)) throw abortReason(signal!);
+      for (;;) {
+        let next: { value: Uint8Array | undefined; done: boolean };
+        try {
+          next = await readOrAbort(reader, signal);
+        } catch (e) {
+          if (isAborted(signal) || (e instanceof DOMException && e.name === "AbortError")) {
+            const reason = isAborted(signal) ? abortReason(signal!) : e;
+            if (opts.preventCancel !== true) await reader.cancel(reason).catch(() => undefined);
+            if (opts.preventAbort !== true) await writer.abort(reason).catch(() => undefined);
+            throw reason;
+          }
+          if (opts.preventAbort !== true) await writer.abort(e).catch(() => undefined);
+          throw e;
+        }
+        if (next.done) {
+          if (opts.preventClose !== true) await writer.close();
+          return;
+        }
+        try {
+          await writer.write(next.value);
+        } catch (e) {
+          if (opts.preventCancel !== true) await reader.cancel(e).catch(() => undefined);
+          throw e;
+        }
+        if (isAborted(signal)) {
+          const reason = abortReason(signal!);
+          if (opts.preventCancel !== true) await reader.cancel(reason).catch(() => undefined);
+          if (opts.preventAbort !== true) await writer.abort(reason).catch(() => undefined);
+          throw reason;
+        }
+      }
+    } finally {
+      reader.releaseLock();
+      writer.releaseLock();
+    }
+  })();
+}
+
+/** Streams `pipeThrough`: start piping into `transform.writable` and return its readable. */
+export function pipeReadableThrough(stream: GuestReadableStream, transform: unknown, options?: unknown): GuestReadableStream {
+  if (stream.locked) throw new TypeError("ReadableStream is locked");
+  const pair = transform as { readable?: GuestReadableStream; writable?: unknown } | null;
+  if (pair === null || typeof pair !== "object" || pair.readable === undefined || pair.writable === undefined) {
+    throw new TypeError("pipeThrough requires a readable and a writable");
+  }
+  const writable = pair.writable as { locked?: boolean; getWriter?: unknown };
+  if (writable.locked === true) throw new TypeError("WritableStream is locked");
+  // The pipe promise is marked handled (Streams pipeThrough step 5). Errors
+  // surface on the transform's readable via its sink.
+  void pipeReadableTo(stream, pair.writable, options).catch(() => undefined);
+  return pair.readable;
+}
+
+function attachPipe(stream: GuestReadableStream): void {
+  stream.pipeTo = (dest, options) => pipeReadableTo(stream, dest, options);
+  stream.pipeThrough = (transform, options) => pipeReadableThrough(stream, transform, options);
 }
 
 /**
@@ -186,94 +607,62 @@ export interface ChannelStream extends GuestReadableStream {
   onCancel(cb: () => void): void;
 }
 
-export function makeChannelStream(): ChannelStream {
-  const queue: Uint8Array[] = [];
-  let done = false;
-  let locked = false;
-  let failure: unknown = undefined;
-  const waiters: (() => void)[] = [];
-  const cancelHooks: (() => void)[] = [];
-  const wake = (): void => {
-    for (const w of waiters.splice(0)) w();
-  };
-  const stream: ChannelStream = {
-    get locked() {
-      return locked;
+function streamFromQueue(q: ByteQueue, cancel: (reason?: unknown) => Promise<void>): GuestReadableStream {
+  const stream = {
+    get locked(): boolean {
+      return q.locked;
     },
-    get closed() {
-      return done;
-    },
-    push(chunk: Uint8Array): void {
-      if (done) return;
-      queue.push(chunk);
-      wake();
-    },
-    close(): void {
-      done = true;
-      wake();
-    },
-    error(e: unknown): void {
-      failure = e;
-      done = true;
-      wake();
-    },
-    cancel(_reason?: unknown): Promise<void> {
-      const wasDone = done;
-      done = true;
-      queue.length = 0;
-      wake(); // suspended readers must observe the cancellation
-      if (!wasDone) for (const cb of cancelHooks.splice(0)) cb();
-      return Promise.resolve();
-    },
-    onCancel(cb: () => void): void {
-      if (done) cb();
-      else cancelHooks.push(cb);
-    },
-    getReader(): GuestStreamReader {
-      if (locked) throw new TypeError("ReadableStream is locked");
-      locked = true;
-      let resolveClosed: (() => void) | null = null;
-      const closed = new Promise<void>((resolve) => {
-        resolveClosed = resolve;
-      });
-      return {
-        async read(): Promise<{ value: Uint8Array | undefined; done: boolean }> {
-          for (;;) {
-            if (failure !== undefined) {
-              throw failure instanceof Error
-                ? failure
-                : new Error(failure === null ? "stream error" : JSON.stringify(failure));
-            }
-            const next = queue.shift();
-            if (next !== undefined) return { value: next, done: false };
-            if (done) {
-              resolveClosed?.();
-              return { value: undefined, done: true };
-            }
-            await new Promise<void>((resolve) => waiters.push(resolve));
-          }
-        },
-        cancel(reason?: unknown): Promise<void> {
-          return stream.cancel(reason);
-        },
-        releaseLock(): void {
-          locked = false;
-        },
-        closed,
-      };
+    cancel,
+    getReader(options?: { mode?: unknown }): GuestStreamReader {
+      return readerFor(q, (reason) => stream.cancel(reason), options);
     },
     async *[Symbol.asyncIterator](): AsyncIterableIterator<Uint8Array> {
       const reader = stream.getReader();
       try {
         for (;;) {
-          const { value, done: d } = await reader.read();
-          if (d) return;
+          const { value, done } = await reader.read();
+          if (done) return;
           if (value !== undefined) yield value;
         }
       } finally {
         reader.releaseLock();
       }
     },
+  } as GuestReadableStream;
+  attachPipe(stream);
+  return stream;
+}
+
+export function makeChannelStream(): ChannelStream {
+  const q: ByteQueue = { chunks: [], done: false, failure: undefined, locked: false, waiters: [] };
+  const hooks: Array<() => void> = [];
+  const stream = streamFromQueue(q, () => {
+    const wasDone = q.done;
+    q.done = true;
+    q.chunks.length = 0;
+    wakeQueue(q);
+    if (!wasDone) for (const cb of hooks.splice(0)) cb();
+    return Promise.resolve();
+  }) as ChannelStream;
+  stream.push = (chunk: Uint8Array): void => {
+    if (q.done) return;
+    q.chunks.push(chunk);
+    wakeQueue(q);
+  };
+  stream.close = (): void => {
+    q.done = true;
+    wakeQueue(q);
+  };
+  stream.error = (e: unknown): void => {
+    q.failure = e;
+    q.done = true;
+    q.chunks.length = 0;
+    wakeQueue(q);
+  };
+  Object.defineProperty(stream, "closed", { get: () => q.done });
+  stream.onCancel = (cb: () => void): void => {
+    if (q.done) cb();
+    else hooks.push(cb);
   };
   return stream;
 }
@@ -350,55 +739,21 @@ export async function drainStream(
 }
 
 export function makeBufferedStream(chunks: readonly Uint8Array[]): GuestReadableStream {
-  const queue = [...chunks];
-  let locked = false;
-  const stream: GuestReadableStream = {
-    get locked() {
-      return locked;
-    },
-    cancel(_reason?: unknown): Promise<void> {
-      queue.length = 0;
-      return Promise.resolve();
-    },
-    getReader() {
-      if (locked) throw new TypeError("ReadableStream is locked");
-      locked = true;
-      let resolveClosed: (() => void) | null = null;
-      const closed = new Promise<void>((resolve) => {
-        resolveClosed = resolve;
-      });
-      return {
-        read(): Promise<{ value: Uint8Array | undefined; done: boolean }> {
-          const next = queue.shift();
-          if (next === undefined) {
-            if (resolveClosed !== null) resolveClosed();
-            return Promise.resolve({ value: undefined, done: true });
-          }
-          return Promise.resolve({ value: next, done: false });
-        },
-        cancel(reason?: unknown): Promise<void> {
-          return stream.cancel(reason);
-        },
-        releaseLock(): void {
-          locked = false;
-        },
-        closed,
-      };
-    },
-    async *[Symbol.asyncIterator]() {
-      const reader = stream.getReader();
-      try {
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) return;
-          if (value !== undefined) yield value;
-        }
-      } finally {
-        reader.releaseLock();
-      }
-    },
+  // The body is already complete: queued bytes are readable, then the stream
+  // ends. `done` starts true so an empty queue does not wait for a producer.
+  const q: ByteQueue = {
+    chunks: [...chunks],
+    done: true,
+    failure: undefined,
+    locked: false,
+    waiters: [],
   };
-  return stream;
+  return streamFromQueue(q, () => {
+    q.done = true;
+    q.chunks.length = 0;
+    wakeQueue(q);
+    return Promise.resolve();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -418,28 +773,185 @@ function isReadableStreamLike(body: unknown): boolean {
   );
 }
 
+function isFormDataBody(body: unknown): body is {
+  entries: () => IterableIterator<[string, unknown]>;
+  getBoundary?: () => string;
+} {
+  if (body === null || typeof body !== "object") return false;
+  const rec = body as { constructor?: { name?: string }; entries?: unknown; getBoundary?: unknown };
+  if (typeof rec.entries !== "function") return false;
+  return rec.constructor?.name === "FormData" || typeof rec.getBoundary === "function";
+}
+
+function quoteDisposition(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/"/g, "\\\"").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+}
+
+function filePartBytes(value: unknown): { data: Uint8Array; name: string; type: string } | null {
+  if (value === null || typeof value !== "object") return null;
+  const rec = value as { bytes?: () => Uint8Array; name?: unknown; type?: unknown; size?: unknown };
+  if (typeof rec.bytes !== "function") return null;
+  const data = rec.bytes();
+  if (!(data instanceof Uint8Array)) return null;
+  const name = typeof rec.name === "string" && rec.name !== "" ? rec.name : "blob";
+  const type = typeof rec.type === "string" && rec.type !== "" ? rec.type : "application/octet-stream";
+  return { data, name, type };
+}
+
+function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((n, c) => n + c.byteLength, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return out;
+}
+
+function indexOfBytes(hay: Uint8Array, needle: Uint8Array, from: number): number {
+  if (needle.length === 0) return from;
+  outer: for (let i = Math.max(0, from); i + needle.length <= hay.length; i += 1) {
+    for (let j = 0; j < needle.length; j += 1) {
+      if (hay[i + j] !== needle[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+function headerValue(headers: string, name: string): string | null {
+  for (const line of headers.split("\r\n")) {
+    const colon = line.indexOf(":");
+    if (colon < 0) continue;
+    if (line.slice(0, colon).trim().toLowerCase() !== name) continue;
+    return line.slice(colon + 1).trim();
+  }
+  return null;
+}
+
+function dispositionParam(header: string, key: string): string | null {
+  const re = new RegExp(`(?:^|;)\\s*${key}\\s*=\\s*(?:"((?:\\\\.|[^"])*)"|([^;\\s]*))`, "i");
+  const match = re.exec(header);
+  if (match === null) return null;
+  return (match[1] ?? match[2] ?? "").replace(/\\(.)/g, "$1");
+}
+
+export function multipartBoundary(contentType: string): string | null {
+  const match = /boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(contentType);
+  if (match === null) return null;
+  const value = (match[1] ?? match[2] ?? "").trim();
+  return value === "" ? null : value;
+}
+
+/** Split a `multipart/form-data` body into parts. Binary file bodies stay bytes. */
+export function parseMultipartFormData(
+  bytes: Uint8Array,
+  boundary: string,
+): { name: string; filename?: string; type: string; body: Uint8Array }[] {
+  const delim = encoder.encode(`--${boundary}`);
+  const out: { name: string; filename?: string; type: string; body: Uint8Array }[] = [];
+  let at = indexOfBytes(bytes, delim, 0);
+  while (at >= 0) {
+    at += delim.length;
+    if (bytes[at] === 0x2d && bytes[at + 1] === 0x2d) break;
+    if (bytes[at] === 0x0d && bytes[at + 1] === 0x0a) at += 2;
+    const headerEnd = indexOfBytes(bytes, encoder.encode("\r\n\r\n"), at);
+    if (headerEnd < 0) break;
+    const headers = decoder.decode(bytes.subarray(at, headerEnd));
+    const bodyStart = headerEnd + 4;
+    const next = indexOfBytes(bytes, delim, bodyStart);
+    if (next < 0) break;
+    let bodyEnd = next;
+    if (bodyEnd >= 2 && bytes[bodyEnd - 2] === 0x0d && bytes[bodyEnd - 1] === 0x0a) bodyEnd -= 2;
+    const disposition = headerValue(headers, "content-disposition") ?? "";
+    const name = dispositionParam(disposition, "name");
+    if (name !== null) {
+      const filename = dispositionParam(disposition, "filename");
+      const part: { name: string; filename?: string; type: string; body: Uint8Array } = {
+        name,
+        type: headerValue(headers, "content-type") ?? "",
+        body: bytes.slice(bodyStart, bodyEnd),
+      };
+      if (filename !== null) part.filename = filename;
+      out.push(part);
+    }
+    at = next;
+  }
+  return out;
+}
+
+function formDataFromMultipart(bytes: Uint8Array, boundary: string): FormData {
+  const fd = new FormData();
+  for (const part of parseMultipartFormData(bytes, boundary)) {
+    if (part.filename !== undefined) {
+      const file = new File([part.body], part.filename, {
+        type: part.type === "" ? "application/octet-stream" : part.type,
+      });
+      fd.append(part.name, file);
+    } else {
+      fd.append(part.name, decoder.decode(part.body));
+    }
+  }
+  return fd;
+}
+
+/** Encode FormData as `multipart/form-data` bytes (text fields and file parts). */
+export function encodeFormData(body: {
+  entries: () => IterableIterator<[string, unknown]>;
+  getBoundary?: () => string;
+}, boundary?: string): Uint8Array {
+  const line = boundary ?? (typeof body.getBoundary === "function" ? body.getBoundary() : "----guestboundary9f2e1a");
+  const chunks: Uint8Array[] = [];
+  const push = (text: string): void => {
+    chunks.push(encoder.encode(text));
+  };
+  for (const [name, value] of body.entries()) {
+    const file = filePartBytes(value);
+    if (file !== null) {
+      push(
+        `--${line}\r\nContent-Disposition: form-data; name="${quoteDisposition(String(name))}"; filename="${quoteDisposition(file.name)}"\r\nContent-Type: ${file.type}\r\n\r\n`,
+      );
+      chunks.push(file.data);
+      push("\r\n");
+    } else {
+      push(
+        `--${line}\r\nContent-Disposition: form-data; name="${quoteDisposition(String(name))}"\r\n\r\n${String(value)}\r\n`,
+      );
+    }
+  }
+  push(`--${line}--\r\n`);
+  return concatBytes(chunks);
+}
+
+/** ArrayBuffer across a vm realm fails `instanceof` but keeps this brand. */
+function isArrayBufferLike(body: unknown): body is ArrayBuffer {
+  if (body instanceof ArrayBuffer) return true;
+  const tag = Object.prototype.toString.call(body);
+  return tag === "[object ArrayBuffer]" || tag === "[object SharedArrayBuffer]";
+}
+
+/**
+ * Bytes a request body will put on the wire. `null` means there is no body
+ * (not a zero-length one). Blob/File use their eager `bytes()`; a view is
+ * copied so a later mutation does not change the transmitted payload.
+ */
 export function bodyToBytes(body: unknown): Uint8Array | null {
   if (body === undefined || body === null) return null;
   if (typeof body === "string") return encoder.encode(body);
   if (body instanceof Uint8Array) return body;
-  if (body instanceof ArrayBuffer) return new Uint8Array(body);
+  if (isArrayBufferLike(body)) return new Uint8Array(body);
   if (ArrayBuffer.isView(body)) {
     return new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
   }
   if (body instanceof URLSearchParams) return encoder.encode(body.toString());
-  const fd = body as { entries?: () => IterableIterator<[string, unknown]>; getBoundary?: () => string };
-  if (typeof fd.entries === "function") {
-    // FormData-ish (host undici or any iterable-of-pairs shape): multipart
-    // encode with the boundary the object reports (undici) or a stable one.
-    const boundary = typeof fd.getBoundary === "function" ? fd.getBoundary() : "----guestboundary9f2e1a";
-    const parts: string[] = [];
-    for (const [name, value] of fd.entries()) {
-      parts.push(
-        `--${boundary}\r\nContent-Disposition: form-data; name="${String(name)}"\r\n\r\n${String(value)}\r\n`,
-      );
+  if (isFormDataBody(body)) return encodeFormData(body);
+  if (typeof body === "object") {
+    const blob = body as { bytes?: () => Uint8Array };
+    if (typeof blob.bytes === "function") {
+      const data = blob.bytes();
+      if (data instanceof Uint8Array) return data;
     }
-    parts.push(`--${boundary}--\r\n`);
-    return encoder.encode(parts.join(""));
   }
   return null;
 }
@@ -448,9 +960,8 @@ export function bodyToBytes(body: unknown): Uint8Array | null {
 export function impliedBodyContentType(body: unknown): string | null {
   if (typeof body === "string") return "text/plain;charset=UTF-8";
   if (body instanceof URLSearchParams) return "application/x-www-form-urlencoded;charset=UTF-8";
-  const fd = body as { getBoundary?: () => string; entries?: () => IterableIterator<[string, unknown]> };
-  if (body !== null && typeof body === "object" && typeof fd.entries === "function") {
-    const boundary = typeof fd.getBoundary === "function" ? fd.getBoundary() : "----guestboundary9f2e1a";
+  if (isFormDataBody(body)) {
+    const boundary = typeof body.getBoundary === "function" ? body.getBoundary() : "----guestboundary9f2e1a";
     return `multipart/form-data; boundary=${boundary}`;
   }
   const blob = body as { type?: unknown };
@@ -464,6 +975,12 @@ export function impliedBodyContentType(body: unknown): string | null {
 // Normalized request + transport core
 // ---------------------------------------------------------------------------
 
+const REQUEST_MODES: ReadonlySet<string> = new Set(["cors", "no-cors", "same-origin", "navigate"]);
+const REDIRECT_MODES: ReadonlySet<string> = new Set(["follow", "error", "manual"]);
+const CACHE_MODES: ReadonlySet<string> = new Set([
+  "default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached",
+]);
+
 /** A normalized request — the single shape every transport core accepts. */
 export interface NormalizedRequest {
   readonly url: string;
@@ -476,6 +993,10 @@ export interface NormalizedRequest {
   readonly mode: string;
   readonly credentials: string;
   readonly redirect: string;
+  /** Fetch cache mode (`default`, `no-store`, `reload`, `no-cache`, `force-cache`, `only-if-cached`). */
+  readonly cache: string;
+  /** SRI metadata (`sha256-…`). Empty ⇒ no check. */
+  readonly integrity: string;
   readonly referrer: string;
   readonly referrerPolicy: string;
   readonly signal: unknown;
@@ -504,6 +1025,14 @@ export interface RawFetchResult {
 /** Transport injection: normalized request → buffered raw response. Reject
  * to model a network failure (spec: fetch REJECTS on transport error). */
 export type FetchCore = (request: NormalizedRequest) => Promise<RawFetchResult>;
+
+function matchesFetchOrigin(left: string, right: string): boolean {
+  if (right === "") return true;
+  const a = new URL(left);
+  const b = new URL(right, a);
+  if (a.origin !== "null") return a.origin === b.origin;
+  return a.host !== "" && a.protocol === b.protocol && a.host === b.host;
+}
 
 /** Common header names probed when a structural response can't enumerate. */
 const PROBED_HEADER_NAMES = [
@@ -552,6 +1081,19 @@ export async function adaptResponseLike(
     arrayBuffer?: unknown;
     text?: unknown;
   };
+  // An already-filtered opaque response must not be rehydrated from the
+  // request URL or by reading a body the filtered view is not allowed to have.
+  if (r.type === "opaque" || r.type === "opaqueredirect") {
+    return {
+      status: 0,
+      statusText: "",
+      url: r.type === "opaque" ? "" : typeof r.url === "string" && r.url !== "" ? r.url : fallbackUrl,
+      headers: {},
+      body: new Uint8Array(),
+      redirected: false,
+      type: r.type,
+    };
+  }
   const h = r.headers as
     | {
         entries?: () => Iterable<[string, string]>;
@@ -623,6 +1165,8 @@ export interface GuestRequest {
   readonly mode: string;
   readonly credentials: string;
   readonly redirect: string;
+  readonly cache: string;
+  readonly integrity: string;
   readonly referrer: string;
   readonly referrerPolicy: string;
   readonly signal: unknown;
@@ -666,10 +1210,15 @@ export interface FetchApi {
     json(data: unknown, init?: unknown): GuestResponse;
   };
   readonly ReadableStream: new () => GuestReadableStream;
+  readonly WritableStream: new (sink?: unknown) => GuestWritableStream;
+  readonly TransformStream: new (transformer?: unknown) => {
+    readonly readable: GuestReadableStream;
+    readonly writable: GuestWritableStream;
+  };
   /** Build a guest Response from a transport-level result. */
   responseFromRaw(raw: RawFetchResult): GuestResponse;
   /** fetch(input, init) riding an injected transport core. */
-  makeFetch(core: FetchCore): (input: unknown, init?: unknown) => Promise<GuestResponse>;
+  makeFetch(core: FetchCore, opaqueOrigin?: boolean): (input: unknown, init?: unknown) => Promise<GuestResponse>;
   /** Swap the error constructors to a vm realm's intrinsics (call once the
    * context exists) so API-thrown errors pass guest `instanceof` checks. */
   bindRealmErrors(errors: Partial<RealmErrors>): void;
@@ -677,11 +1226,11 @@ export interface FetchApi {
 
 const FORBIDDEN_METHODS = new Set(["CONNECT", "TRACE", "TRACK"]);
 
-export function makeFetchApi(baseUrl: string): FetchApi {
+export function makeFetchApi(baseUrl: string, resolutionBase?: () => string): FetchApi {
   const errs: RealmErrors = { ...HOST_REALM_ERRORS };
   const resolveUrl = (raw: string): string => {
     try {
-      return new URL(raw, baseUrl).href;
+      return new URL(raw, resolutionBase?.() ?? baseUrl).href;
     } catch {
       throw new errs.TypeError(`Failed to fetch/construct: '${raw}' is not a valid URL`);
     }
@@ -692,13 +1241,27 @@ export function makeFetchApi(baseUrl: string): FetchApi {
     constructor(init?: unknown) {
       this.#inner = makeHeaders(init as HeadersInit, errs);
     }
-    append(name: unknown, value: unknown): void { this.#inner.append(name, value); }
-    delete(name: unknown): void { this.#inner.delete(name); }
+    #guard(op: "append" | "delete" | "set"): void {
+      if (headersLocked(this)) {
+        throw new errs.TypeError(`Failed to execute '${op}' on 'Headers': Headers are immutable`);
+      }
+    }
+    append(name: unknown, value: unknown): void {
+      this.#guard("append");
+      this.#inner.append(name, value);
+    }
+    delete(name: unknown): void {
+      this.#guard("delete");
+      this.#inner.delete(name);
+    }
     get(name: unknown): string | null { return this.#inner.get(name); }
     getSet(name: unknown): string[] { return this.#inner.getSet(name); }
     getSetCookie(): string[] { return this.#inner.getSetCookie(); }
     has(name: unknown): boolean { return this.#inner.has(name); }
-    set(name: unknown, value: unknown): void { this.#inner.set(name, value); }
+    set(name: unknown, value: unknown): void {
+      this.#guard("set");
+      this.#inner.set(name, value);
+    }
     entries(): IterableIterator<[string, string]> { return this.#inner.entries(); }
     keys(): IterableIterator<string> { return this.#inner.keys(); }
     values(): IterableIterator<string> { return this.#inner.values(); }
@@ -730,9 +1293,9 @@ export function makeFetchApi(baseUrl: string): FetchApi {
       } else {
         this.bytes = body as Uint8Array | null;
         this.live = false;
-        this.stream = body !== null && body !== undefined
-          ? makeBufferedStream([body as Uint8Array])
-          : null;
+        this.stream = null;
+        // Same facade as a live body, so getReader / pipeTo / BYOB disturb bodyUsed.
+        if (body !== null && body !== undefined) this.replaceStream(makeBufferedStream([body as Uint8Array]));
       }
     }
     /**
@@ -745,26 +1308,39 @@ export function makeFetchApi(baseUrl: string): FetchApi {
       const markUsed = (): void => {
         this.used = true;
       };
-      this.stream = {
-        get locked() {
+      const facade: GuestReadableStream = {
+        get locked(): boolean {
           return inner.locked;
         },
-        getReader() {
-          const reader = inner.getReader();
+        getReader(options?: { mode?: unknown }): GuestStreamReader {
+          const reader = inner.getReader(options);
           return {
-            ...reader,
-            read(): Promise<{ value: Uint8Array | undefined; done: boolean }> {
+            read: (view?: Uint8Array) => {
               markUsed();
-              return reader.read();
+              return reader.read(view);
+            },
+            cancel: (reason?: unknown) => {
+              markUsed();
+              return reader.cancel(reason);
+            },
+            releaseLock: () => reader.releaseLock(),
+            get closed(): Promise<void> {
+              return reader.closed;
             },
           };
         },
-        cancel: (reason?: unknown) => inner.cancel(reason),
+        cancel: (reason?: unknown) => {
+          markUsed();
+          return inner.cancel(reason);
+        },
+        pipeTo: (dest, options) => pipeReadableTo(facade, dest, options),
+        pipeThrough: (transform, options) => pipeReadableThrough(facade, transform, options),
         async *[Symbol.asyncIterator]() {
           markUsed();
           yield* inner[Symbol.asyncIterator]();
         },
       };
+      this.stream = facade;
     }
     async #drain(): Promise<Uint8Array> {
       if (this.stream === null) return new Uint8Array();
@@ -772,10 +1348,6 @@ export function makeFetchApi(baseUrl: string): FetchApi {
       return this.bytes ?? new Uint8Array();
     }
     consume(kind: "text" | "json" | "arraybuffer"): Promise<unknown> {
-      if (this.used) {
-        return Promise.reject(new errs.TypeError("Body has already been consumed"));
-      }
-      this.used = true;
       const finish = (raw: Uint8Array): unknown => {
         if (kind === "arraybuffer") {
           return raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
@@ -784,6 +1356,22 @@ export function makeFetchApi(baseUrl: string): FetchApi {
         if (kind === "text") return text;
         return JSON.parse(text) as unknown;
       };
+      // Fetch consume-body: a null body fulfills with an empty byte sequence
+      // and does not disturb bodyUsed (there is no stream). Opaque responses
+      // use this — script can read "" but never the internal payload.
+      if (this.bytes === null && !this.live) {
+        return new Promise((resolve, reject) => {
+          try {
+            resolve(finish(new Uint8Array()));
+          } catch (error) {
+            reject(error instanceof Error ? error : new Error(String(error)));
+          }
+        });
+      }
+      if (this.used) {
+        return Promise.reject(new errs.TypeError("Body has already been consumed"));
+      }
+      this.used = true;
       return this.#drain().then(finish, (error: unknown) => {
         throw error instanceof Error ? error : new Error(String(error));
       });
@@ -798,6 +1386,8 @@ export function makeFetchApi(baseUrl: string): FetchApi {
     readonly mode: string;
     readonly credentials: string;
     readonly redirect: string;
+    readonly cache: string;
+    readonly integrity: string;
     readonly referrer: string;
     readonly referrerPolicy: string;
     readonly signal: unknown;
@@ -825,12 +1415,40 @@ export function makeFetchApi(baseUrl: string): FetchApi {
         opts["headers"] !== undefined
           ? new Headers(opts["headers"])
           : new Headers(src?.headers);
-      this.mode = opts["mode"] === undefined ? (src?.mode ?? "cors") : coerceGuestString(opts["mode"]);
+      const mode = opts["mode"] === undefined ? (src?.mode ?? "cors") : coerceGuestString(opts["mode"]);
+      if (opts["mode"] === "navigate" || !REQUEST_MODES.has(mode)) {
+        throw new errs.TypeError(`Failed to construct 'Request': '${mode}' is not a valid mode`);
+      }
+      // A copied navigate request is downgraded; script cannot create one.
+      this.mode = mode === "navigate" ? "same-origin" : mode;
       this.credentials =
         opts["credentials"] === undefined ? (src?.credentials ?? "same-origin") : coerceGuestString(opts["credentials"]);
-      this.redirect = opts["redirect"] === undefined ? (src?.redirect ?? "follow") : coerceGuestString(opts["redirect"]);
-      this.referrer =
+      const redirect = opts["redirect"] === undefined ? (src?.redirect ?? "follow") : coerceGuestString(opts["redirect"]);
+      if (!REDIRECT_MODES.has(redirect)) {
+        throw new errs.TypeError(`Failed to construct 'Request': '${redirect}' is not a valid redirect mode`);
+      }
+      this.redirect = redirect;
+      const cache = opts["cache"] === undefined ? (src?.cache ?? "default") : coerceGuestString(opts["cache"]);
+      if (!CACHE_MODES.has(cache)) {
+        throw new errs.TypeError(`Failed to construct 'Request': '${cache}' is not a valid cache mode`);
+      }
+      if (cache === "only-if-cached" && this.mode !== "same-origin") {
+        throw new errs.TypeError("Failed to construct 'Request': only-if-cached requires mode same-origin");
+      }
+      this.cache = cache;
+      this.integrity = opts["integrity"] === undefined ? (src?.integrity ?? "") : coerceGuestString(opts["integrity"]);
+      const referrer =
         opts["referrer"] === undefined ? (src?.referrer ?? "about:client") : coerceGuestString(opts["referrer"]);
+      if (referrer === "" || referrer === "about:client") {
+        this.referrer = referrer;
+      } else {
+        try {
+          const url = resolveUrl(referrer);
+          this.referrer = matchesFetchOrigin(baseUrl, url) ? url : "about:client";
+        } catch {
+          throw new errs.TypeError("Failed to construct 'Request': invalid referrer URL");
+        }
+      }
       this.referrerPolicy =
         opts["referrerPolicy"] === undefined ? (src?.referrerPolicy ?? "") : coerceGuestString(opts["referrerPolicy"]);
       this.signal = opts["signal"] ?? src?.signal ?? new AbortController().signal;
@@ -842,6 +1460,12 @@ export function makeFetchApi(baseUrl: string): FetchApi {
       if (bodyBytes !== null && opts["body"] !== undefined && !this.headers.has("content-type")) {
         const implied = impliedBodyContentType(opts["body"]);
         if (implied !== null) this.headers.set("content-type", implied);
+      }
+      // Fetch Request constructor: no-cors is limited to CORS-safelisted methods.
+      if (this.mode === "no-cors" && this.method !== "GET" && this.method !== "HEAD" && this.method !== "POST") {
+        throw new errs.TypeError(
+          `Failed to construct 'Request': '${this.method}' is not a CORS-safelisted method`,
+        );
       }
       this.#state = new BodyState(bodyBytes);
     }
@@ -864,6 +1488,8 @@ export function makeFetchApi(baseUrl: string): FetchApi {
         mode: this.mode,
         credentials: this.credentials,
         redirect: this.redirect,
+        cache: this.cache,
+        integrity: this.integrity,
         referrer: this.referrer,
         referrerPolicy: this.referrerPolicy,
         signal: this.signal,
@@ -913,20 +1539,46 @@ export function makeFetchApi(baseUrl: string): FetchApi {
       const type = this.headers.get("content-type") ?? "";
       return this.#state.consume("arraybuffer").then((buf) => new BlobCtor([buf], { type }) as object);
     }
-    formData(): Promise<object> {
+    formData(): Promise<FormData> {
       const ct = this.headers.get("content-type") ?? "";
-      return this.text().then((text) => {
+      return this.arrayBuffer().then((buf) => {
+        const bytes = new Uint8Array(buf);
         if (ct.includes("application/x-www-form-urlencoded")) {
-          const params = new URLSearchParams(text);
-          const out = new Map<string, string>();
-          params.forEach((v, k) => out.set(k, v));
+          const params = new URLSearchParams(decoder.decode(bytes));
+          const out = new FormData();
+          params.forEach((v, k) => out.append(k, v));
           return out;
         }
-        throw new NotImplemented("dom-api:formData:multipart", {
-          category: "dom-api",
-          detail: "multipart/form-data body decoding is not implemented; use urlencoded or read arrayBuffer()",
-        });
+        if (ct.includes("multipart/form-data")) {
+          const boundary = multipartBoundary(ct);
+          if (boundary === null) {
+            throw new errs.TypeError("Failed to parse body as FormData: missing multipart boundary");
+          }
+          return formDataFromMultipart(bytes, boundary);
+        }
+        throw new errs.TypeError("Failed to parse body as FormData");
       });
+    }
+    /** Copy filtered-response fields. Status 0 (opaque / error) cannot go
+     * through the public constructor range check. */
+    #cloneFrom(body: Uint8Array | GuestReadableStream | null): Response {
+      const legal = this.status >= 200 && this.status <= 599 ? this.status : 200;
+      const filtered = this.type === "opaque" || this.type === "opaqueredirect";
+      const r = new Response(body, {
+        status: legal,
+        statusText: filtered ? "" : this.statusText,
+        headers: this.headers,
+      });
+      const mut = r as unknown as { url: string; redirected: boolean; type: string; status: number; statusText: string };
+      mut.url = this.type === "opaque" ? "" : this.url;
+      mut.redirected = filtered ? false : this.redirected;
+      mut.type = this.type;
+      mut.status = this.status;
+      if (filtered) {
+        mut.statusText = "";
+        lockHeaders(r.headers);
+      }
+      return r;
     }
     clone(): Response {
       if (this.#state.used) throw new errs.TypeError("Failed to clone: body has already been consumed");
@@ -936,27 +1588,9 @@ export function makeFetchApi(baseUrl: string): FetchApi {
       if (this.#state.live && this.#state.innerStream !== null) {
         const [a, b] = teeStream(this.#state.innerStream);
         this.#state.replaceStream(a);
-        const r = new Response(b, {
-          status: this.status,
-          statusText: this.statusText,
-          headers: this.headers,
-        });
-        const mut = r as unknown as { url: string; redirected: boolean; type: string };
-        mut.url = this.url;
-        mut.redirected = this.redirected;
-        mut.type = this.type;
-        return r;
+        return this.#cloneFrom(b);
       }
-      const r = new Response(this.#state.bytes, {
-        status: this.status,
-        statusText: this.statusText,
-        headers: this.headers,
-      });
-      const mut = r as unknown as { url: string; redirected: boolean; type: string };
-      mut.url = this.url;
-      mut.redirected = this.redirected;
-      mut.type = this.type;
-      return r;
+      return this.#cloneFrom(this.#state.bytes);
     }
     static error(): Response {
       // Spec: error responses have status 0 — bypass the public range check
@@ -988,8 +1622,77 @@ export function makeFetchApi(baseUrl: string): FetchApi {
     readonly #inner = makeBufferedStream([]);
     get locked(): boolean { return this.#inner.locked; }
     cancel(reason?: unknown): Promise<void> { return this.#inner.cancel(reason); }
-    getReader(): GuestStreamReader { return this.#inner.getReader(); }
+    getReader(options?: { mode?: unknown }): GuestStreamReader { return this.#inner.getReader(options); }
+    pipeTo(dest: unknown, options?: unknown): Promise<void> { return this.#inner.pipeTo(dest, options); }
+    pipeThrough(transform: unknown, options?: unknown): GuestReadableStream {
+      return this.#inner.pipeThrough(transform, options);
+    }
     [Symbol.asyncIterator](): AsyncIterableIterator<Uint8Array> { return this.#inner[Symbol.asyncIterator](); }
+  }
+
+  class WritableStreamImpl {
+    readonly #inner: GuestWritableStream;
+    constructor(sink?: unknown) {
+      const rec = (typeof sink === "object" && sink !== null ? sink : {}) as {
+        write?: (chunk: unknown) => unknown;
+        close?: () => unknown;
+        abort?: (reason: unknown) => unknown;
+      };
+      const underlying: {
+        write?: (chunk: unknown) => unknown;
+        close?: () => unknown;
+        abort?: (reason: unknown) => unknown;
+      } = {};
+      if (rec.write !== undefined) underlying.write = (chunk) => rec.write!(chunk);
+      if (rec.close !== undefined) underlying.close = () => rec.close!();
+      if (rec.abort !== undefined) underlying.abort = (reason) => rec.abort!(reason);
+      this.#inner = makeWritableStream(underlying);
+    }
+    get locked(): boolean { return this.#inner.locked; }
+    abort(reason?: unknown): Promise<void> { return this.#inner.abort(reason); }
+    close(): Promise<void> { return this.#inner.close(); }
+    getWriter(): GuestStreamWriter { return this.#inner.getWriter(); }
+  }
+
+  class TransformStreamImpl {
+    readonly readable: GuestReadableStream;
+    readonly writable: GuestWritableStream;
+    constructor(transformer?: unknown) {
+      const readable = makeChannelStream();
+      const t = (typeof transformer === "object" && transformer !== null ? transformer : {}) as {
+        transform?: (chunk: unknown, controller: { enqueue(chunk: unknown): void }) => unknown;
+        flush?: (controller: { enqueue(chunk: unknown): void }) => unknown;
+      };
+      const controller = {
+        enqueue(chunk: unknown): void {
+          readable.push(bytesOfChunk(chunk));
+        },
+      };
+      this.readable = readable;
+      this.writable = makeWritableStream({
+        async write(chunk: unknown): Promise<void> {
+          try {
+            if (typeof t.transform === "function") await t.transform(chunk, controller);
+            else controller.enqueue(chunk);
+          } catch (e) {
+            readable.error(e);
+            throw e;
+          }
+        },
+        async close(): Promise<void> {
+          try {
+            if (typeof t.flush === "function") await t.flush(controller);
+          } catch (e) {
+            readable.error(e);
+            throw e;
+          }
+          readable.close();
+        },
+        abort(reason: unknown): void {
+          readable.error(reason);
+        },
+      });
+    }
   }
 
   const headersInto = (headers: Headers, source: RawFetchResult["headers"]): void => {
@@ -1007,9 +1710,33 @@ export function makeFetchApi(baseUrl: string): FetchApi {
     }
   };
 
+  const isRedirectStatus = (status: number): boolean =>
+    status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+
   const responseFromRaw = (raw: RawFetchResult): GuestResponse => {
+    // Fetch filtered response: `no-cors` tainting is "opaque". Status, URL,
+    // header list, and body of the internal response are not script-visible.
+    if (raw.type === "opaque" || raw.type === "opaqueredirect") {
+      if (raw.bodyStream !== undefined) {
+        try {
+          void raw.bodyStream.cancel().catch(() => undefined);
+        } catch {
+          // Cancel is best-effort; the filtered view still has no body.
+        }
+      }
+      const r = new Response(null, { status: 200, statusText: "" });
+      lockHeaders(r.headers);
+      const mut = r as unknown as { url: string; redirected: boolean; type: string; status: number };
+      mut.type = raw.type;
+      mut.status = 0;
+      mut.url = raw.type === "opaque" ? "" : raw.url.split("#", 1)[0] ?? "";
+      mut.redirected = false;
+      return r;
+    }
     const headers = new Headers();
     headersInto(headers, raw.headers);
+    headers.delete("set-cookie");
+    headers.delete("set-cookie2");
     // Responses from the network may carry a 0 status (transport-level
     // failures a core resolved instead of rejecting — e.g. the budget filter).
     const status = raw.status === 0 ? 200 : raw.status;
@@ -1041,17 +1768,20 @@ export function makeFetchApi(baseUrl: string): FetchApi {
     Request,
     Response,
     ReadableStream: ReadableStreamImpl,
+    WritableStream: WritableStreamImpl,
+    TransformStream: TransformStreamImpl,
     responseFromRaw,
     bindRealmErrors(errors: Partial<RealmErrors>): void {
       if (errors.TypeError !== undefined) errs.TypeError = errors.TypeError;
       if (errors.RangeError !== undefined) errs.RangeError = errors.RangeError;
       if (errors.DOMException !== undefined) errs.DOMException = errors.DOMException;
     },
-    makeFetch(core: FetchCore): (input: unknown, init?: unknown) => Promise<GuestResponse> {
+    makeFetch(core: FetchCore, opaqueOrigin = false): (input: unknown, init?: unknown) => Promise<GuestResponse> {
       return (input: unknown, init?: unknown): Promise<GuestResponse> => {
         // Argument normalization is SYNCHRONOUS — a malformed call throws
         // before any I/O, matching the platform.
         const request = new Request(input, init);
+        const foreignRequest = opaqueOrigin || !matchesFetchOrigin(baseUrl, request.url);
         const signal = request.signal as
           | { aborted?: boolean; addEventListener?: (t: string, fn: () => void) => void }
           | null
@@ -1067,19 +1797,50 @@ export function makeFetchApi(baseUrl: string): FetchApi {
               mode: request.mode,
               credentials: request.credentials,
               redirect: request.redirect,
+              cache: request.cache,
+              integrity: request.integrity,
               referrer: request.referrer,
               referrerPolicy: request.referrerPolicy,
               signal: request.signal,
             }),
-          ).then(responseFromRaw, (e: unknown) => {
+          ).then(
+            (raw) => {
+              if (raw.type === "opaqueredirect") return responseFromRaw(raw);
+              if (request.redirect === "error" && isRedirectStatus(raw.status)) {
+                if (raw.bodyStream !== undefined) void raw.bodyStream.cancel().catch(() => undefined);
+                throw new errs.TypeError("Failed to fetch: redirect mode is error");
+              }
+              if (request.redirect === "manual" && isRedirectStatus(raw.status)) {
+                return responseFromRaw({
+                  ...raw,
+                  url: raw.url || request.url,
+                  type: "opaqueredirect",
+                });
+              }
+              const opaque = request.mode === "no-cors"
+                && (foreignRequest || !matchesFetchOrigin(baseUrl, raw.url));
+              return responseFromRaw(opaque ? { ...raw, type: "opaque" } : raw);
+            },
+            (e: unknown) => {
             // Fetch §4.2: a transport-level rejection is surfaced to script as
             // a TypeError (the spec's "network error" — distinct from an
             // HTTP-level failure which resolves with ok=false).
             if (e instanceof DOMException && e.name === "AbortError") throw e;
-            throw new errs.TypeError(e instanceof Error ? e.message : String(e));
+            const message = e instanceof NetworkCertificateError ? "Failed to fetch"
+              : e instanceof Error ? e.message : String(e);
+            throw new errs.TypeError(message);
           });
         if (signal?.aborted === true) {
           return Promise.reject(new errs.DOMException("The operation was aborted.", "AbortError"));
+        }
+        // Main fetch: no-cors whose redirect mode is not "follow" is a
+        // network error — it is not an opaque-redirect response.
+        if (foreignRequest && request.mode === "no-cors" && request.redirect !== "follow") {
+          return Promise.reject(
+            new errs.TypeError(
+              `Failed to fetch: request mode "no-cors" requires redirect mode "follow"`,
+            ),
+          );
         }
         if (signal !== null && signal !== undefined && typeof signal.addEventListener === "function") {
           const abortRejection = new Promise<never>((_resolve, reject) => {

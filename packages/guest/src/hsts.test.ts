@@ -14,6 +14,54 @@ import {
 } from "./index.js";
 
 const PAGE = "https://page.example/app";
+const resolveAddresses = () => Promise.resolve([{ address: "192.0.2.1", family: 4 as const }]);
+
+void test("the Firefox preload table covers exact hosts and declared subdomains in a fresh store", () => {
+  const store = new HstsStore();
+  const now = Date.UTC(2026, 10, 27);
+  assert.equal(store.shouldUpgrade("GitHub.COM.", now), true);
+  assert.equal(store.shouldUpgrade("new.github.com", now), true);
+  assert.equal(store.shouldUpgrade("002.ro", now), true);
+  assert.equal(store.shouldUpgrade("child.002.ro", now), false);
+  assert.equal(store.shouldUpgrade("space.app", now), true);
+  assert.equal(store.shouldUpgrade("github.com.example", now), false);
+  assert.equal(store.shouldUpgrade("github.com", Number.MAX_SAFE_INTEGER), false);
+  store.observe("127.0.0.1", "max-age=600", now);
+  assert.equal(store.shouldUpgrade("127.0.0.1", now), false);
+});
+
+void test("authenticated max-age=0 suppresses its host preload and retains applicable ancestors", () => {
+  const store = new HstsStore();
+  const now = Date.UTC(2026, 10, 27);
+  store.observe("github.com", "max-age=", now);
+  assert.equal(store.shouldUpgrade("github.com", now), true);
+  store.observe("github.com", "max-age=0", now);
+  assert.equal(store.shouldUpgrade("github.com", now), false);
+  assert.equal(store.shouldUpgrade("child.github.com", now), false);
+  store.observe("space.app", "max-age=0", now);
+  assert.equal(store.shouldUpgrade("space.app", now), true);
+  const restored = new HstsStore();
+  restored.restore(store.serialize(now), now);
+  assert.equal(restored.shouldUpgrade("github.com", now), false);
+  restored.observe("github.com", "max-age=5", now);
+  assert.equal(restored.shouldUpgrade("github.com", now), true);
+  assert.equal(restored.shouldUpgrade("github.com", now + 5_001), false);
+});
+
+void test("an unvisited preloaded redirect upgrades before the next request and retains non-default ports", async () => {
+  const { requests, result } = await withStubbedFetch(
+    new Map<string, Responder>([
+      ["http://plain.example/", () => ({ status: 302, headers: { location: "http://child.github.com:8080/file" } })],
+      ["https://child.github.com:8080/file", () => ({ status: 200, body: "secure" })],
+    ]),
+    () => createBrowserNetworkStack({ resolveAddresses }).request({ url: "http://plain.example/" }),
+  );
+  assert.deepEqual(requests.map((req) => req.url), ["http://plain.example/", "https://child.github.com:8080/file"]);
+  assert.equal(new TextDecoder().decode(result.body), "secure");
+  const socket = new URL("ws://github.com:80/socket");
+  new HstsStore().upgrade(socket);
+  assert.equal(socket.href, "wss://github.com/socket");
+});
 
 // ---------- unit: HstsStore ----------
 
@@ -77,11 +125,9 @@ void test("verdict: secure page + http script blocks; image upgrades; nav exempt
     "allow",
     "top-level navigations are never mixed content",
   );
-  assert.equal(
-    mixedContentVerdict("http://f.example/", PAGE, "iframe", "navigate").action,
-    "block",
-    "frame subloads are blockable even in navigate mode",
-  );
+  for (const destination of ["iframe", "object", "embed"]) {
+    assert.equal(mixedContentVerdict("http://f.example/", PAGE, destination, "navigate").action, "block", destination);
+  }
   assert.equal(
     mixedContentVerdict("http://cdn.example/a.js", "http://plain.example/", "script", "no-cors").action,
     "allow",
@@ -144,7 +190,7 @@ void test("STS observed on https response → later http request upgrades before
       ["https://site.example/next", () => ({ status: 200, body: "upgraded-hit" })],
     ]),
     async () => {
-      const s = createBrowserNetworkStack({ baseUrl: PAGE });
+      const s = createBrowserNetworkStack({ resolveAddresses, baseUrl: PAGE });
       await s.request({ url: "https://site.example/", mode: "navigate", destination: "document" });
       return s.request({ url: "http://site.example/next", mode: "navigate", destination: "document" });
     },
@@ -160,7 +206,7 @@ void test("STS header over an INSECURE transport is ignored (RFC 6797 §8.1)", a
       ["http://insecure.example/two", () => ({ status: 200, body: "y" })],
     ]),
     async () => {
-      const s = createBrowserNetworkStack({ baseUrl: "http://a.example/" });
+      const s = createBrowserNetworkStack({ resolveAddresses, baseUrl: "http://a.example/" });
       await s.request({ url: "http://insecure.example/", mode: "navigate", destination: "document", initiator: "http://a.example/" });
       return s.request({ url: "http://insecure.example/two", mode: "navigate", destination: "document", initiator: "http://a.example/" });
     },
@@ -170,7 +216,7 @@ void test("STS header over an INSECURE transport is ignored (RFC 6797 §8.1)", a
 
 void test("mixed content: secure initiator + http script rejects before the wire", async () => {
   const { requests } = await withStubbedFetch(new Map(), async () => {
-    const s = createBrowserNetworkStack({ baseUrl: PAGE });
+    const s = createBrowserNetworkStack({ resolveAddresses, baseUrl: PAGE });
     await assert.rejects(
       s.request({ url: "http://cdn.example/a.js", initiator: PAGE, destination: "script", mode: "no-cors" }),
       /mixed-content:block/i,
@@ -183,7 +229,7 @@ void test("mixed content: http image from secure page upgrades a posteriori", as
   const { requests, result } = await withStubbedFetch(
     new Map([["https://cdn.example/a.png", () => ({ status: 200, body: "png" })]]),
     () =>
-      createBrowserNetworkStack({ baseUrl: PAGE }).request({
+      createBrowserNetworkStack({ resolveAddresses, baseUrl: PAGE }).request({
         url: "http://cdn.example/a.png",
         initiator: PAGE,
         destination: "image",
@@ -200,7 +246,7 @@ void test("redirect hop re-runs policy: https→http redirect blocks for scripts
       ["https://cdn.example/a.js", () => ({ status: 302, headers: { location: "http://cdn.example/a.js" } })],
     ]),
     async () => {
-      const s = createBrowserNetworkStack({ baseUrl: PAGE });
+      const s = createBrowserNetworkStack({ resolveAddresses, baseUrl: PAGE });
       await assert.rejects(
         s.request({ url: "https://cdn.example/a.js", initiator: PAGE, destination: "script", mode: "no-cors" }),
         /mixed-content:block/i,
@@ -216,7 +262,7 @@ void test("redirect hop applies HSTS to a covered target mid-chain", async () =>
       ["https://dest.example/x", () => ({ status: 200, body: "landed" })],
     ]),
     () => {
-      const s = createBrowserNetworkStack({ baseUrl: PAGE });
+      const s = createBrowserNetworkStack({ resolveAddresses, baseUrl: PAGE });
       s.hsts.observe("dest.example", "max-age=600");
       return s.request({ url: "https://cdn.example/go", initiator: PAGE, destination: "script", mode: "no-cors" });
     },
@@ -233,8 +279,8 @@ void test("shared HstsStore: policy learned by one stack applies to the next", a
       ["https://shared.example/img", () => ({ status: 200, body: "b" })],
     ]),
     async () => {
-      const s1 = createBrowserNetworkStack({ baseUrl: PAGE, hsts: shared });
-      const s2 = createBrowserNetworkStack({ baseUrl: PAGE, hsts: shared });
+      const s1 = createBrowserNetworkStack({ resolveAddresses, baseUrl: PAGE, hsts: shared });
+      const s2 = createBrowserNetworkStack({ resolveAddresses, baseUrl: PAGE, hsts: shared });
       await s1.request({ url: "https://shared.example/", mode: "navigate", destination: "document" });
       return s2.request({ url: "http://shared.example/img", mode: "navigate", destination: "document" });
     },

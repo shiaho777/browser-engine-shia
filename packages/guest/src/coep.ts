@@ -17,6 +17,9 @@
  * Pure policy — no I/O, like cors.ts/hsts.ts.
  */
 
+import { registrableDomain } from "./psl.js";
+import { isEmbeddedDestination, isPotentiallyTrustworthyUrl } from "./hsts.js";
+
 export type Coep = "unsafe-none" | "require-corp" | "credentialless";
 export type Coop =
   | "unsafe-none"
@@ -25,15 +28,79 @@ export type Coop =
   | "noopener-allow-popups";
 export type Corp = "same-origin" | "same-site" | "cross-origin";
 
+const policyItem = /^([A-Za-z*][A-Za-z0-9_.*:/!-]*)(?<parameters>(?: *; *[a-z*][a-z0-9_.*-]*(?:=(?:"(?:[\x20-\x21\x23-\x5b\x5d-\x7e]|\\["\\])*"|[A-Za-z*][A-Za-z0-9_.*:/!-]*|[?][01]|-?\d+(?:\.\d{1,3})?|:[A-Za-z0-9+/=]*:))?)*)$/;
+const policyParameter = /; *([a-z*][a-z0-9_.*-]*)(?:=("(?:[\x20-\x21\x23-\x5b\x5d-\x7e]|\\["\\])*"|[A-Za-z*][A-Za-z0-9_.*:/!-]*|[?][01]|-?\d+(?:\.\d{1,3})?|:[A-Za-z0-9+/=]*:))?/g;
+
+export interface ReportOnlyPolicy<Value extends Coep | Coop> {
+  readonly value: Value;
+  readonly documentUrl: string;
+  readonly endpoint?: string;
+}
+
+export function parseReportingEndpoints(header: string | undefined): ReadonlyMap<string, string> {
+  const endpoints = new Map<string, string>();
+  if (header === undefined) return endpoints;
+  const items = /(?:^|,) *([a-z*][a-z0-9_.*-]*) *= *"((?:[\x20-\x21\x23-\x5b\x5d-\x7e]|\\["\\])*)"/g;
+  for (const item of header.matchAll(items)) {
+    endpoints.set(item[1]!, item[2]!.replace(/\\(["\\])/g, "$1"));
+  }
+  return endpoints;
+}
+
+export function serializePolicyReportUrl(value: string): string {
+  if (!URL.canParse(value)) return "";
+  const url = new URL(value);
+  if (url.protocol !== "http:" && url.protocol !== "https:") return url.protocol;
+  url.username = "";
+  url.password = "";
+  url.hash = "";
+  return url.href;
+}
+
+function readReportOnlyPolicy<Value extends Coep | Coop>(
+  raw: string | undefined,
+  parse: (value: string | null | undefined) => Value,
+  documentUrl: string,
+  endpoints: ReadonlyMap<string, string>,
+): ReportOnlyPolicy<Value> | undefined {
+  const value = parse(raw);
+  if (value === "unsafe-none" || raw === undefined) return undefined;
+  const parameters = policyItem.exec(raw.trim())?.groups?.["parameters"] ?? "";
+  let group: string | undefined;
+  for (const parameter of parameters.matchAll(policyParameter)) {
+    if (parameter[1] !== "report-to") continue;
+    const rawValue = parameter[2];
+    group = rawValue?.startsWith('"') === true ? rawValue.slice(1, -1).replace(/\\(["\\])/g, "$1") : undefined;
+  }
+  const candidate = group === undefined ? undefined : endpoints.get(group);
+  const url = candidate !== undefined && URL.canParse(candidate, documentUrl) ? new URL(candidate, documentUrl) : null;
+  const endpoint = url !== null && (url.protocol === "http:" || url.protocol === "https:") &&
+    url.username === "" && url.password === "" && isPotentiallyTrustworthyUrl(url.href)
+    ? serializePolicyReportUrl(url.href) : undefined;
+  return { value, documentUrl, ...(endpoint !== undefined ? { endpoint } : {}) };
+}
+
+export function readIsolationReportOnlyPolicies(headers: Readonly<Record<string, string>> | undefined, url: string): {
+  readonly coep?: ReportOnlyPolicy<Coep>;
+  readonly coop?: ReportOnlyPolicy<Coop>;
+} {
+  if (headers === undefined || !isPotentiallyTrustworthyUrl(url)) return {};
+  const normalized = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
+  const endpoints = parseReportingEndpoints(normalized["reporting-endpoints"]);
+  const coep = readReportOnlyPolicy(normalized["cross-origin-embedder-policy-report-only"], parseCoep, url, endpoints);
+  const coop = readReportOnlyPolicy(normalized["cross-origin-opener-policy-report-only"], parseCoop, url, endpoints);
+  return { ...(coep !== undefined ? { coep } : {}), ...(coop !== undefined ? { coop } : {}) };
+}
+
 export function parseCoep(value: string | null | undefined): Coep {
-  const v = value?.trim().toLowerCase();
+  const v = value == null ? undefined : policyItem.exec(value.trim())?.[1]?.toLowerCase();
   if (v === "require-corp") return "require-corp";
   if (v === "credentialless") return "credentialless";
   return "unsafe-none";
 }
 
 export function parseCoop(value: string | null | undefined): Coop {
-  const v = value?.trim().toLowerCase();
+  const v = value == null ? undefined : policyItem.exec(value.trim())?.[1]?.toLowerCase();
   if (v === "same-origin") return "same-origin";
   if (v === "same-origin-allow-popups") return "same-origin-allow-popups";
   if (v === "noopener-allow-popups") return "noopener-allow-popups";
@@ -41,29 +108,15 @@ export function parseCoop(value: string | null | undefined): Coop {
 }
 
 export function parseCorp(value: string | null | undefined): Corp | null {
-  const v = value?.trim().toLowerCase();
+  const v = value?.trim();
   if (v === "same-origin" || v === "same-site" || v === "cross-origin") return v;
   return null;
 }
 
 function originOf(url: string): string | null {
   try {
-    return new URL(url).origin;
-  } catch {
-    return null;
-  }
-}
-
-/** Site = scheme + registrable-ish host tail (eTLD-free approximation:
- *  last two labels — honest boundary, documented). */
-function siteOf(url: string): string | null {
-  const origin = originOf(url);
-  if (origin === null || origin === "null") return null;
-  try {
-    const u = new URL(origin);
-    const parts = u.hostname.split(".");
-    const reg = parts.length >= 2 ? parts.slice(-2).join(".") : u.hostname;
-    return `${u.protocol}//${reg}`;
+    const origin = new URL(url).origin;
+    return origin === "null" ? null : origin;
   } catch {
     return null;
   }
@@ -86,12 +139,15 @@ export function corpAllows(
   const res = originOf(resourceOrigin);
   if (req === null || res === null) return corp === "cross-origin";
   const sameOrigin = req === res;
-  const sameSite = siteOf(requestOrigin) === siteOf(resourceOrigin);
   switch (corp) {
     case "cross-origin":
       return true;
-    case "same-site":
-      return sameOrigin || sameSite;
+    case "same-site": {
+      const source = new URL(req);
+      const target = new URL(res);
+      return registrableDomain(source.hostname) === registrableDomain(target.hostname) &&
+        (source.protocol === "https:" || target.protocol !== "https:");
+    }
     case "same-origin":
       return sameOrigin;
     default:
@@ -107,7 +163,7 @@ export function corpAllows(
  * subloads are not).
  */
 export function coepApplies(mode: string, destination?: string): boolean {
-  return mode === "no-cors" || (mode === "navigate" && destination === "iframe");
+  return mode === "no-cors" || (mode === "navigate" && isEmbeddedDestination(destination));
 }
 
 /**

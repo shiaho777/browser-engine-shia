@@ -29,7 +29,7 @@ test(function () {
   assert_equals(el.style.item(0), "color", "overwriting an existing declaration keeps its position");
   assert_equals(el.style.item(1), "width", "existing later declaration keeps its position");
   assert_equals(el.style.item(2), "height", "new declaration appends at the end");
-  assert_equals(el.getAttribute("style"), "color: blue; width: 42px; height: 7px !important", "serialization uses the same order");
+  assert_equals(el.getAttribute("style"), "color: blue; width: 42px; height: 7px !important;", "serialization uses the same order");
 }, "setProperty appends new declarations and preserves overwritten declaration order");
 
 test(function () {

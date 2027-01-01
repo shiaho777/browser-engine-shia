@@ -23,6 +23,7 @@
  * consumers and guests (design.md §10; Requirement 7.1).
  */
 export const PACKAGE_NAME = "@browser-engine/guest" as const;
+export { createNetworkWirePort, bindNetworkWirePort, withNetworkWirePort, releaseIdleNetwork, serviceSocketTransport } from "./network-wire.js";
 
 // ---- DOM wrappers (the guest-visible web surface) -------------------------
 // The `NodeInternal` TYPE describes the handle shape `createElementWrapper`
@@ -64,23 +65,35 @@ export {
   PointerEvent,
   KeyboardEvent,
   CustomEvent,
+  AnimationEvent,
+  TransitionEvent,
   FocusEvent,
   InputEvent,
+  ClipboardEvent,
   WheelEvent,
   CompositionEvent,
   MessageEvent,
+  ErrorEvent,
+  PromiseRejectionEvent,
+  ToggleEvent,
   CloseEvent,
   EventTarget,
+  defaultsToPassive,
+  withPassiveListener,
   type EventInit,
   type MessageEventInit,
+  type ErrorEventInit,
+  type PromiseRejectionEventInit,
   type CloseEventInit,
   type MouseEventInit,
   type PointerEventInit,
   type KeyboardEventInit,
 } from "./event-system.js";
+export { DataTransfer, DataTransferItem, DataTransferItemList, clipboardTransfer } from "./data-transfer.js";
+export { Touch, TouchEvent, TouchList, type TouchInit, type TouchEventInit } from "./touch-events.js";
 
 // ---- Storage (localStorage / sessionStorage) ------------------------------
-export { StorageImpl } from "./storage.js";
+export { StorageEvent, StorageImpl, StorageValues } from "./storage.js";
 
 // ---- CSSStyleDeclaration (getComputedStyle return type) -------------------
 export { CSSStyleDeclarationImpl } from "./css-style-declaration.js";
@@ -100,12 +113,21 @@ export { EventLoop, type Task } from "./event-loop.js";
 // ---- the reused networking boundary (Requirement 8.1) ---------------------
 export {
   nodeFetchNetworkStack,
+  nodeFetchHsts,
   createBrowserNetworkStack,
+  sendIsolationReport,
+  withCoepReportOnly,
   networkStackToFetchFn,
   networkStackToBrowserFetch,
+  computeReferer,
+  integrityMatches,
   DEFAULT_BROWSER_UA,
   type NetworkStack,
   type NetworkRequest,
+  type NetworkRedirect,
+  type NetworkEarlyHints,
+  type NetworkTransport,
+  NetworkRedirectBlocked,
   type ServiceWorkerInterceptor,
   type NetworkResponse,
   type StreamingNetworkResponse,
@@ -113,7 +135,8 @@ export {
   type BrowserNetworkOptions,
   type BrowserNetworkEvent,
 } from "./network.js";
-export { CookieJar, type StoredCookie, type CookieSendContext } from "./cookie-jar.js";
+export { CookieJar, validStoredCookie, cookieMatchesOrigin, type StoredCookie, type CookieSendContext } from "./cookie-jar.js";
+export { addressSpaceForIp, isAddressSpace, literalAddressSpace, type AddressSpace, type NetworkAddress, type NetworkAddressResolver } from "./private-network.js";
 export { HttpCache, type CacheEntry } from "./http-cache.js";
 // ---- CORS (RFC 0028): safelists, preflight validation+cache, settings attr ----
 export {
@@ -129,9 +152,12 @@ export {
   validatePreflight,
   type CorsSettings,
 } from "./cors.js";
+// ---- Public Suffix List (registrable domain / same-site) -------------------
+export { registrableDomain, sameSiteHost, siteOfUrl } from "./psl.js";
 // ---- HSTS + baseline mixed content (RFC 0029) ------------------------------
 export {
   HstsStore,
+  type HstsChange,
   isPotentiallyTrustworthyUrl,
   mixedContentVerdict,
   type MixedContentVerdict,
@@ -145,11 +171,14 @@ export {
   parseCoep,
   parseCoop,
   parseCorp,
+  readIsolationReportOnlyPolicies,
+  serializePolicyReportUrl,
   type Coep,
   type Coop,
   type Corp,
+  type ReportOnlyPolicy,
 } from "./coep.js";
-export { makeBlobClass, makeFileClass, ObjectUrlRegistry, globalObjectUrls, type GuestBlob, type GuestFile } from "./blob.js";
+export { getGuestBlobData, makeBlobClass, makeFileClass, ObjectUrlRegistry, globalObjectUrls, type GuestBlob, type GuestFile } from "./blob.js";
 
 // ---- aborting (DOM §3.2): AbortController / AbortSignal --------------------
 export { AbortController, AbortSignal, DOMException } from "./abort.js";
@@ -172,6 +201,8 @@ export {
   type GuestResponse as FetchApiResponse,
   type GuestReadableStream,
   type GuestStreamReader,
+  type GuestWritableStream,
+  type GuestStreamWriter,
   type HeadersInit,
   type NormalizedRequest,
   type RawFetchResult,
@@ -182,12 +213,26 @@ export {
   makeWebSocketApi,
   createWsLoopback,
   nodeWsTransport,
+  wsTlsConnectOptions,
+  type NodeWsTransportOptions,
+  type WsTlsPolicy,
+  type WsTlsResolver,
   wsAccept,
   buildHandshakeRequest,
   parseHandshakeResponse,
   encodeClientFrame,
   encodeFrame,
+  WS_EXTENSION_OFFER,
+  PermessageDeflate,
+  negotiateWsExtensions,
+  websocketHttpUrl,
+  wsConnectAuthority,
+  parseWsProxy,
+  wsProxyFromEnvironment,
+  buildProxyConnectRequest,
   WsFrameParser,
+  type WsHttpProxy,
+  type WsHalfOpenOptions,
   WsProtocolError,
   OP_TEXT,
   OP_BINARY,
@@ -226,3 +271,5 @@ export {
   type GuestRuntimeOptions,
   type RunResult,
 } from "./runtime.js";
+export type { NetworkResourceTiming, ResourceTimingSink } from "./resource-timing.js";
+export { NetworkCertificateError, type CertificateErrorReason } from "./certificate-error.js";

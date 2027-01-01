@@ -141,6 +141,13 @@ void test("redirect: caller Cookie/Authorization are stripped on cross-origin ho
       headers: { cookie: "session=abc", authorization: "Bearer tok" },
     });
     assert.equal(res.status, 200);
+    await s.request({
+      url: `${url1}/jump`,
+      credentials: "include",
+      headers: { Cookie: "session=abc", Authorization: "Bearer tok" },
+    });
+    assert.equal(seen2[1]!.headers["cookie"], undefined);
+    assert.equal(seen2[1]!.headers["authorization"], undefined);
     const hop2 = seen2[0]!;
     assert.equal(hop2.headers["cookie"], undefined, "caller cookie did not cross origins");
     assert.equal(hop2.headers["authorization"], undefined, "authorization did not cross origins");
@@ -181,6 +188,47 @@ void test("cache: max-age serves a second request without touching the server", 
     assert.equal(seen.length, 1, "one network request for two logical gets");
     assert.equal(new TextDecoder().decode(b.body), "cached");
     assert.equal(a.status, 200);
+  } finally {
+    await close(server);
+  }
+});
+
+void test("cache: complete responses and byte ranges stay distinct", async () => {
+  const { server, url, seen } = await serve((req, res) => {
+    const full = "abcdefghij";
+    const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? "");
+    if (range === null) {
+      res.writeHead(200, { "cache-control": "max-age=60" });
+      res.end(full);
+      return;
+    }
+    const start = Number(range[1]);
+    const end = Number(range[2]);
+    res.writeHead(206, { "cache-control": "max-age=60", "content-range": `bytes ${start}-${end}/${full.length}` });
+    res.end(full.slice(start, end + 1));
+  });
+  try {
+    const s = stack(url);
+    const target = `${url}/clip`;
+    const decode = new TextDecoder();
+    const first = await s.requestStream({ url: target, headers: { Range: "bytes=0-1" } });
+    assert.equal(first.status, 206);
+    assert.equal(decode.decode(await first.collect()), "ab");
+    const next = await s.request({ url: target, headers: { range: "bytes=4-5" } });
+    assert.equal(next.status, 206);
+    assert.equal(decode.decode(next.body), "ef");
+    const complete = await s.request({ url: target });
+    assert.equal(complete.status, 200);
+    assert.equal(decode.decode(complete.body), "abcdefghij");
+    const last = await s.requestStream({ url: target, headers: { Range: "bytes=8-9" } });
+    assert.equal(last.status, 206);
+    assert.equal(decode.decode(await last.collect()), "ij");
+    assert.deepEqual(seen.map((request) => request.headers["range"]), ["bytes=0-1", "bytes=4-5", undefined, "bytes=8-9"]);
+    for (const request of seen) {
+      if (request.headers["range"] === undefined) continue;
+      const encodings = String(request.headers["accept-encoding"]).split(",").map((coding) => coding.trim());
+      assert.deepEqual([...new Set(encodings)], ["identity"]);
+    }
   } finally {
     await close(server);
   }
@@ -239,6 +287,30 @@ void test("cache: Vary keys entries per request-header value", async () => {
     assert.equal(seen.length, 2, "the second variant hit the net once, the repeat was cached");
     assert.equal(new TextDecoder().decode(b1.body), "variant-B");
     assert.equal(new TextDecoder().decode(a2.body), "variant-A");
+  } finally {
+    await close(server);
+  }
+});
+
+void test("cache: Vary uses the exact Referer sent by buffered and streaming requests", async () => {
+  const { server, url, seen } = await serve((request, response) => {
+    response.writeHead(200, { Vary: "Referer", "Cache-Control": "max-age=60" });
+    response.end(request.headers["referer"] ?? "none");
+  });
+  try {
+    const network = stack(url);
+    const decoder = new TextDecoder();
+    const target = `${url}/shared.css`;
+    const first = { url: target, destination: "style", mode: "no-cors", referrer: `${url}/Catalog` } as const;
+    const second = { ...first, referrer: `${url}/catalog` };
+    const protectedRequest = { ...first, referrerPolicy: "no-referrer" };
+    const stream = await network.requestStream(first);
+    assert.equal(decoder.decode(await stream.collect()), `${url}/Catalog`);
+    for (const request of [second, protectedRequest, first, second, protectedRequest]) {
+      const result = await network.request(request);
+      assert.equal(decoder.decode(result.body), request === protectedRequest ? "none" : request.referrer);
+    }
+    assert.deepEqual(seen.map(request => request.headers["referer"]), [`${url}/Catalog`, `${url}/catalog`, undefined]);
   } finally {
     await close(server);
   }
@@ -370,4 +442,21 @@ void test("nosniff: a style destination accepts text/css", async () => {
   } finally {
     await close(server);
   }
+});
+
+void test("protected cookie names require their attributes and reject insecure replacements", () => {
+  const jar = new CookieJar();
+  jar.storeFromSetCookie("https://example.test/", [
+    "__Host-session=private; Secure; HttpOnly; Path=/",
+    "__Host-domain=bad; Secure; Path=/; Domain=example.test",
+    "__Secure-token=bad; Path=/",
+    "__HTTP-key=bad; Secure",
+    "insecure=bad; SameSite=None",
+    "id=secure; Secure",
+  ]);
+  jar.storeFromSetCookie("http://example.test/", ["id=unsafe"]);
+  jar.storeFromDocument("https://example.test/", "__Host-session=unsafe; Secure; Path=/");
+  assert.equal(jar.cookieHeader("https://example.test/"), "__Host-session=private; id=secure");
+  assert.equal(jar.documentCookie("https://example.test/"), "id=secure");
+  assert.equal(jar.cookieHeader("http://example.test/"), "");
 });

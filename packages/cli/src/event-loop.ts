@@ -1,3 +1,4 @@
+import { moduleGraph } from "./module-graph.js";
 /**
  * event-loop.ts — a deterministic event loop + async networking for real JS
  * (#4: the event-loop / network half of "be a real browser").
@@ -17,26 +18,47 @@
  * is the seam where a real transport would plug in. The async DATA FLOW
  * (fetch → promise reaction → DOM mutation → re-render) is real and ordered.
  */
+import { installIdleCallbacks } from "./idle-callbacks.js";
 import vm from "node:vm";
+import { mediaTaskDepth, runMediaTask } from "./media-task.js";
+import { webcrypto } from "node:crypto";
+import { MIMEType } from "node:util";
 
-import type { NodeId } from "@browser-engine/ir";
+import { canvasKitIfReady, deferCanvasKitInitialization, loadCanvasKit } from "@browser-engine/backend";
+import type { DomNode, NodeId } from "@browser-engine/ir";
+import { decodeXmlDocument } from "@browser-engine/html-parser";
 
 import { FineSession, type DocumentIsolation } from "./fine.js";
 import { CSS } from "./css-supports.js";
+import { SecurityPolicyViolationEvent, type CspContext } from "./csp.js";
 import { createMatchMedia } from "./match-media.js";
-import { createMediaPreferences } from "./preferences.js";
-import { makeWorkerCtor } from "./worker-global.js";
+import { BROWSER_LANGUAGES, createMediaPreferences } from "./preferences.js";
+import { makeWorkerCtor, toWorkerFetchResultAsync, workerScriptBytes, type WorkerGlobalDeps } from "./worker-global.js";
+import type { WorkerFetchBroker } from "./worker-fetch.js";
+import type { WorkerWebSocketOptions } from "./worker-websocket.js";
+import { bindMessageRealm, disposeMessageRealm, installMessageChannel } from "./message-channel.js";
 import { makeSharedWorkerCtor, SharedWorkerRegistry } from "./shared-worker-global.js";
-import { buildDocumentApi } from "./script.js";
-import { createServiceWorkerContainer } from "./service-worker.js";
-import { BROWSER_USER_AGENT, defaultFetch, type FetchFn } from "./loader.js";
+import { buildDocumentApi, type ActivationInit } from "./script.js";
+import { createServiceWorkerContainer, installServiceWorkerGlobals } from "./service-worker.js";
+import { BROWSER_USER_AGENT, defaultFetch, documentBaseUrl, type FetchFn } from "./loader.js";
+import { installResourceTiming, ResourceTimingTimeline } from "./resource-timing.js";
+import { checkVirtualPreflight, filterVirtualCors, virtualCorsOrigin, virtualResourceBytes, virtualResourceResponse, type VirtualResource } from "./virtual-fetch.js";
+import { isXmlMimeType, xhrResponseDocument } from "./xml-document.js";
+import { installWindowScrollOffsets, installWindowViewport } from "./window-viewport.js";
+import { dispatchWindowListeners, installWindowListeners, resetWindowListeners } from "./window-events.js";
+import { mutedScriptErrors, registerPromiseRealm, withMutedScriptErrors } from "./promise-events.js";
+export { registerPromiseRealm } from "./promise-events.js";
+import { runInDocument, viewForDocument } from "./document-execution.js";
+import { bindStorageRealm, disconnectDocumentStorage, documentStorage, type StorageAreaLike } from "./storage-api.js";
 import {
   coerceGuestString,
   makeBlobClass,
   makeFileClass,
-  globalObjectUrls,
+  getGuestBlobData,
+  ObjectUrlRegistry,
   makeFetchApi,
   adaptResponseLike,
+  bodyToBytes,
   DOMException,
   UIEvent as GuestUIEvent,
   MouseEvent as GuestMouseEvent,
@@ -46,17 +68,26 @@ import {
   InputEvent as GuestInputEvent,
   WheelEvent as GuestWheelEvent,
   CompositionEvent as GuestCompositionEvent,
+  ErrorEvent,
+  PromiseRejectionEvent,
   type FetchApi,
   type NormalizedRequest,
   type RawFetchResult,
   type WsTransport,
+  type CookieJar,
+  type AddressSpace,
+  type HstsStore,
   mixedContentVerdict,
   isPotentiallyTrustworthyUrl,
+  integrityMatches,
+  createBrowserNetworkStack,
+  networkStackToBrowserFetch,
 } from "@browser-engine/guest";
 
 export type GuestBrowserFetch = (
   input: unknown,
   init?: unknown,
+  initiatorType?: string,
 ) => Promise<{
   ok: boolean;
   status: number;
@@ -68,19 +99,39 @@ export type GuestBrowserFetch = (
 }>;
 
 export interface ScriptNetworkOptions {
+  readonly initiallyHidden?: boolean;
+  readonly deferCanvasKit?: boolean;
+  readonly documentLoadSignal?: AbortSignal;
+  readonly addressSpace?: AddressSpace;
   readonly browserFetch?: GuestBrowserFetch;
+  readonly resourceTiming?: ResourceTimingTimeline;
+  readonly hsts?: HstsStore;
+  readonly fetchModule?: FetchFn;
+  readonly fetchDynamicScript?: (
+    url: string,
+    options: { readonly crossOrigin?: string; readonly referrerPolicy?: string },
+  ) => Promise<Uint8Array | undefined>;
+  readonly scriptMutedErrors?: (url: string) => boolean | undefined;
   /**
    * RFC 0022: raw-socket transport for guest `new WebSocket(...)` —
    * `nodeWsTransport()` for real TCP/TLS, `createWsLoopback()` for tests.
    * Unset ⇒ sockets fail closed (error + 1006 close events, spec-shaped).
    */
   readonly wsTransport?: WsTransport;
+  /** RFC 0022: cookie jar attached to the WebSocket upgrade request. */
+  readonly cookieJar?: CookieJar;
   /**
    * Keep guest intervals alive after the initial flush so a host can keep
    * pumping the returned `drain`/`flushAsync` hooks for continuous rendering.
    * Live handles are unref'd so they never hold the host process open.
    */
   readonly keepAlive?: boolean;
+  readonly deferDocumentEvents?: boolean;
+  readonly deferWindowLoad?: () => boolean;
+  readonly observeStylesheetLoads?: (
+    dispatch: (id: NodeId, event: "load" | "error") => void,
+    schedule: (job: Promise<() => void>) => () => void,
+  ) => void | Promise<void>;
   /**
    * Aligned with `sources` (external scripts may be interleaved): the <script>
    * element node executing each source, or null when unknown. Drives
@@ -129,13 +180,16 @@ export interface ScriptNetworkOptions {
    * Fetch §"fetch a classic worker script" (classic worker URLs are
    * same-origin-restricted). Absent ⇒ the runner's generic `fetchFn`.
    */
-  readonly fetchWorkerSource?: (url: string) => Promise<Uint8Array | undefined>;
+  readonly fetchWorkerSource?: WorkerGlobalDeps["fetchWorkerSource"];
   /**
    * RFC 0033: `drawImage(imgEl)` source resolution — element NodeId → the
    * decoded pixels the page's resource pass produced. Absent ⇒ `<img>`
    * sources draw nothing (canvas/canvas sources still work).
    */
   readonly canvasImageSource?: (nodeId: import("@browser-engine/ir").NodeId) => import("@browser-engine/ir").DecodedImage | undefined;
+  readonly fetchElementImage?: import("./script.js").DocumentApiOptions["fetchElementImage"];
+  readonly readCachedImage?: import("./script.js").DocumentApiOptions["readCachedImage"];
+  readonly hasImageResource?: import("./script.js").DocumentApiOptions["hasImageResource"];
   /**
    * RFC 0034: the session's service-worker registry — installs
    * `navigator.serviceWorker` (a real container: register/ready/controller/
@@ -163,6 +217,11 @@ export interface ScriptNetworkOptions {
   readonly media?: import("./media.js").MediaEngine;
 }
 
+export type NavigationDocument = Pick<FineSession,
+  "geometryEpoch" | "baseUrl" | "requestUrl" | "dom" | "fontRevision" | "styleEffectRevision" | "layoutStyleEffectRevision" | "navigationScrollY" | "setDocumentUrl" | "setFragmentTarget" | "scrollToFragment" |
+  "bindScrollIntoViewParent" | "scrollEmbeddedTargetIntoView" | "layoutSnapshot" | "preparedLayout" | "publishTextLayout" | "setEmbeddedContent" | "onMutation" |
+  "hasLayoutStyles" | "mediaEnvironment" | "setEmbeddingViewportReader" | "refreshEmbeddingViewport" | "paintStyleEffectNodes" | "acknowledgePaintStyleEffects">;
+
 /**
  * The session's navigation bridge (RFC 0010) — a structural interface so the
  * app layer's `SessionHost` satisfies it without a dependency edge. Guest
@@ -170,6 +229,8 @@ export interface ScriptNetworkOptions {
  * asynchronously (real navigation happens after the current task).
  */
 export interface NavigationHost {
+  readonly windowName?: string;
+  setWindowName?(name: string): void;
   /** The committed document URL — `location.href` reads this live. */
   currentUrl: string;
   /** `history.state` — mutated synchronously by pushState/replaceState. */
@@ -180,7 +241,18 @@ export interface NavigationHost {
    * Commit a new document URL before its scripts run — the host reflects the
    * NEW page during boot (guest `location.assign` resolves against it).
    */
-  commit(url: string, state?: unknown): void;
+  commit(url: string, state?: unknown, document?: NavigationDocument | null): void;
+  publishWindow?(document: NavigationDocument, window: object, globals: Record<string, unknown>, dispose: () => void,
+    elementFor: (id: NodeId) => object | null): void;
+  hasDocumentView?(document: NavigationDocument): boolean;
+  windowViewFor?(requester: NavigationDocument): object | null;
+  setDocumentCsp?(csp: import("./csp.js").CspContext | null, addressSpace?: AddressSpace): void;
+  setOpenerPolicy?(policy: import("@browser-engine/guest").Coop, reportOnly?: import("@browser-engine/guest").ReportOnlyPolicy<import("@browser-engine/guest").Coop>): void;
+  reportOpenerAccess?: ((property: string) => void) | undefined;
+  readonly parentWindow?: unknown;
+  readonly topWindow?: unknown;
+  credentialless?: boolean;
+  activate?(): void;
   assign(url: string): void;
   replace(url: string): void;
   /**
@@ -189,19 +261,9 @@ export interface NavigationHost {
    * (_blank/_parent/_top) and queues the intent. Optional: absent ⇒
    * activation falls back to assign semantics.
    */
-  submit?(url: string, init?: {
-    replace?: boolean;
-    target?: string;
-    method?: string;
-    body?: string;
-    contentType?: string;
-  }): void;
-  navigateTarget?(url: string, target: string, init?: {
-    replace?: boolean;
-    method?: string;
-    body?: string;
-    contentType?: string;
-  }): void;
+  submit?(url: string, init?: ActivationInit): void;
+  submitFromDocument?: NonNullable<NavigationHost["submit"]>;
+  navigateTarget?(url: string, target: string, init?: ActivationInit): void;
   reload(): void;
   setHash(fragment: string): void;
   back(): void;
@@ -226,17 +288,15 @@ export interface NavigationHost {
   selfWindow?: unknown;
   /** `window.close()` — gated on scriptOpened inside the host (spec). */
   closeWindow?(): void;
-  /**
-   * `window.opener.postMessage` — routes a JSON-cloned payload to the tab
-   * whose id is `targetTabId`, through the browser-process router.
-   */
   postMessageRemote?(
     targetTabId: number,
     data: unknown,
-    targetOrigin: string | null,
+    targetOrigin?: unknown,
+    transfer?: unknown,
   ): void;
   /** The opener tab's id — null ⇒ `window.opener` is null (noopener/none). */
   openerTabId?: number | null;
+  openerDisowned?: boolean;
   /** `window.focus()` — asks the shell to activate this tab. */
   focusWindow?(): void;
   /** `opener.focus()`/`e.source.focus()` — activate a REMOTE tab. */
@@ -244,15 +304,6 @@ export interface NavigationHost {
 }
 
 /** The Web Storage shape the sandbox exposes (structural — StorageImpl-compatible). */
-export interface StorageAreaLike {
-  readonly length: number;
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
-  clear(): void;
-  key(index: number): string | null;
-}
-
 /** Session-provided storage pair (RFC 0010). */
 export interface SessionStorageBag {
   readonly localStorage: StorageAreaLike;
@@ -271,14 +322,34 @@ export interface EventDrivenRun {
   readonly mutations: number;
   /** A top-level error from the initial synchronous script, if any. */
   readonly error: string | null;
+  readonly disposed?: boolean;
+  readonly finishDocumentStartup?: () => void;
+  readonly waitForDocumentWork?: <T>(work: Promise<T>) => Promise<T | undefined>;
   readonly sandbox?: Record<string, unknown>;
   readonly context?: import("node:vm").Context;
+  readonly window?: object;
   readonly getMutations?: () => number;
-  readonly drain?: () => void;
-  readonly flushAsync?: () => Promise<void>;
+  readonly drain?: (deadline?: number) => void | Promise<void>;
+  readonly setHidden?: (hidden: boolean) => void;
+  readonly nextTaskAt?: () => number | undefined;
+  readonly ordinaryTaskDelay?: () => number;
+  readonly frameInProgress?: () => boolean;
+  readonly flushAsync?: (maxMs?: number, maxFrames?: number, afterDrain?: boolean) => Promise<void>;
+  readonly flushInput?: () => Promise<void>;
+  readonly completeDocumentLoading?: () => Promise<void>;
+  readonly completeWindowLoading?: () => Promise<void>;
+  readonly scriptsFailed?: number;
+  readonly publishDocumentScrollRange?: ReturnType<typeof buildDocumentApi>["publishDocumentScrollRange"];
+  readonly updateDocumentScroll?: ReturnType<typeof buildDocumentApi>["updateDocumentScroll"];
+  readonly scrollState?: ReturnType<typeof buildDocumentApi>["scrollState"];
+  readonly replaceText?: ReturnType<typeof buildDocumentApi>["replaceText"];
+  readonly publishImage?: ReturnType<typeof buildDocumentApi>["publishImage"];
+  readonly publishImageFailure?: ReturnType<typeof buildDocumentApi>["publishImageFailure"];
+  readonly observeImageRequest?: ReturnType<typeof buildDocumentApi>["observeImageRequest"];
   /** RFC 0032: terminate every dedicated worker this document spawned —
    *  worker threads survive page teardown otherwise (unref'd ≠ collected). */
   readonly disposeWorkers?: () => void;
+  readonly disconnectWebSocketsForHistory?: () => void;
   /**
    * RFC 0033: rasterize every live `<canvas>`'s op log to its current
    * bitmap — the paint path pulls this lazily per frame.
@@ -289,7 +360,7 @@ export interface EventDrivenRun {
    * (event + activation behavior). Lets the host's hit-tested clicks honor
    * listeners/preventDefault.
    */
-  readonly clickElement?: (nodeId: import("@browser-engine/ir").NodeId) => void;
+  readonly clickElement?: ReturnType<typeof buildDocumentApi>["clickElement"];
   /** RFC 0013: dispatch an event at an element (iframe `load`, …). */
   readonly dispatchElementEvent?: (
     nodeId: import("@browser-engine/ir").NodeId,
@@ -301,15 +372,24 @@ export interface EventDrivenRun {
    * keyboard/focus/tab sequences through the shared dispatch machinery.
    */
   readonly ui?: {
-    readonly pointerMove: (nodeId: import("@browser-engine/ir").NodeId, init?: Record<string, unknown>) => void;
+    readonly pointerMove: ReturnType<typeof buildDocumentApi>["ui"]["pointerMove"];
+    readonly pointerButton: ReturnType<typeof buildDocumentApi>["ui"]["pointerButton"];
+    readonly wheel: ReturnType<typeof buildDocumentApi>["ui"]["wheel"];
+    readonly clipboard: ReturnType<typeof buildDocumentApi>["ui"]["clipboard"];
+    readonly finishCut: ReturnType<typeof buildDocumentApi>["ui"]["finishCut"];
+    readonly pointerBoundary: ReturnType<typeof buildDocumentApi>["ui"]["pointerBoundary"];
     readonly click: (nodeId: import("@browser-engine/ir").NodeId, init?: Record<string, unknown>) => void;
     readonly contextMenu: (nodeId: import("@browser-engine/ir").NodeId, init?: Record<string, unknown>) => void;
     readonly dblClick: (nodeId: import("@browser-engine/ir").NodeId, init?: Record<string, unknown>) => void;
-    readonly key: (detail: {
-      key: string; code?: string; repeat?: boolean; location?: number;
-      ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean; metaKey?: boolean;
-    }) => void;
+    readonly selectOption: (nodeId: import("@browser-engine/ir").NodeId, optionId: import("@browser-engine/ir").NodeId) => void;
+    readonly key: ReturnType<typeof buildDocumentApi>["ui"]["key"];
+    readonly scrollKey: ReturnType<typeof buildDocumentApi>["ui"]["scrollKey"];
     readonly tab: (dir: 1 | -1) => void;
+    readonly insertText: ReturnType<typeof buildDocumentApi>["ui"]["insertText"];
+    readonly compositionStart: () => void;
+    readonly compositionUpdate: ReturnType<typeof buildDocumentApi>["ui"]["compositionUpdate"];
+    readonly compositionEnd: (data?: string) => void;
+    readonly compositionTargetId: ReturnType<typeof buildDocumentApi>["ui"]["compositionTargetId"];
     readonly focusedId: () => import("@browser-engine/ir").NodeId | null;
   };
 }
@@ -404,14 +484,119 @@ interface Timer {
   readonly id: number;
   readonly due: number;
   readonly fn: () => void;
-  cancelled: boolean;
+  readonly media?: boolean;
+  readonly posted?: boolean;
+  readonly domTask?: boolean;
+  readonly recurring?: boolean;
+  readonly costKey?: object;
+  readonly source?: readonly string[];
+}
+
+function beforeTimer(a: Timer, b: Timer): boolean {
+  return a.due < b.due || a.due === b.due && a.id < b.id;
+}
+
+class TimerQueue {
+  readonly heap: Timer[] = [];
+  #index: Map<number, number> | undefined;
+
+  get first(): Timer | undefined { return this.heap[0]; }
+
+  #put(at: number, timer: Timer): void {
+    this.heap[at] = timer;
+    this.#index?.set(timer.id, at);
+  }
+
+  #rise(index: number, timer: Timer): void {
+    while (index > 0) {
+      const parent = (index - 1) >>> 1;
+      const prior = this.heap[parent]!;
+      if (!beforeTimer(timer, prior)) break;
+      this.#put(index, prior);
+      index = parent;
+    }
+    this.#put(index, timer);
+  }
+
+  push(timer: Timer): void {
+    if (this.heap.length === 8 && !this.#index) {
+      this.#index = new Map<number, number>();
+      for (let i = 0; i < this.heap.length; i++) this.#index.set(this.heap[i]!.id, i);
+    }
+    this.#rise(this.heap.length, timer);
+  }
+
+  remove(id: number): boolean {
+    let index = 0;
+    if (this.heap[0]?.id !== id) {
+      if (this.#index) {
+        const found = this.#index.get(id);
+        if (found === undefined) return false;
+        index = found;
+      } else {
+        while (++index < this.heap.length && this.heap[index]!.id !== id) continue;
+        if (index >= this.heap.length) return false;
+      }
+    }
+    if (this.heap.length <= 4) this.#index = undefined;
+    else this.#index?.delete(id);
+    const tail = this.heap.pop()!;
+    if (tail.id === id) return true;
+    if (beforeTimer(tail, this.heap[index]!)) {
+      this.#rise(index, tail);
+      return true;
+    }
+    for (;;) {
+      let child: number = index * 2 + 1;
+      if (child >= this.heap.length) break;
+      if (child + 1 < this.heap.length && beforeTimer(this.heap[child + 1]!, this.heap[child]!)) child++;
+      if (!beforeTimer(this.heap[child]!, tail)) break;
+      this.#put(index, this.heap[child]!);
+      index = child;
+    }
+    this.#put(index, tail);
+    return true;
+  }
 }
 
 /** A virtual-clock event loop: microtask FIFO + due-ordered macrotask timers. */
 export class VirtualEventLoop {
-  readonly #microtasks: (() => void)[] = [];
-  readonly #timers: Timer[] = [];
-  #raf: { id: number; cb: (t: number) => void; cancelled: boolean }[] = [];
+  readonly #microtasks: ((() => void) | undefined)[] = [];
+  #microtaskHead = 0;
+  readonly #ordinary = new TimerQueue();
+  readonly #periodic = new TimerQueue();
+  readonly #media = new TimerQueue();
+  readonly #loading = new TimerQueue();
+  readonly #posted = new TimerQueue();
+  readonly #dom = new TimerQueue();
+
+  #earliestOrdinary(skipPosted = false, skipDom = false, skipTimer = false, skipInterval = false): Timer | undefined {
+    const timeout = skipTimer ? undefined : this.#ordinary.first;
+    const periodic = skipTimer || skipInterval ? undefined : this.#periodic.first;
+    const ordinary = periodic && (!timeout || beforeTimer(periodic, timeout)) ? periodic : timeout;
+    const posted = skipPosted ? undefined : this.#posted.first;
+    const next = posted && (!ordinary || beforeTimer(posted, ordinary)) ? posted : ordinary;
+    const dom = skipDom ? undefined : this.#dom.first;
+    return dom && (!next || beforeTimer(dom, next)) ? dom : next;
+  }
+
+  #earliest(skipInterval = false): Timer | undefined {
+    const ordinary = this.#earliestOrdinary(false, false, false, skipInterval);
+    const media = this.#media.first;
+    return media && (!ordinary || beforeTimer(media, ordinary)) ? media : ordinary;
+  }
+  readonly #intervals = new Set<number>();
+  #hidden = false;
+  #frameContinuation: {
+    before: (() => void)[];
+    ids?: number[];
+    after?: (() => void)[];
+    index: number;
+    timestamp: number;
+  } | undefined;
+  #beforeFrame: (() => void)[] = [];
+  #afterFrame: (() => void)[] = [];
+  #raf = new Map<number, { cb: (t: number) => void; source?: readonly string[] }>();
   #clock = 0;
   /**
    * Wall-clock anchor for runs whose transport is REAL (keepAlive site
@@ -421,7 +606,23 @@ export class VirtualEventLoop {
    * virtual runs (tests) leave this off for determinism.
    */
   readonly #realTime: boolean;
+  readonly #traceCallbacks: boolean;
+  taskTimeline?: ResourceTimingTimeline;
+  readonly #traceSources: boolean;
+  readonly #enqueueMicrotask: ((fn: () => void) => void) | undefined;
+  readonly #onTaskQueued: (() => void) | undefined;
   readonly #startedAtMs: number;
+  readonly #timerCosts = new WeakMap<object, number>();
+  readonly #callbackCosts = new WeakMap<(t: number) => void, number>();
+  #nextFrameAt = 0;
+  #periodicWakeAt = 0;
+  #intervalWork = 0;
+  #intervalOverrun = 0;
+  #lastIntervalId = 0;
+  #frameSinceTimer = false;
+  #frameAfterSlowTask = false;
+  #deferredFrameForTimers = false;
+  #yieldedBeforeOrdinary = false;
   #nextTimerId = 1;
   #nextRafId = 1;
   #onFrame: ((now: number) => void) | undefined;
@@ -431,14 +632,48 @@ export class VirtualEventLoop {
   timerCount = 0;
   frameCount = 0;
 
-  constructor(options: { realTime?: boolean } = {}) {
+  constructor(options: { realTime?: boolean; enqueueMicrotask?: (fn: () => void) => void; onTaskQueued?: () => void } = {}) {
     this.#realTime = options.realTime === true;
-    this.#startedAtMs = Date.now();
+    this.#traceCallbacks = this.#realTime && process.env["SHIA_TASK_TRACE_DETAILS"] === "1";
+    this.#traceSources = this.#traceCallbacks && process.env["SHIA_TASK_TRACE_SOURCE"] === "1";
+    this.#enqueueMicrotask = options.enqueueMicrotask;
+    this.#onTaskQueued = options.onTaskQueued;
+    this.#startedAtMs = performance.now();
   }
 
   /** Real milliseconds elapsed since the loop started (0 when not real-time). */
   get #realElapsedMs(): number {
-    return this.#realTime ? Date.now() - this.#startedAtMs : Number.POSITIVE_INFINITY;
+    return this.#realTime ? performance.now() - this.#startedAtMs : Number.POSITIVE_INFINITY;
+  }
+
+  frameInProgress(): boolean {
+    return !this.#hidden && this.#frameContinuation !== undefined;
+  }
+
+  ordinaryTaskDelay(): number {
+    if (!this.#realTime) return 0;
+    return Math.max(0, this.now() - (this.#earliestOrdinary()?.due ?? Infinity));
+  }
+
+  #reserveForFrame(id: number, cost: number): boolean {
+    return id !== this.#lastIntervalId && cost >= 2 && this.#intervalWork >= 2 && this.#intervalWork + cost > 6;
+  }
+
+  nextTaskAt(): number | undefined {
+    if (!this.#realTime) return undefined;
+    const frame = this.#hasFrameWork() ? this.#nextFrameAt : Infinity;
+    const first = this.#earliest();
+    let due = Math.min(frame, first?.due ?? Infinity);
+    if (frame !== Infinity && first?.recurring && first.costKey && !this.#frameContinuation) {
+      const cost = this.#timerCosts.get(first.costKey);
+      if (cost !== undefined) {
+        const start = Math.max(due, this.#periodicWakeAt);
+        const wake = this.#reserveForFrame(first.id, cost) || !this.#frameSinceTimer && start + cost > frame ? frame : start;
+        due = Math.min(frame, wake, this.#ordinary.first?.due ?? Infinity,
+          this.#posted.first?.due ?? Infinity, this.#dom.first?.due ?? Infinity, this.#media.first?.due ?? Infinity);
+      }
+    }
+    return Number.isFinite(due) ? performance.timeOrigin + this.#startedAtMs + due : undefined;
   }
 
   /**
@@ -456,6 +691,55 @@ export class VirtualEventLoop {
     } catch (e) {
       if (this.#onUncaught === undefined) throw e;
       this.#onUncaught(e);
+    }
+  }
+
+  #scheduledSource(): { source?: readonly string[] } {
+    if (!this.#traceSources) return {};
+    const source: string[] = [];
+    const internal: string[] = [];
+    for (const line of new Error().stack?.split("\n") ?? []) {
+      const frame = line.trim();
+      const match = /(https?:\/\/[^\s)]+):(\d+):(\d+)\)?$/.exec(frame);
+      if (match === null && internal.length < 3) {
+        const engine = /\/packages\/([^/]+)\/dist\/([^\s)]+):(\d+):(\d+)\)?$/.exec(frame);
+        if (engine !== null && !frame.includes("#scheduledSource")) internal.push(`${engine[1]}/${engine[2]}:${engine[3]}:${engine[4]}`);
+      }
+      if (match === null) continue;
+      try {
+        const url = new URL(match[1]!);
+        source.push(`${url.origin}${url.pathname}:${match[2]}:${match[3]}`);
+      } catch { continue; }
+      if (source.length === 3) break;
+    }
+    return source.length !== 0 ? { source } : internal.length !== 0 ? { source: internal } : {};
+  }
+
+  #runMeasured(kind: string, id: number | undefined, due: number | undefined, fn: () => void, guarded = true,
+    source?: readonly string[]): void {
+    const timing = this.taskTimeline?.watchingTasks ? this.taskTimeline : undefined;
+    if (!this.#traceCallbacks && !timing) {
+      if (guarded) this.#runGuarded(fn);
+      else fn();
+      return;
+    }
+    const start = performance.now();
+    const cpu = this.#traceCallbacks ? process.threadCpuUsage?.() : undefined;
+    try {
+      if (guarded) this.#runGuarded(fn);
+      else fn();
+    } finally {
+      const finished = performance.now();
+      timing?.reportTask(start, finished - start);
+      if (this.#traceCallbacks && finished - start >= 25) {
+        const usage = cpu === undefined ? undefined : process.threadCpuUsage(cpu);
+        console.error("[shia-task-callback]", JSON.stringify({
+          loop: this.#startedAtMs, kind, id, source,
+          start: performance.timeOrigin + start, time: performance.timeOrigin + finished,
+          elapsedMs: finished - start, delayMs: due === undefined ? undefined : start - this.#startedAtMs - due,
+          threadCpuMs: usage === undefined ? undefined : (usage.user + usage.system) / 1000,
+        }));
+      }
     }
   }
 
@@ -477,57 +761,131 @@ export class VirtualEventLoop {
    * the timers the loop fires).
    */
   now(): number {
-    return this.#clock;
+    return this.#realTime ? Math.max(this.#clock, this.#realElapsedMs) : this.#clock;
   }
 
   microtask(fn: () => void): void {
-    this.#microtasks.push(fn);
+    if (this.#enqueueMicrotask === undefined) this.#microtasks.push(fn);
+    else this.#enqueueMicrotask(() => this.#runMicrotask(fn));
   }
 
-  setTimeout(fn: () => void, delay: number): number {
+  #runMicrotask(fn: () => void): void {
+    this.microtaskCount += 1;
+    this.#runGuarded(fn);
+  }
+
+  setTimeout(fn: () => void, delay: number, media = false, costKey: object = fn): number {
     const id = this.#nextTimerId++;
-    this.#timers.push({ id, due: this.#clock + Math.max(0, delay || 0), fn, cancelled: false });
+    const task = mutedScriptErrors() ? () => withMutedScriptErrors(true, fn) : fn;
+    const depth = this.#realTime && !media && delay <= 2000 ? mediaTaskDepth() : 0;
+    const timer = { id, costKey, due: this.now() + Math.max(0, delay || 0),
+      fn: depth ? () => runMediaTask(task, depth - 1) : task, ...(media ? { media: true } : {}), ...this.#scheduledSource() };
+    (media ? this.#media : this.#ordinary).push(timer);
+    if (depth) this.#loading.push(timer);
+    this.#onTaskQueued?.();
     return id;
   }
 
-  clearTimeout(id: number): void {
-    const t = this.#timers.find((x) => x.id === id);
-    if (t !== undefined) t.cancelled = true;
+  queueDomTask(fn: () => void): void {
+    if (!this.#realTime) {
+      this.setTimeout(fn, 0);
+      return;
+    }
+    const task = mutedScriptErrors() ? () => withMutedScriptErrors(true, fn) : fn;
+    this.#dom.push({ id: this.#nextTimerId++, domTask: true, due: this.now(), fn: task, ...this.#scheduledSource() });
+    this.#onTaskQueued?.();
   }
 
-  setInterval(fn: () => void, delay: number): number {
-    const period = Math.max(0, delay || 0);
+  postMessageTask(fn: () => void): void {
+    if (!this.#realTime) {
+      this.setTimeout(fn, 0);
+      return;
+    }
+    const task = mutedScriptErrors() ? () => withMutedScriptErrors(true, fn) : fn;
+    this.#posted.push({ id: this.#nextTimerId++, posted: true, due: this.now(), fn: task, ...this.#scheduledSource() });
+    this.#onTaskQueued?.();
+  }
+
+  clearTimeout(id: number): void {
+    this.#loading.remove(id);
+    this.#intervals.delete(id);
+    if (!this.#ordinary.remove(id) && !this.#periodic.remove(id)) this.#media.remove(id);
+  }
+
+  setInterval(fn: () => void, delay: number, costKey: object = fn): number {
+    const period = Math.max(1, delay || 0);
     const id = this.#nextTimerId++;
+    const source = this.#scheduledSource();
+    const muted = mutedScriptErrors();
+    this.#intervals.add(id);
     const tick = (): void => {
-      const current = this.#timers.find((x) => x.id === id && !x.cancelled);
-      if (current === undefined) return;
       try {
-        fn();
+        withMutedScriptErrors(muted, fn);
       } finally {
-        if (!current.cancelled) {
-          this.#timers.push({ id, due: this.#clock + period, fn: tick, cancelled: false });
+        if (this.#intervals.has(id)) {
+          timer.due = this.now() + (this.#hidden ? Math.max(1000, period) : period);
+          this.#periodic.push(timer);
         }
       }
     };
-    this.#timers.push({ id, due: this.#clock + period, fn: tick, cancelled: false });
+    const timer = { id, costKey, recurring: true, due: this.now() + period, fn: tick, ...source };
+    this.#periodic.push(timer);
+    this.#onTaskQueued?.();
     return id;
   }
 
   clearInterval(id: number): void {
-    for (const t of this.#timers) {
-      if (t.id === id) t.cancelled = true;
-    }
+    this.clearTimeout(id);
+  }
+
+  clearIntervals(): void {
+    for (const id of this.#intervals) this.clearInterval(id);
   }
 
   requestAnimationFrame(cb: (t: number) => void): number {
     const id = this.#nextRafId++;
-    this.#raf.push({ id, cb, cancelled: false });
+    const callback = mutedScriptErrors() ? (time: number) => withMutedScriptErrors(true, () => cb(time)) : cb;
+    this.#raf.set(id, { cb: callback, ...this.#scheduledSource() });
+    this.#onTaskQueued?.();
     return id;
   }
 
   cancelAnimationFrame(id: number): void {
-    const r = this.#raf.find((x) => x.id === id);
-    if (r !== undefined) r.cancelled = true;
+    this.#raf.delete(id);
+  }
+
+  beforeAnimationFrame(fn: () => void): void {
+    this.#beforeFrame.push(fn);
+    this.#onTaskQueued?.();
+  }
+
+  afterAnimationFrame(fn: () => void): void {
+    this.#afterFrame.push(fn);
+    this.#onTaskQueued?.();
+  }
+
+  setHidden(hidden: boolean): void {
+    if (this.#hidden === hidden) return;
+    this.#hidden = hidden;
+    this.#periodicWakeAt = 0;
+    this.#intervalWork = 0;
+    this.#intervalOverrun = 0;
+    if (!hidden) {
+      this.#nextFrameAt = this.now();
+      this.#onTaskQueued?.();
+    }
+  }
+
+  idleBudget(): number {
+    if (!this.#realTime) return 16;
+    if (this.#hidden) return -1;
+    const next = this.#hasFrameWork() ? this.#nextFrameAt : Infinity;
+    return Math.max(0, Math.min(50, Math.min(next, this.#media.first?.due ?? Infinity) - this.now()));
+  }
+
+  #hasFrameWork(): boolean {
+    if (this.#hidden) return false;
+    return this.#frameContinuation !== undefined || this.#beforeFrame.length > 0 || this.#afterFrame.length > 0 || this.#raf.size > 0 || this.#frameWork?.() === true;
   }
 
   /** Make a fresh loop-bound {@link Thenable}. */
@@ -542,47 +900,371 @@ export class VirtualEventLoop {
    * self-scheduling rAF loops (a real engine bounds them by wall-clock; we bound
    * by `maxFrames`).
    */
-  drain(maxSteps = 100000, maxFrames = 1000): void {
+  drain(maxSteps = 100000, maxFrames = 1000, deadline = Infinity): void {
+    for (const task of this.#drainTasks(maxSteps, maxFrames, deadline)) void task;
+  }
+
+  #taskQueueState(): { timers: number; ordinaryDue: number; mediaDue: number; oldestOrdinaryMs: number; oldestMediaMs: number; frames: number } {
+    const now = this.now();
+    let ordinaryDue = 0;
+    let mediaDue = 0;
+    let oldestOrdinaryMs = 0;
+    let oldestMediaMs = 0;
+    for (const queue of [this.#ordinary, this.#periodic, this.#posted, this.#dom, this.#media]) for (const timer of queue.heap) {
+      if (timer.due > now) continue;
+      if (timer.media === true) {
+        mediaDue += 1;
+        oldestMediaMs = Math.max(oldestMediaMs, now - timer.due);
+      } else {
+        ordinaryDue += 1;
+        oldestOrdinaryMs = Math.max(oldestOrdinaryMs, now - timer.due);
+      }
+    }
+    return { timers: this.#ordinary.heap.length + this.#periodic.heap.length + this.#posted.heap.length + this.#dom.heap.length + this.#media.heap.length, ordinaryDue, mediaDue, oldestOrdinaryMs, oldestMediaMs,
+      frames: this.#raf.size };
+  }
+
+  async drainWithMicrotasks(
+    checkpoint: () => Promise<void>,
+    maxSteps: number,
+    maxFrames: number,
+    deadline: number,
+    active: () => boolean,
+    waitingForVideo = false,
+    videoFrameDue?: () => boolean,
+  ): Promise<void> {
+    const started = performance.now();
+    const ensureTaskProgress = this.#realTime && started < deadline;
+    const trace = process.env["SHIA_RENDER_TRACE"] === "1" && this.#realTime;
+    const before = trace ? this.#taskQueueState() : undefined;
+    const timers = this.timerCount;
+    const frames = this.frameCount;
+    let checkpointMs = 0;
+    try {
+      await checkpoint();
+      if (trace) checkpointMs = performance.now() - started;
+      if (!active()) return;
+      for (const task of this.#drainTasks(maxSteps, maxFrames, deadline, ensureTaskProgress, waitingForVideo, videoFrameDue)) {
+        void task;
+        const checkpointStarted = trace ? performance.now() : 0;
+        await checkpoint();
+        if (trace) checkpointMs += performance.now() - checkpointStarted;
+        if (!active()) return;
+      }
+    } finally {
+      if (before !== undefined) {
+        const finished = performance.now();
+        const after = this.#taskQueueState();
+        if (before.ordinaryDue > 0 || before.mediaDue > 0 || finished - started > 50) {
+          console.error("[shia-task-queue]", JSON.stringify({ loop: this.#startedAtMs, time: performance.timeOrigin + finished,
+            elapsedMs: finished - started, checkpointMs, timers: this.timerCount - timers, frames: this.frameCount - frames, before, after }));
+        }
+      }
+    }
+  }
+
+  *#drainTasks(maxSteps: number, maxFrames: number, deadline: number, ensureTaskProgress = false, waitingForVideo = false,
+    videoFrameDue?: () => boolean): Generator<void> {
     let steps = 0;
+    let frames = 0;
+    let servicedMedia = false;
+    let loadingMediaRemaining = 3;
+    let continuations = 3;
+    let servicedPeriodic = false;
+    let servicedOrdinary = false;
+    let servicedMessage = false;
+    let servicedDom = false;
+    let catchUpUntil = 0;
+    let catchUpRemaining = 0;
+    let frameReserve = 0;
+    const prioritizeLoading = waitingForVideo && ensureTaskProgress && !this.#hidden;
+    const dueAtStart = prioritizeLoading ? this.#realElapsedMs : -Infinity;
+    let periodicRemaining = 6;
+    let periodicUntil = 0;
+    let taskBudgetEnd = Infinity;
+    let lastTaskStart = Infinity;
+    let lastCostKey: object | undefined;
+    let lastRecurring = 0;
+    let budgetedProgress = false;
     for (;;) {
+      let elapsed = this.#realElapsedMs;
+      if (this.#realTime) this.#clock = Math.max(this.#clock, elapsed);
       while (this.#microtasks.length > 0) {
         if (steps++ > maxSteps) return;
-        const fn = this.#microtasks.shift() as () => void;
-        this.microtaskCount += 1;
-        this.#runGuarded(fn);
+        const task = this.#microtasks[this.#microtaskHead]!;
+        this.#microtasks[this.#microtaskHead++] = undefined;
+        if (this.#microtaskHead === this.#microtasks.length) {
+          this.#microtaskHead = 0;
+          this.#microtasks.length = 0;
+        } else if (this.#microtaskHead >= 1024 && this.#microtaskHead * 2 >= this.#microtasks.length) {
+          this.#microtasks.copyWithin(0, this.#microtaskHead);
+          this.#microtasks.length -= this.#microtaskHead;
+          this.#microtaskHead = 0;
+        }
+        this.#runMicrotask(task);
       }
-      const frame = this.#raf.filter((r) => !r.cancelled);
-      const pending = this.#timers.filter((t) => !t.cancelled);
-      const animating = this.#frameWork?.() ?? false;
+      if (taskBudgetEnd !== Infinity) {
+        const now = performance.now();
+        elapsed = now - this.#startedAtMs;
+        const cost = now - lastTaskStart;
+        if (lastCostKey) {
+          if (cost >= 2) this.#timerCosts.set(lastCostKey, Math.min(8, cost));
+          else this.#timerCosts.delete(lastCostKey);
+        }
+        if (lastRecurring && cost >= 2 && !this.#hidden && this.#hasFrameWork()) {
+          this.#lastIntervalId = lastRecurring;
+          if (elapsed < this.#nextFrameAt) {
+            this.#intervalWork += cost;
+            this.#periodicWakeAt = Math.min(this.#nextFrameAt, elapsed + Math.min(6, cost));
+          } else if (this.#nextFrameAt > 0 && !this.#frameContinuation) {
+            this.#intervalOverrun += Math.min(cost, elapsed - this.#nextFrameAt);
+          }
+        }
+        budgetedProgress = true;
+        const reserve = Math.min(4, cost);
+        if (now >= taskBudgetEnd || now + reserve > taskBudgetEnd) {
+          if (elapsed >= this.#nextFrameAt && this.#hasFrameWork()) {
+            this.#frameAfterSlowTask = true;
+            this.#deferredFrameForTimers = true;
+          }
+          return;
+        }
+        taskBudgetEnd = Infinity;
+      }
+      const media = this.#realTime && (!servicedMedia || prioritizeLoading && loadingMediaRemaining > 0 &&
+        (this.#media.first?.due ?? Infinity) <= dueAtStart) ? this.#media.first : undefined;
+      const interval = this.#periodic.first;
+      const waitForFrame = ensureTaskProgress && !prioritizeLoading && maxFrames > 0 && !this.#hidden &&
+        this.#intervalWork >= 2 && elapsed < this.#nextFrameAt && interval?.costKey !== undefined &&
+        elapsed - interval.due < 100 && this.#reserveForFrame(interval.id, this.#timerCosts.get(interval.costKey) ?? 0) &&
+        this.#hasFrameWork();
+      const ordinary = ensureTaskProgress ? this.#earliestOrdinary(false, false, false, waitForFrame) : undefined;
+      const expired = performance.now() >= deadline;
+      const frameDue = frames < maxFrames && (!this.#realTime || (frames === 0 && elapsed >= this.#nextFrameAt)) && this.#hasFrameWork();
+      const progressed = servicedOrdinary || servicedMessage || servicedDom;
+      if (progressed || !ordinary || ordinary.due > elapsed) this.#yieldedBeforeOrdinary = false;
+      if (expired && videoFrameDue && ensureTaskProgress && !this.#hidden &&
+          (progressed || !this.#yieldedBeforeOrdinary && (servicedMedia || servicedPeriodic || frames > 0)) &&
+          performance.now() >= deadline + 24 && videoFrameDue()) {
+        this.#yieldedBeforeOrdinary = !progressed && !!ordinary && ordinary.due <= elapsed;
+        if (frameDue) this.#deferredFrameForTimers = true;
+        return;
+      }
+      const delay = elapsed - (ordinary?.due ?? Infinity);
+      const overdueOrdinary = delay >= (prioritizeLoading ? 32 : 100);
+      const unserved = ensureTaskProgress && delay >= 0
+        ? this.#earliestOrdinary(servicedMessage, servicedDom, servicedOrdinary, waitForFrame) : undefined;
+      const saturated = delay >= 1000 && this.#ordinary.heap.length + this.#dom.heap.length + this.#posted.heap.length >= 64;
+      if ((servicedMedia || saturated && !frameDue || prioritizeLoading) && expired && catchUpUntil === 0 &&
+          delay >= (prioritizeLoading ? 100 : 500) && !this.#deferredFrameForTimers &&
+          this.#ordinary.heap.length + this.#dom.heap.length + this.#posted.heap.length >= 8) {
+        const starved = prioritizeLoading && saturated && delay >= 2000;
+        catchUpUntil = elapsed + (starved ? 24 : prioritizeLoading ? 12 : 8);
+        catchUpRemaining = starved ? 32 : prioritizeLoading ? 16 : 8;
+      }
+      const hasBudget = !expired || catchUpRemaining > 0 && elapsed < catchUpUntil;
+      const catchUp = hasBudget && overdueOrdinary && !this.#deferredFrameForTimers ? ordinary : undefined;
+      const message = !servicedMessage && overdueOrdinary && !ordinary?.posted ? this.#posted.first : undefined;
+      const domTask = !servicedDom && overdueOrdinary && !ordinary?.domTask ? this.#dom.first : undefined;
+      const loadingInterval = prioritizeLoading && periodicRemaining > 0 && (this.#periodic.first?.due ?? Infinity) <= dueAtStart &&
+        (!servicedPeriodic || elapsed < periodicUntil);
+      const overdueInterval = !servicedPeriodic && delay >= 500 && (servicedMedia || this.#media.first || saturated);
+      const periodic = !this.#hidden && !waitForFrame && (loadingInterval || overdueInterval) ? interval : undefined;
+      const load = prioritizeLoading && continuations > 0 ? this.#loading.first : undefined;
+      const preferred = media && media.due <= elapsed ? media : load && load.due <= dueAtStart ? load : periodic && elapsed - periodic.due >= (prioritizeLoading ? 0 : 100) ? periodic :
+        message && message.due <= elapsed ? message :
+        domTask && domTask.due <= elapsed ? domTask : unserved && unserved.due <= elapsed ? unserved : catchUp;
+      const overdueFrame = frameDue && (this.#frameContinuation !== undefined || !overdueOrdinary || this.#deferredFrameForTimers);
+      if (steps >= maxSteps || expired && (!ensureTaskProgress || preferred === undefined && !overdueFrame)) {
+        if (ensureTaskProgress && frameDue && overdueOrdinary) this.#deferredFrameForTimers = true;
+        return;
+      }
+      const timerDue = preferred !== undefined || !expired && this.#realTime && this.#frameSinceTimer && (this.#earliest()?.due ?? Infinity) <= elapsed;
+      const intervalCost = frameDue && preferred?.recurring && preferred.costKey && !this.#frameSinceTimer &&
+        ensureTaskProgress && !prioritizeLoading && !this.#frameContinuation && Number.isFinite(deadline)
+        ? this.#timerCosts.get(preferred.costKey) : undefined;
+      const drawFirst = intervalCost !== undefined && (this.#reserveForFrame(preferred!.id, intervalCost) || this.#periodicWakeAt === this.#nextFrameAt ||
+        elapsed - this.#nextFrameAt >= 2 || this.#startedAtMs + elapsed + intervalCost + 2 >= deadline);
       // Flush a frame when a rAF callback is queued OR a CSS animation is still
       // running — either way the frame clock must advance ~16ms.
-      if ((frame.length > 0 || animating) && this.frameCount < maxFrames) {
-        this.#raf = [];
-        this.#clock += 16;
-        this.frameCount += 1;
-        // "Update the rendering": sample animations FIRST, then run rAF callbacks.
-        if (steps++ > maxSteps) return;
-        this.#onFrame?.(this.#clock);
-        for (const r of frame) {
-          if (steps++ > maxSteps) return;
-          this.#runGuarded(() => r.cb(this.#clock));
+      const resumeFrame = this.#frameAfterSlowTask && frameDue || (this.#frameContinuation
+        ? progressed || !ensureTaskProgress || delay < 0
+        : frameDue && this.#deferredFrameForTimers && !this.#yieldedBeforeOrdinary &&
+          ensureTaskProgress && videoFrameDue && videoFrameDue());
+      if (frameDue && (!timerDue || (resumeFrame || drawFirst) && (!media || media.due > elapsed))) {
+        this.#deferredFrameForTimers = false;
+        this.#frameAfterSlowTask = false;
+        if (this.#realTime) {
+          const start = this.#frameContinuation?.timestamp ?? elapsed;
+          const late = start - this.#nextFrameAt;
+          if (late >= 16) this.#intervalOverrun = 0;
+          const correction = this.#nextFrameAt > 0 && late > 0 && late < 16 ? Math.min(4, late) : 0;
+          this.#nextFrameAt = start + 16 - correction;
+        }
+        else this.#clock += 16;
+        frames += 1;
+        this.#frameSinceTimer = true;
+        if (!this.#frameContinuation) {
+          this.#intervalWork = this.#intervalOverrun;
+          this.#intervalOverrun = 0;
+        }
+        let frame = this.#frameContinuation;
+        const resuming = frame !== undefined;
+        this.#frameContinuation = undefined;
+        if (!frame) {
+          this.frameCount += 1;
+          frame = { before: this.#beforeFrame, index: 0, timestamp: this.#clock };
+          this.#beforeFrame = [];
+        }
+        const sliceStart = this.#startedAtMs + elapsed;
+        const sliceEnd = ensureTaskProgress && Number.isFinite(deadline)
+          ? Math.min(Math.max(sliceStart + 1, deadline), sliceStart + 8) : Infinity;
+        const pause = (started?: number) => {
+          if (steps <= maxSteps) {
+            if (sliceEnd === Infinity) return false;
+            const now = performance.now();
+            if (started !== undefined) frameReserve = Math.min(4, Math.max(frameReserve / 2, now - started));
+            if (now < sliceEnd && now + frameReserve <= sliceEnd) return false;
+          }
+          this.#frameContinuation = frame;
+          this.#nextFrameAt = this.#realElapsedMs;
+          return true;
+        };
+        const timestamp = frame.timestamp;
+        if (!frame.ids) {
+          while (frame.index < frame.before.length) {
+            const callback = frame.before[frame.index++]!;
+            steps++;
+            const started = sliceEnd === Infinity ? undefined : performance.now();
+            this.#runMeasured("before-frame", undefined, undefined, callback);
+            yield;
+            if (pause(started)) return;
+          }
+          steps++;
+          const started = sliceEnd === Infinity ? undefined : performance.now();
+          this.#runMeasured("frame-sample", undefined, undefined, () => this.#onFrame?.(timestamp), false);
+          frame.ids = [...this.#raf.keys()];
+          frame.index = 0;
+          if ((frame.ids.length || this.#afterFrame.length) && pause(started)) return;
+        }
+        if (!frame.after) {
+          let ranCallback = false;
+          while (frame.index < frame.ids.length) {
+            const id = frame.ids[frame.index++]!;
+            const callback = this.#raf.get(id);
+            if (!callback) continue;
+            const started = sliceEnd === Infinity ? undefined : performance.now();
+            const estimate = started === undefined ? undefined : this.#callbackCosts.get(callback.cb);
+            if (started !== undefined && estimate && (ranCallback || !resuming && started - sliceStart >= 1) &&
+                started + estimate > sliceEnd) {
+              frame.index--;
+              this.#frameContinuation = frame;
+              this.#nextFrameAt = this.#realElapsedMs;
+              return;
+            }
+            steps++;
+            this.#raf.delete(id);
+            this.#runMeasured("animation-frame", id, undefined, () => callback.cb(timestamp), true, callback.source);
+            yield;
+            ranCallback = true;
+            if (started !== undefined) {
+              const cost = performance.now() - started;
+              frameReserve = Math.min(4, Math.max(frameReserve, cost));
+              if (cost >= 2) this.#callbackCosts.set(callback.cb, Math.min(cost, 8));
+              else if (estimate) this.#callbackCosts.delete(callback.cb);
+            }
+            while (frame.index < frame.ids.length && !this.#raf.has(frame.ids[frame.index]!)) frame.index++;
+            if ((frame.index < frame.ids.length || this.#afterFrame.length) && pause(started)) return;
+          }
+          frame.after = this.#afterFrame;
+          this.#afterFrame = [];
+          frame.index = 0;
+          if (frame.after.length && pause()) return;
+        }
+        while (frame.index < frame.after.length) {
+          const callback = frame.after[frame.index++]!;
+          steps++;
+          const started = sliceEnd === Infinity ? undefined : performance.now();
+          this.#runMeasured("after-frame", undefined, undefined, callback);
+          yield;
+          if (frame.index < frame.after.length && pause(started)) return;
+        }
+        if (this.#realTime && ensureTaskProgress && this.ordinaryTaskDelay() >= 100) {
+          const completed = this.#realElapsedMs;
+          const cost = completed - elapsed;
+          if (cost > 50) {
+            const pressured = prioritizeLoading && this.ordinaryTaskDelay() >= 2000;
+            const interval = pressured ? Math.min(1000, cost * 2) : prioritizeLoading ? Math.min(1000, cost) : 16;
+            this.#nextFrameAt = completed + interval;
+          }
+        }
+        if (sliceEnd !== Infinity && !prioritizeLoading && sliceStart < deadline) {
+          const now = performance.now();
+          if (now >= sliceEnd || now - sliceStart >= 2 && now + frameReserve > sliceEnd) return;
         }
         continue;
       }
-      if (pending.length === 0) return;
-      // Fire the earliest-due timer (ties: insertion order via stable id).
-      pending.sort((a, b) => (a.due !== b.due ? a.due - b.due : a.id - b.id));
-      const next = pending[0] as Timer;
-      if (next.due > this.#clock + this.#realElapsedMs) {
-        // Wall-clock gate (real-time runs): the earliest timer is not actually
-        // due yet — yield so the host can do real work (network) and re-drain.
-        return;
+      const next = preferred ?? this.#earliest(waitForFrame);
+      if (!next || next.due > this.#realElapsedMs) return;
+      if (next.recurring && next.costKey && !this.#frameSinceTimer && !this.#hidden && !overdueOrdinary &&
+          !prioritizeLoading && ensureTaskProgress && maxFrames > 0 && elapsed < this.#nextFrameAt) {
+        const cost = this.#timerCosts.get(next.costKey);
+        if (cost && elapsed + cost > this.#nextFrameAt && this.#hasFrameWork() &&
+            Math.min(this.#ordinary.first?.due ?? Infinity, this.#posted.first?.due ?? Infinity,
+              this.#dom.first?.due ?? Infinity, this.#media.first?.due ?? Infinity) > elapsed) {
+          this.#periodicWakeAt = this.#nextFrameAt;
+          return;
+        }
       }
-      next.cancelled = true;
+      if ((budgetedProgress || frames > 0 && next.recurring && !prioritizeLoading) &&
+          next.costKey && !next.media && !this.#hidden && !expired) {
+        const estimate = this.#timerCosts.get(next.costKey);
+        if (estimate && performance.now() + estimate > deadline) {
+          if (frameDue) {
+            this.#frameAfterSlowTask = true;
+            this.#deferredFrameForTimers = true;
+          }
+          return;
+        }
+      }
+      if (next.media === true) {
+        this.#media.remove(next.id);
+        servicedMedia = true;
+        loadingMediaRemaining--;
+      } else if (next.domTask) {
+        this.#dom.remove(next.id);
+        servicedDom = true;
+      } else if (next.posted) {
+        this.#posted.remove(next.id);
+        servicedMessage = true;
+      } else if (next.recurring) {
+        this.#periodic.remove(next.id);
+        if (!servicedPeriodic) periodicUntil = elapsed + 6;
+        periodicRemaining--;
+        servicedPeriodic = true;
+        if (next === ordinary || !this.#ordinary.first || this.#ordinary.first.due > elapsed) servicedOrdinary = true;
+      } else {
+        this.#ordinary.remove(next.id);
+        if (this.#loading.remove(next.id)) continuations--;
+        if (next === ordinary || !this.#ordinary.first || this.#ordinary.first.due > elapsed) servicedOrdinary = true;
+      }
+      if (!next.media && catchUpRemaining > 0) catchUpRemaining--;
       this.#clock = Math.max(this.#clock, next.due);
       this.timerCount += 1;
+      this.#frameSinceTimer = false;
       if (steps++ > maxSteps) return;
-      this.#runGuarded(next.fn);
+      const taskStart = ensureTaskProgress && !prioritizeLoading && !next.media && Number.isFinite(deadline)
+        ? performance.now() : Infinity;
+      this.#runMeasured(next.media === true ? "media-timer" : next.posted ? "posted-message" : next.domTask ? "dom-task" : next.recurring ? "interval" : "timer", next.id, next.due, next.fn, true, next.source);
+      lastTaskStart = taskStart;
+      lastCostKey = next.costKey;
+      lastRecurring = next.recurring ? next.id : 0;
+      if (taskStart !== Infinity && saturated && !this.#hidden && !this.#hasFrameWork() &&
+          (servicedPeriodic || servicedMedia) && taskStart < deadline + 8) {
+        taskBudgetEnd = deadline + 8;
+      } else if (taskStart < deadline) taskBudgetEnd = deadline;
+      else if (taskStart !== Infinity && performance.now() - taskStart >= 16) taskBudgetEnd = deadline;
+      yield;
     }
   }
 }
@@ -590,157 +1272,7 @@ export class VirtualEventLoop {
 
 
 
-// Observer globals (MutationObserver/ResizeObserver/IntersectionObserver and a
-// shell PerformanceObserver) are REAL implementations installed by
-// buildDocumentApi's `globals` — nothing to stub here.
-
-
-function installEventTarget(sandbox: Record<string, unknown>, fetchApi?: FetchApi): void {
-  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
-  const addEventListener = (type: unknown, fn: unknown): void => {
-    if (typeof fn !== "function") return;
-    const key = String(type);
-    let set = listeners.get(key);
-    if (set === undefined) {
-      set = new Set();
-      listeners.set(key, set);
-    }
-    set.add(fn as (...args: unknown[]) => void);
-  };
-  const removeEventListener = (type: unknown, fn: unknown): void => {
-    const set = listeners.get(String(type));
-    if (set === undefined || typeof fn !== "function") return;
-    set.delete(fn as (...args: unknown[]) => void);
-  };
-  const dispatchEvent = (event: unknown): boolean => {
-    const type =
-      event !== null && typeof event === "object" && "type" in event
-        ? coerceGuestString(event.type)
-        : coerceGuestString(event);
-    // Host-origin events are plain objects — give them the platform event
-    // surface (preventDefault honored only when cancelable, per DOM §2.9).
-    let prevented = false;
-    if (event !== null && typeof event === "object") {
-      const ev = event as {
-        preventDefault?: unknown;
-        defaultPrevented?: boolean;
-        cancelable?: boolean;
-        returnValue?: unknown;
-      };
-      if (typeof ev.preventDefault !== "function") {
-        ev.preventDefault = (): void => {
-          if (ev.cancelable === true) {
-            ev.defaultPrevented = true;
-          }
-        };
-      }
-    }
-    // `window.onhashchange = fn` style property listeners fire alongside
-    // addEventListener listeners (DOM §2.7 event handler attributes). A
-    // non-undefined return on beforeunload-style handlers means "prompt"
-    // (legacy returnValue semantics, HTML §5.11.1).
-    const propHandler = sandbox[`on${type}`];
-    if (typeof propHandler === "function") {
-      try {
-        const ret = (propHandler as (e: unknown) => unknown)(event);
-        if (typeof ret === "string" || ret === false) prevented = true;
-      } catch {
-        // Guest/page code may throw here; swallowed by design.
-      }
-    }
-    const set = listeners.get(type);
-    if (set !== undefined) {
-      for (const fn of set) {
-        try {
-          fn(event);
-        } catch {
-          // Guest/page code may throw here; swallowed by design.
-        }
-      }
-    }
-    if (event !== null && typeof event === "object") {
-      const ev = event as {
-        defaultPrevented?: boolean;
-        returnValue?: unknown;
-      };
-      if (ev.defaultPrevented === true) prevented = true;
-      if (ev.returnValue === false || typeof ev.returnValue === "string") {
-        prevented = true;
-      }
-    }
-    return !prevented;
-  };
-  sandbox["addEventListener"] = addEventListener;
-  sandbox["removeEventListener"] = removeEventListener;
-  sandbox["dispatchEvent"] = dispatchEvent;
-  sandbox["onerror"] = null;
-  sandbox["onload"] = null;
-  // A static fallback only when the document API did not provide the real
-  // computed-style facade (external-sandbox contexts).
-  if (sandbox["getComputedStyle"] === undefined) sandbox["getComputedStyle"] = (_el?: unknown) => new Proxy(
-    {
-      display: "block",
-      visibility: "visible",
-      position: "static",
-      opacity: "1",
-      width: "auto",
-      height: "auto",
-      overflow: "visible",
-      "font-size": "16px",
-      color: "rgb(0, 0, 0)",
-      "background-color": "rgba(0, 0, 0, 0)",
-      getPropertyValue(name: unknown) {
-        const key = String(name);
-        const v = (this as Record<string, unknown>)[key];
-        return typeof v === "string" ? v : "";
-      },
-    },
-    {
-      get: (t, prop) => {
-        if (prop === "getPropertyValue") return (n: unknown) => {
-          const key = String(n);
-          const v = (t as Record<string, unknown>)[key];
-          return typeof v === "string" ? v : "";
-        };
-        if (typeof prop === "string" && prop in t) return (t as Record<string, unknown>)[prop];
-        return "";
-      },
-    },
-  );
-  sandbox["requestIdleCallback"] = (fn: unknown) =>
-    typeof fn === "function"
-      ? setTimeout(() => (fn as (d: { didTimeout: boolean; timeRemaining: () => number }) => void)({
-          didTimeout: false,
-          timeRemaining: () => 12,
-        }), 1)
-      : 0;
-  sandbox["cancelIdleCallback"] = (id: unknown) => clearTimeout(Number(id));
-  sandbox["scrollTo"] = () => {};
-  sandbox["scroll"] = () => {};
-  sandbox["innerWidth"] = 1280;
-  sandbox["innerHeight"] = 800;
-  sandbox["devicePixelRatio"] = 1;
-  // CSSOM View §5: the `screen` object — desktop viewport dimensions, as a
-  // barebones but real surface (bundles use screen.width/height for
-  // responsive bootstrapping decisions).
-  const screenObj = {
-    width: 1280,
-    height: 800,
-    availWidth: 1280,
-    availHeight: 800,
-    availLeft: 0,
-    availTop: 0,
-    colorDepth: 24,
-    pixelDepth: 24,
-    orientation: { type: "landscape-primary", angle: 0, onchange: null },
-  };
-  sandbox["screen"] = screenObj;
-  sandbox["outerWidth"] = 1280;
-  sandbox["outerHeight"] = 800;
-  sandbox["screenX"] = 0;
-  sandbox["screenY"] = 0;
-  sandbox["screenLeft"] = 0;
-  sandbox["screenTop"] = 0;
+function installFallbackConstructors(sandbox: Record<string, unknown>): void {
   const NodeCtor = function Node() {} as unknown as new () => object;
   const ElementCtor = function Element() {} as unknown as new () => object;
   Object.setPrototypeOf(ElementCtor.prototype, (NodeCtor as unknown as { prototype: object }).prototype);
@@ -779,14 +1311,93 @@ function installEventTarget(sandbox: Record<string, unknown>, fetchApi?: FetchAp
   if (sandbox["Element"] === undefined) sandbox["Element"] = ElementCtor;
   if (sandbox["HTMLElement"] === undefined) sandbox["HTMLElement"] = HTMLElementCtor;
   if (sandbox["SVGElement"] === undefined) sandbox["SVGElement"] = SVGElementCtor;
-  sandbox["MathMLElement"] = function MathMLElement() {};
   if (sandbox["Document"] === undefined) sandbox["Document"] = DocumentCtor;
   if (sandbox["DocumentFragment"] === undefined) sandbox["DocumentFragment"] = DocumentFragmentCtor;
+  if (sandbox["Event"] === undefined) sandbox["Event"] = EventCtor;
+  if (sandbox["CustomEvent"] === undefined) sandbox["CustomEvent"] = CustomEventCtor;
+  if (sandbox["Image"] === undefined) sandbox["Image"] = ImageCtor;
+  if (sandbox["HTMLImageElement"] === undefined) sandbox["HTMLImageElement"] = ImageCtor;
+}
+
+function installFormData(sandbox: Record<string, unknown>): void {
+  const define = (value: unknown) => {
+    Object.defineProperty(sandbox, "FormData", { configurable: true, enumerable: true, writable: true, value });
+  };
+  Object.defineProperty(sandbox, "FormData", {
+    configurable: true,
+    enumerable: true,
+    get() {
+      const ctor = FormData;
+      define(ctor);
+      return ctor;
+    },
+    set: define,
+  });
+}
+
+function installEventTarget(sandbox: Record<string, unknown>, fetchApi?: FetchApi, document?: NavigationDocument, host?: NavigationHost): void {
+  installWindowListeners(sandbox, document, undefined, requester => host?.windowViewFor?.(requester) ?? null);
+  // A static fallback only when the document API did not provide the real
+  // computed-style facade (external-sandbox contexts).
+  if (sandbox["getComputedStyle"] === undefined) sandbox["getComputedStyle"] = (_el?: unknown) => new Proxy(
+    {
+      display: "block",
+      visibility: "visible",
+      position: "static",
+      opacity: "1",
+      width: "auto",
+      height: "auto",
+      overflow: "visible",
+      "font-size": "16px",
+      color: "rgb(0, 0, 0)",
+      "background-color": "rgba(0, 0, 0, 0)",
+      getPropertyValue(name: unknown) {
+        const key = String(name);
+        const v = (this as Record<string, unknown>)[key];
+        return typeof v === "string" ? v : "";
+      },
+    },
+    {
+      get: (t, prop) => {
+        if (prop === "getPropertyValue") return (n: unknown) => {
+          const key = String(n);
+          const v = (t as Record<string, unknown>)[key];
+          return typeof v === "string" ? v : "";
+        };
+        if (typeof prop === "string" && prop in t) return (t as Record<string, unknown>)[prop];
+        return "";
+      },
+    },
+  );
+  // CSSOM View §5: the `screen` object — desktop viewport dimensions, as a
+  // barebones but real surface (bundles use screen.width/height for
+  // responsive bootstrapping decisions).
+  const screenObj = {
+    width: 1280,
+    height: 800,
+    availWidth: 1280,
+    availHeight: 800,
+    availLeft: 0,
+    availTop: 0,
+    colorDepth: 24,
+    pixelDepth: 24,
+    orientation: { type: "landscape-primary", angle: 0, onchange: null },
+  };
+  sandbox["screen"] = screenObj;
+  sandbox["outerWidth"] = 1280;
+  sandbox["outerHeight"] = 800;
+  sandbox["screenX"] = 0;
+  sandbox["screenY"] = 0;
+  sandbox["screenLeft"] = 0;
+  sandbox["screenTop"] = 0;
+  if (sandbox["Node"] === undefined || sandbox["Element"] === undefined || sandbox["HTMLElement"] === undefined ||
+      sandbox["SVGElement"] === undefined || sandbox["Document"] === undefined || sandbox["DocumentFragment"] === undefined ||
+      sandbox["Event"] === undefined || sandbox["CustomEvent"] === undefined ||
+      sandbox["Image"] === undefined || sandbox["HTMLImageElement"] === undefined) installFallbackConstructors(sandbox);
+  sandbox["MathMLElement"] = function MathMLElement() {};
   // RFC 0020: real typed event classes — guard-installed so the
   // document API's realm constructors (which carry the dispatch hooks)
   // always win when present.
-  if (sandbox["Event"] === undefined) sandbox["Event"] = EventCtor;
-  if (sandbox["CustomEvent"] === undefined) sandbox["CustomEvent"] = CustomEventCtor;
   if (sandbox["UIEvent"] === undefined) sandbox["UIEvent"] = GuestUIEvent;
   if (sandbox["MouseEvent"] === undefined) sandbox["MouseEvent"] = GuestMouseEvent;
   if (sandbox["PointerEvent"] === undefined) sandbox["PointerEvent"] = GuestPointerEvent;
@@ -795,34 +1406,8 @@ function installEventTarget(sandbox: Record<string, unknown>, fetchApi?: FetchAp
   if (sandbox["InputEvent"] === undefined) sandbox["InputEvent"] = GuestInputEvent;
   if (sandbox["WheelEvent"] === undefined) sandbox["WheelEvent"] = GuestWheelEvent;
   if (sandbox["CompositionEvent"] === undefined) sandbox["CompositionEvent"] = GuestCompositionEvent;
-  sandbox["Image"] = ImageCtor;
-  sandbox["HTMLImageElement"] = ImageCtor;
-  sandbox["XMLHttpRequest"] = function XMLHttpRequest(this: {
-    readyState: number;
-    status: number;
-    responseText: string;
-    open: () => void;
-    send: () => void;
-  }) {
-    this.readyState = 0;
-    this.status = 0;
-    this.responseText = "";
-    this.open = () => {};
-    this.send = () => {};
-  };
-  sandbox["DOMParser"] = function DOMParser(this: { parseFromString: () => object }) {
-    this.parseFromString = () => ({
-      documentElement: null,
-      body: null,
-      head: null,
-      querySelector: () => null,
-      querySelectorAll: () => [],
-    });
-  };
-  sandbox["CSS"] = {
-    supports: () => false,
-    escape: (s: unknown) => String(s),
-  };
+  if (sandbox["PromiseRejectionEvent"] === undefined) sandbox["PromiseRejectionEvent"] = PromiseRejectionEvent;
+  sandbox["CSS"] ??= { ...CSS };
   if (sandbox["TextEncoder"] === undefined) sandbox["TextEncoder"] = TextEncoder;
   if (sandbox["TextDecoder"] === undefined) sandbox["TextDecoder"] = TextDecoder;
   if (sandbox["URL"] === undefined) sandbox["URL"] = URL;
@@ -840,17 +1425,30 @@ function installEventTarget(sandbox: Record<string, unknown>, fetchApi?: FetchAp
   if (sandbox["Request"] === undefined) sandbox["Request"] = api.Request;
   if (sandbox["Response"] === undefined) sandbox["Response"] = api.Response;
   if (sandbox["ReadableStream"] === undefined) sandbox["ReadableStream"] = api.ReadableStream;
-  if (sandbox["FormData"] === undefined) sandbox["FormData"] = FormData;
+  if (sandbox["WritableStream"] === undefined) sandbox["WritableStream"] = api.WritableStream;
+  if (sandbox["TransformStream"] === undefined) sandbox["TransformStream"] = api.TransformStream;
+  if (sandbox["FormData"] === undefined) installFormData(sandbox);
   if (sandbox["Blob"] === undefined) sandbox["Blob"] = makeBlobClass();
   if (sandbox["File"] === undefined) sandbox["File"] = makeFileClass();
-  if (sandbox["URL.createObjectURL"] === undefined) {
-    (URL as unknown as { createObjectURL?: unknown }).createObjectURL = (blob: unknown): string =>
-      globalObjectUrls.createObjectURL(blob);
-    (URL as unknown as { revokeObjectURL?: unknown }).revokeObjectURL = (url: unknown): void =>
-      globalObjectUrls.revokeObjectURL(url);
-  }
 }
 
+
+
+function xhrDocumentMime(responseValue: string | null | undefined, overrideValue: string | null): string {
+  const parse = (value: string | null | undefined, fallback: string): MIMEType => {
+    try {
+      return new MIMEType(value ?? fallback);
+    } catch {
+      return new MIMEType(fallback);
+    }
+  };
+  const response = parse(responseValue, "text/xml");
+  if (overrideValue === null) return response.toString();
+  const override = parse(overrideValue, "application/octet-stream");
+  const charset = response.params.get("charset");
+  if (charset !== null && !override.params.has("charset")) override.params.set("charset", charset);
+  return override.toString();
+}
 
 /**
  * XMLHttpRequest (XHR §4, RFC 0019) over the guest `fetch` — the same
@@ -862,13 +1460,17 @@ function installEventTarget(sandbox: Record<string, unknown>, fetchApi?: FetchAp
  * Real surface: `getAllResponseHeaders`/`getResponseHeader` read the
  * response's enumerable header list; `responseType` decodes
  * ""/text/json/arraybuffer/blob; `abort()` cancels the in-flight fetch;
- * `timeout` rejects via AbortSignal.timeout; `upload` exists as an
- * XHRUpload-shaped target (no synthetic progress — honest).
+ * `timeout` rejects via AbortSignal.timeout; `upload` is an
+ * XMLHttpRequestUpload. Its progress events carry the encoded body
+ * length — the same bytes `bodyToBytes` hands the transport — not a
+ * simulated trickle. The body is submitted as one buffer, so end-of-body
+ * reports that length once (XHR fire-a-progress-event: `lengthComputable`
+ * is false when the length is 0).
  */
 export function installXMLHttpRequest(
   sandbox: Record<string, unknown>,
   doFetch: (input: unknown, init?: unknown) => Promise<object>,
-  baseUrl: string,
+  baseUrl: string | (() => string),
 ): void {
   // DOMException instances thrown to guest code must be the realm's own
   // (installed on the sandbox after vm context creation) so guest
@@ -919,7 +1521,6 @@ export function installXMLHttpRequest(
     self.status = 0;
     self.statusText = "";
     self.responseText = "";
-    self.responseXML = null;
     self.response = "";
     self.responseURL = "";
     self.responseUrl = "";
@@ -936,7 +1537,7 @@ export function installXMLHttpRequest(
     self.onprogress = null;
     let method = "GET";
     let url = "";
-    const headers: Record<string, string> = {};
+    const headers = Object.create(null) as Record<string, string>;
     const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
     let sendFlag = false;
     let abortController: AbortController | null = null;
@@ -944,9 +1545,24 @@ export function installXMLHttpRequest(
       | { get(n: unknown): string | null; entries?: () => Iterable<[string, string]> }
       | null = null;
     let mimeOverride: string | null = null;
+    let xmlDoc: object | null = null;
+    Object.defineProperty(self, "responseXML", {
+      configurable: true,
+      enumerable: true,
+      get(): object | null {
+        if (self.responseType !== "" && self.responseType !== "document") {
+          throw domError(
+            "responseXML is only available when responseType is \"\" or \"document\"",
+            "InvalidStateError",
+          );
+        }
+        return self.readyState === 4 ? xmlDoc : null;
+      },
+    });
     const uploadListeners = new Map<string, Set<(...args: unknown[]) => void>>();
-    // `upload` is an XMLHttpRequestUpload — a real event target surface; we
-    // never fabricate progress bytes for it.
+    // `null` = this send has no request body. A 0-length body is present.
+    let uploadBytes: number | null = null;
+    let uploadComplete = true;
     self.upload = {
       addEventListener: (type: unknown, fn: unknown) => {
         if (typeof fn !== "function") return;
@@ -972,6 +1588,11 @@ export function installXMLHttpRequest(
       ontimeout: null,
     };
     const emit = (type: string): void => {
+      if (self.status === 206 && self.responseType === "arraybuffer" && self.readyState >= 2) {
+        runMediaTask(() => dispatchXhr(type));
+      } else dispatchXhr(type);
+    };
+    const dispatchXhr = (type: string): void => {
       const prop = ({
         readystatechange: self.onreadystatechange,
         load: self.onload,
@@ -1001,10 +1622,19 @@ export function installXMLHttpRequest(
         }
       }
     };
-    const emitUpload = (type: string): void => {
+    // XHR "fire a progress event": `loaded` is bytes transmitted. A zero
+    // length leaves `lengthComputable` false and `total` at 0.
+    const emitUpload = (type: string, transmitted: number, length: number): void => {
       const up = self.upload as Record<string, unknown>;
       const prop = up[`on${type}`];
-      const ev = { type, target: self.upload, currentTarget: self.upload };
+      const ev = {
+        type,
+        target: self.upload,
+        currentTarget: self.upload,
+        loaded: transmitted,
+        total: length === 0 ? 0 : length,
+        lengthComputable: length !== 0,
+      };
       if (typeof prop === "function") {
         try {
           (prop as (ev: unknown) => void).call(self.upload, ev);
@@ -1023,11 +1653,25 @@ export function installXMLHttpRequest(
         }
       }
     };
+    const finishUpload = (): void => {
+      const length = uploadBytes;
+      if (length === null || uploadComplete) return;
+      uploadComplete = true;
+      emitUpload("progress", length, length);
+      emitUpload("load", length, length);
+      emitUpload("loadend", length, length);
+    };
+    const failUpload = (type: "abort" | "error" | "timeout"): void => {
+      if (uploadBytes === null || uploadComplete) return;
+      uploadComplete = true;
+      emitUpload(type, 0, 0);
+      emitUpload("loadend", 0, 0);
+    };
     self.open = (m: unknown, u: unknown, async?: unknown, _user?: unknown, _password?: unknown) => {
       method = (m === undefined || m === null ? "GET" : coerceGuestString(m)).toUpperCase();
       const raw = coerceGuestString(u);
       try {
-        url = new URL(raw, baseUrl).href;
+        url = new URL(raw, typeof baseUrl === "function" ? baseUrl() : baseUrl).href;
       } catch {
         url = raw;
       }
@@ -1060,6 +1704,7 @@ export function installXMLHttpRequest(
         throw domError("send() requires readyState OPENED", "InvalidStateError");
       }
       sendFlag = true;
+      xmlDoc = null;
       abortController = new AbortController();
       const ctrl = abortController;
       let timedOut = false;
@@ -1070,10 +1715,14 @@ export function installXMLHttpRequest(
           ctrl.abort();
         }, self.timeout);
       }
-      self.readyState = 2;
-      emit("readystatechange");
+      // GET/HEAD force a null body (XHR send). Otherwise the length is the
+      // encoded payload fetch will transmit — UTF-8, multipart, or raw bytes.
+      const carriesBody = body !== undefined && body !== null && method !== "GET" && method !== "HEAD";
+      const encoded = carriesBody ? bodyToBytes(body) : null;
+      uploadBytes = encoded === null ? null : encoded.byteLength;
+      uploadComplete = uploadBytes === null;
       emit("loadstart");
-      if (body !== undefined && body !== null) emitUpload("loadstart");
+      if (uploadBytes !== null) emitUpload("loadstart", 0, uploadBytes);
       const init: Record<string, unknown> = { method, headers, signal: ctrl.signal };
       // RFC 0028: XHR is a CORS-mode fetch; withCredentials maps to
       // credentials "include" (XHR §"the send() method" + Fetch §4.2).
@@ -1085,8 +1734,16 @@ export function installXMLHttpRequest(
       const settle = (): void => {
         if (timeoutId !== undefined) clearTimeout(timeoutId);
       };
+      if (!sendFlag || abortController !== ctrl) {
+        settle();
+        return;
+      }
       void Promise.resolve(doFetch(url, init))
         .then(async (res) => {
+          if (!sendFlag || abortController !== ctrl) return;
+          // Response headers mean the request body has been submitted.
+          // End-of-body progress/load/loadend run before the response is read.
+          finishUpload();
           if (!sendFlag) return; // aborted meanwhile
           const status = Number((res as { status?: unknown }).status ?? 0);
           const rawResUrl = (res as { url?: unknown }).url;
@@ -1100,9 +1757,17 @@ export function installXMLHttpRequest(
           self.statusText = "";
           self.responseURL = resUrl;
           self.responseUrl = resUrl;
+          self.readyState = 2;
+          emit("readystatechange");
+          if (!sendFlag || abortController !== ctrl) return;
           let text = "";
           let parsed: unknown = "";
+          let documentBytes: Uint8Array | undefined;
           const rtype = self.responseType;
+          const mime = rtype === "" || rtype === "document" ? xhrDocumentMime(responseHeaders?.get("content-type"), mimeOverride) : "";
+          const xmlText = rtype === "" && isXmlMimeType(mime);
+          const readDocument = rtype === "document" || xmlText;
+          const arrayBuffer = (res as { arrayBuffer?: () => Promise<ArrayBuffer> }).arrayBuffer;
           // RFC 0040: when the fetch body is a live stream, XHR reads it
           // chunk-wise — readyState 3 + a ProgressEvent per wire chunk with
           // real loaded/total; responseText tracks the prefix as it lands.
@@ -1117,7 +1782,7 @@ export function installXMLHttpRequest(
             const reader = (liveBody as { getReader(): { read(): Promise<{ value?: Uint8Array; done: boolean }> } }).getReader();
             const parts: Uint8Array[] = [];
             let loaded = 0;
-            const dec = new TextDecoder();
+            const dec = rtype === "document" ? undefined : new TextDecoder();
             const textParts: string[] = [];
             for (;;) {
               if (!sendFlag) {
@@ -1130,7 +1795,7 @@ export function installXMLHttpRequest(
               if (value === undefined) continue;
               parts.push(value);
               loaded += value.byteLength;
-              textParts.push(dec.decode(value, { stream: true }));
+              if (dec !== undefined) textParts.push(dec.decode(value, { stream: true }));
               if (rtype === "" || rtype === "text") {
                 self.responseText = textParts.join("");
                 self.response = self.responseText;
@@ -1168,13 +1833,14 @@ export function installXMLHttpRequest(
               }
             }
             if (!sendFlag) return; // aborted
-            textParts.push(dec.decode());
+            if (dec !== undefined) textParts.push(dec.decode());
             const all = new Uint8Array(loaded);
             let off = 0;
             for (const p of parts) {
               all.set(p, off);
               off += p.byteLength;
             }
+            if (readDocument) documentBytes = all;
             text = textParts.join("");
             if (rtype === "arraybuffer") {
               parsed = all.buffer.slice(0, all.byteLength);
@@ -1190,13 +1856,14 @@ export function installXMLHttpRequest(
             } else {
               parsed = text;
             }
-          } else if (rtype === "arraybuffer" || rtype === "blob") {
-            const abFn = (res as { arrayBuffer?: unknown }).arrayBuffer;
-            const buf = typeof abFn === "function" ? await (abFn as () => Promise<ArrayBuffer>).call(res) : new ArrayBuffer(0);
+          } else if (rtype === "arraybuffer" || rtype === "blob" || (readDocument && typeof arrayBuffer === "function")) {
+            const buf = typeof arrayBuffer === "function" ? await arrayBuffer.call(res) : new ArrayBuffer(0);
             if (rtype === "arraybuffer") parsed = buf;
-            else {
+            else if (rtype === "blob") {
               const BlobCtor = makeBlobClass();
               parsed = new BlobCtor([buf], { type: responseHeaders?.get("content-type") ?? "" });
+            } else {
+              documentBytes = new Uint8Array(buf);
             }
           } else {
             const textFn = (res as { text?: unknown }).text;
@@ -1213,9 +1880,12 @@ export function installXMLHttpRequest(
               parsed = text;
             }
           }
-          // MIME override applies to the text/json decode path (charset is
-          // UTF-8 throughout — the engine's single decoding boundary).
-          void mimeOverride;
+          if (xmlText && documentBytes !== undefined) {
+            text = decodeXmlDocument(documentBytes, mime).text;
+            parsed = text;
+          }
+          xmlDoc = xhrResponseDocument(documentBytes ?? text, mime, rtype);
+          if (rtype === "document") parsed = xmlDoc;
           if (!sendFlag) return;
           self.responseText = rtype === "" || rtype === "text" ? text : "";
           if (!sendFlag) return;
@@ -1228,10 +1898,6 @@ export function installXMLHttpRequest(
           // Spec: ANY received HTTP response completes with `load` — a 404 is
           // a successful completion, not a network error.
           emit("load");
-          if (body !== undefined && body !== null) {
-            emitUpload("load");
-            emitUpload("loadend");
-          }
           emit("loadend");
           settle();
         })
@@ -1239,19 +1905,24 @@ export function installXMLHttpRequest(
           settle();
           if (!sendFlag) return;
           if (timedOut) {
+            failUpload("timeout");
             self.readyState = 4;
             self.response = "";
             self.responseText = "";
+            xmlDoc = null;
             emit("readystatechange");
             emit("timeout");
             emit("loadend");
             return;
           }
-          // Aborted via abort() — the abort() path already emitted.
+          // abort() clears sendFlag and reports the upload itself; reaching
+          // here is a transport failure before end-of-body.
+          failUpload("error");
           self.status = 0;
           self.statusText = "";
           self.responseText = "";
           self.response = "";
+          xmlDoc = null;
           self.readyState = 4;
           emit("readystatechange");
           emit("error");
@@ -1263,6 +1934,7 @@ export function installXMLHttpRequest(
       sendFlag = false;
       abortController?.abort();
       self.readyState = 0;
+      failUpload("abort");
       emit("abort");
       emit("loadend");
     };
@@ -1271,19 +1943,21 @@ export function installXMLHttpRequest(
       const h = responseHeaders;
       if (typeof h.entries === "function") {
         const lines: string[] = [];
-        for (const [k, v] of h.entries()) lines.push(`${k}: ${v}`);
+        for (const [k, v] of h.entries()) if (!/^set-cookie2?$/i.test(k)) lines.push(`${k}: ${v}`);
         return lines.length > 0 ? lines.join("\r\n") + "\r\n" : "";
       }
       // Structural headers (older stubs): probe the common names.
       const out: string[] = [];
-      for (const name of ["content-type", "content-length", "etag", "last-modified", "cache-control", "expires", "date", "server", "location", "set-cookie"]) {
+      for (const name of ["content-type", "content-length", "etag", "last-modified", "cache-control", "expires", "date", "server", "location"]) {
         const v = h.get(name);
         if (v !== null) out.push(`${name}: ${v}`);
       }
       return out.length > 0 ? out.join("\r\n") + "\r\n" : "";
     };
-    self.getResponseHeader = (name: unknown) =>
-      responseHeaders === null ? null : responseHeaders.get(name);
+    self.getResponseHeader = (name: unknown) => {
+      const field = String(name).trim();
+      return responseHeaders === null || /^set-cookie2?$/i.test(field) ? null : responseHeaders.get(field);
+    };
     self.addEventListener = (type: unknown, fn: unknown) => {
       if (typeof fn !== "function") return;
       const key = String(type);
@@ -1329,12 +2003,30 @@ export function installXMLHttpRequest(
  * static stubs. Shared by the classic and module script runners so both
  * script kinds observe identical navigation semantics.
  */
+const openerWindows = new WeakMap<Record<string, unknown>, object>();
+
+export function openerWindowFor(globals: Record<string, unknown> | null): object | undefined {
+  return globals === null ? undefined : openerWindows.get(globals);
+}
+
 export function installNavigationGlobals(
   sandbox: Record<string, unknown>,
   href: string,
   host?: NavigationHost,
   storage?: SessionStorageBag,
+  documentUrl = () => host?.currentUrl ?? href,
 ): void {
+  let localName = "";
+  Object.defineProperty(sandbox, "name", {
+    configurable: true,
+    enumerable: true,
+    get: () => host?.windowName ?? localName,
+    set: (value: unknown) => {
+      const name = String(value);
+      if (host?.windowName === undefined) localName = name;
+      else host.setWindowName?.(name);
+    },
+  });
   const location: Record<string, unknown> = {};
   const urlParts = (raw: string): Record<string, string> => {
     try {
@@ -1442,22 +2134,20 @@ export function installNavigationGlobals(
   // the historical per-boot memory stores remain (harness/WPT paths).
   const localStorage = storage?.localStorage ?? createMemoryStorage();
   const sessionStorage = storage?.sessionStorage ?? createMemoryStorage();
-  sandbox["location"] = location;
+  Object.defineProperty(sandbox, "location", {
+    get: () => location,
+    set: (url: unknown) => host?.assign(String(url)),
+    enumerable: true,
+  });
   sandbox["history"] = history;
-  sandbox["localStorage"] = localStorage;
-  sandbox["sessionStorage"] = sessionStorage;
-  // `window.open` — synchronous per spec: the return value is a WindowProxy
-  // (or null for noopener/remote tabs), never a promise.
+  Object.defineProperty(sandbox, "origin", {
+    value: urlParts(href)["origin"] || "null", configurable: true, enumerable: true,
+  });
+  sandbox["localStorage"] = documentStorage(sandbox, localStorage, documentUrl);
+  sandbox["sessionStorage"] = documentStorage(sandbox, sessionStorage, documentUrl);
   if (host !== undefined) {
     const live = host;
-    const toStr = (v: unknown): string | undefined =>
-      v === undefined || v === null
-        ? undefined
-        : typeof v === "string"
-          ? v
-          : typeof v === "number" || typeof v === "boolean" || typeof v === "bigint"
-            ? String(v)
-            : undefined;
+    const toStr = (v: unknown): string | undefined => v === undefined ? undefined : coerceGuestString(v);
     sandbox["open"] = (u?: unknown, t?: unknown, f?: unknown): unknown =>
       live.openWindow?.(toStr(u), toStr(t), toStr(f)) ?? null;
     // `window.close()` — the host silently ignores it on non-script-opened
@@ -1467,19 +2157,39 @@ export function installNavigationGlobals(
     // lives in another worker; only postMessage crosses). null when the tab
     // has no opener or was opened with noopener/noreferrer.
     const openerTabId = live.openerTabId;
-    sandbox["opener"] =
+    const reportOpenerAccess = live.reportOpenerAccess;
+    const openerWindow =
       openerTabId === undefined || openerTabId === null
         ? null
-        : {
-            postMessage: (data: unknown, targetOrigin?: unknown): void =>
-              live.postMessageRemote?.(
-                openerTabId,
-                data,
-                typeof targetOrigin === "string" ? targetOrigin : null,
-              ),
-            focus: (): void => live.focusRemote?.(openerTabId),
-            closed: false,
-          };
+        : (() => {
+            const isClosed = (): boolean => live.openerTabId !== openerTabId;
+            const postMessage = (data: unknown, targetOrigin?: unknown, transfer?: unknown): void => {
+              if (!isClosed()) live.postMessageRemote?.(openerTabId, data, targetOrigin, transfer);
+            };
+            const focus = (): void => { if (!isClosed()) live.focusRemote?.(openerTabId); };
+            const window = {
+              get window() { return window; },
+              get self() { return window; },
+              get frames() { return window; },
+              get postMessage() { reportOpenerAccess?.("postMessage"); return postMessage; },
+              get focus() { reportOpenerAccess?.("focus"); return focus; },
+              get closed() { reportOpenerAccess?.("closed"); return isClosed(); },
+            };
+            return window;
+          })();
+    if (openerWindow !== null) openerWindows.set(sandbox, openerWindow);
+    Object.defineProperty(sandbox, "opener", {
+      configurable: true,
+      enumerable: true,
+      get: () => live.openerTabId === openerTabId && live.openerDisowned !== true ? openerWindow : null,
+      set: (value: unknown) => {
+        if (value === null) {
+          live.openerDisowned = true;
+          return;
+        }
+        Object.defineProperty(sandbox, "opener", { value, writable: true, enumerable: true, configurable: true });
+      },
+    });
     // `window.focus()` routes to the tab strip; `window.blur()` is an honest
     // no-op — there is no chrome focus model to move away to.
     sandbox["focus"] = (): void => live.focusWindow?.();
@@ -1487,9 +2197,100 @@ export function installNavigationGlobals(
   }
 }
 
+let errorsScript: vm.Script | undefined;
+
+function errorIntrinsics(context: vm.Context) {
+  errorsScript ??= new vm.Script(`({
+    TypeError, RangeError, ArrayBuffer, Uint8ClampedArray, EvalError, FunctionPrototype: Function.prototype,
+    DOMException: typeof DOMException !== "undefined" ? DOMException : null
+  })`);
+  return errorsScript.runInContext(context) as {
+    TypeError: typeof TypeError; RangeError: typeof RangeError; ArrayBuffer: typeof ArrayBuffer;
+    Uint8ClampedArray: Uint8ClampedArrayConstructor; EvalError: typeof EvalError;
+    FunctionPrototype: object; DOMException: typeof DOMException | null;
+  };
+}
+
+export function installOpaqueOriginGlobals(context: vm.Context): void {
+  vm.runInContext(`{
+    const denyStorage = () => { throw new DOMException("The document has an opaque origin", "SecurityError"); };
+    Object.defineProperties(globalThis, {
+      origin: { get: () => "null", enumerable: true },
+      localStorage: { get: denyStorage, enumerable: true },
+      sessionStorage: { get: denyStorage, enumerable: true },
+    });
+  }`, context);
+}
+
+function dispatchCspViolations(csp: CspContext | null, loop: VirtualEventLoop, document: object): () => void {
+  if (csp === null) return () => undefined;
+  const target = document as { readonly referrer: string; dispatchEvent(event: SecurityPolicyViolationEvent): boolean };
+  let next = 0;
+  let task: number | undefined;
+  const queue = (): void => {
+    if (task !== undefined || next >= csp.violations.length) return;
+    task = loop.setTimeout(() => {
+      task = undefined;
+      const batch = csp.violations.slice(next);
+      next += batch.length;
+      for (const violation of batch) {
+        target.dispatchEvent(csp.violationEvent(violation, target.referrer));
+      }
+    }, 0);
+  };
+  const stop = csp.observeViolations(queue);
+  queue();
+  return () => {
+    stop();
+    if (task !== undefined) loop.clearTimeout(task);
+  };
+}
+
+function windowTimers(loop: VirtualEventLoop, receiver: () => object) {
+  const schedule = (repeating: boolean, fn: unknown, delay: unknown, args: unknown[]) => {
+    if (typeof fn !== "function") return 0;
+    const ms = Math.max(0, Number(delay) | 0);
+    const task = () => { Reflect.apply(fn, receiver(), args); };
+    return repeating ? loop.setInterval(task, ms, fn) : loop.setTimeout(task, ms, false, fn);
+  };
+  const clear = (id: unknown) => loop.clearTimeout(Number(id) | 0);
+  return {
+    setTimeout: (fn: unknown, delay?: unknown, ...args: unknown[]) => schedule(false, fn, delay, args),
+    setInterval: (fn: unknown, delay?: unknown, ...args: unknown[]) => schedule(true, fn, delay, args),
+    clearTimeout: clear, clearInterval: clear,
+  };
+}
+
+function installDocumentObjectUrls(
+  sandbox: Record<string, unknown>, registry: ObjectUrlRegistry, documentUrl: string, opaqueOrigin: boolean,
+): void {
+  const origin = !opaqueOrigin && URL.canParse(documentUrl) ? new URL(documentUrl).origin : "null";
+  const Base = sandbox["URL"] as typeof URL;
+  const mediaSource = sandbox["MediaSource"];
+  sandbox["URL"] = class URL extends Base {
+    static override createObjectURL(blob: Blob): string {
+      if (typeof mediaSource === "function" && blob instanceof mediaSource) return super.createObjectURL(blob);
+      return registry.createObjectURL(blob, origin);
+    }
+
+    static override revokeObjectURL(value: string): void {
+      const url = String(value);
+      if (registry.resolve(url) === undefined) super.revokeObjectURL(url);
+      else registry.revokeObjectURL(url);
+    }
+  };
+}
+
+function workerBlobBytes(registry: ObjectUrlRegistry, url: string): Uint8Array | undefined {
+  const blob = registry.resolve(url);
+  return blob === undefined ? undefined : getGuestBlobData(blob)?.bytes;
+}
+
 function installBrowserGlobals(
+  loop: VirtualEventLoop,
   sandbox: Record<string, unknown>,
-  href: string,
+  session: FineSession,
+  viewport?: ScriptNetworkOptions["viewport"],
   consoleCapture?: (level: string, parts: string[]) => void,
   host?: NavigationHost,
   storage?: SessionStorageBag,
@@ -1497,8 +2298,10 @@ function installBrowserGlobals(
   isolation?: DocumentIsolation,
   serviceWorker?: object,
 ): FetchApi {
+  const href = session.url;
+  const secureContext = isPotentiallyTrustworthyUrl(href);
   const mediaPreferences = createMediaPreferences();
-  const pageMedia = { type: "screen" as const, widthPx: 1280, heightPx: 800, resolutionDppx: 1 };
+  const pageMedia = installWindowViewport(sandbox, session, viewport);
   const navigator = {
     userAgent: BROWSER_USER_AGENT,
     appName: "Netscape",
@@ -1508,8 +2311,8 @@ function installBrowserGlobals(
     productSub: "20030107",
     vendor: "Google Inc.",
     vendorSub: "",
-    language: "zh-CN",
-    languages: ["zh-CN", "zh", "en"],
+    language: BROWSER_LANGUAGES[0],
+    languages: [...BROWSER_LANGUAGES],
     platform: "MacIntel",
     hardwareConcurrency: 8,
     maxTouchPoints: 0,
@@ -1522,7 +2325,7 @@ function installBrowserGlobals(
     sendBeacon: () => true,
     // RFC 0034: real container when a registry is wired, else undefined
     // (the honest absence — pages feature-detect this member).
-    ...(serviceWorker !== undefined ? { serviceWorker } : {}),
+    ...(serviceWorker !== undefined && secureContext ? { serviceWorker } : {}),
     preferences: mediaPreferences.api,
   };
   // RFC 0031: `crossOriginIsolated` + `originAgentCluster` — read-only globals
@@ -1531,13 +2334,21 @@ function installBrowserGlobals(
   sandbox["originAgentCluster"] = isolation?.originAgentCluster ?? false;
   // `isSecureContext` — potentially-trustworthy origin (Secure Contexts
   // §3.2); COOP/COEP isolation doesn't create it but implies it in practice.
-  sandbox["isSecureContext"] = isPotentiallyTrustworthyUrl(href);
-  installNavigationGlobals(sandbox, href, host, storage);
+  if (serviceWorker !== undefined && secureContext) installServiceWorkerGlobals(sandbox);
+  sandbox["isSecureContext"] = secureContext;
+  sandbox["crypto"] = {
+    getRandomValues: webcrypto.getRandomValues.bind(webcrypto),
+    ...(secureContext ? { subtle: webcrypto.subtle, randomUUID: webcrypto.randomUUID.bind(webcrypto) } : {}),
+  };
+  installNavigationGlobals(sandbox, href, host, storage, () => session.documentUrl);
   sandbox["window"] = sandbox;
   sandbox["self"] = sandbox;
   sandbox["globalThis"] = sandbox;
-  sandbox["top"] = sandbox;
-  sandbox["parent"] = sandbox;
+  sandbox["SecurityPolicyViolationEvent"] = SecurityPolicyViolationEvent;
+  sandbox["ErrorEvent"] = ErrorEvent;
+  sandbox["top"] = host?.topWindow ?? sandbox;
+  sandbox["parent"] = host?.parentWindow ?? sandbox;
+  Object.defineProperty(sandbox, "credentialless", { value: host?.credentialless === true, enumerable: true, configurable: true });
   sandbox["frames"] = sandbox;
   sandbox["navigator"] = navigator;
   // Console API (Console §1): guest output is CAPTURED into a bounded ring
@@ -1615,122 +2426,12 @@ function installBrowserGlobals(
   }
   sandbox["atob"] = (data: unknown) => Buffer.from(String(data), "base64").toString("binary");
   sandbox["btoa"] = (data: unknown) => Buffer.from(String(data), "binary").toString("base64");
-  const navStart = Date.now() - 1000;
-  const navigationEntry = {
-    name: href,
-    entryType: "navigation",
-    startTime: 0,
-    duration: 1000,
-    initiatorType: "navigation",
-    nextHopProtocol: "h2",
-    workerStart: 0,
-    redirectStart: 0,
-    redirectEnd: 0,
-    fetchStart: 100,
-    domainLookupStart: 110,
-    domainLookupEnd: 120,
-    connectStart: 130,
-    connectEnd: 140,
-    secureConnectionStart: 135,
-    requestStart: 150,
-    responseStart: 200,
-    responseEnd: 250,
-    transferSize: 0,
-    encodedBodySize: 0,
-    decodedBodySize: 0,
-    serverTiming: [],
-    unloadEventStart: 0,
-    unloadEventEnd: 0,
-    domInteractive: 500,
-    domContentLoadedEventStart: 600,
-    domContentLoadedEventEnd: 610,
-    domComplete: 700,
-    loadEventStart: 800,
-    loadEventEnd: 900,
-    type: "navigate",
-    redirectCount: 0,
-  };
-  const paintEntries = [
-    { name: "first-paint", entryType: "paint", startTime: 120, duration: 0 },
-    { name: "first-contentful-paint", entryType: "paint", startTime: 180, duration: 0 },
-  ];
-  const lcpEntries = [
-    {
-      name: "",
-      entryType: "largest-contentful-paint",
-      startTime: 320,
-      duration: 0,
-      size: 12000,
-      renderTime: 320,
-      loadTime: 300,
-      id: "",
-      url: "",
-      element: null,
-    },
-  ];
-  sandbox["performance"] = {
-    now: () => performance.now(),
-    timeOrigin: navStart,
-    timing: {
-      navigationStart: navStart,
-      unloadEventStart: 0,
-      unloadEventEnd: 0,
-      redirectStart: 0,
-      redirectEnd: 0,
-      fetchStart: navStart + 100,
-      domainLookupStart: navStart + 110,
-      domainLookupEnd: navStart + 120,
-      connectStart: navStart + 130,
-      connectEnd: navStart + 140,
-      secureConnectionStart: navStart + 135,
-      requestStart: navStart + 150,
-      responseStart: navStart + 200,
-      responseEnd: navStart + 250,
-      domLoading: navStart + 300,
-      domInteractive: navStart + 500,
-      domContentLoadedEventStart: navStart + 600,
-      domContentLoadedEventEnd: navStart + 610,
-      domComplete: navStart + 700,
-      loadEventStart: navStart + 800,
-      loadEventEnd: navStart + 900,
-    },
-    getEntries: () => [navigationEntry, ...paintEntries, ...lcpEntries],
-    getEntriesByType: (t: unknown) => {
-      const type = coerceGuestString(t);
-      if (type === "navigation") return [navigationEntry];
-      if (type === "paint") return paintEntries.slice();
-      if (type === "largest-contentful-paint") return lcpEntries.slice();
-      if (type === "resource") return [];
-      return [];
-    },
-    getEntriesByName: (name: unknown, type?: unknown) => {
-      const n = coerceGuestString(name);
-      const all = [navigationEntry, ...paintEntries, ...lcpEntries];
-      return all.filter((e) => e.name === n && (type === undefined || e.entryType === coerceGuestString(type)));
-    },
-    mark: () => {},
-    measure: () => {},
-    clearMarks: () => {},
-    clearMeasures: () => {},
-  };
-  sandbox["matchMedia"] = createMatchMedia(() => mediaPreferences.environment(pageMedia));
-  sandbox["CSS"] = CSS;
-  if (sandbox["setInterval"] === undefined) {
-    sandbox["setInterval"] = (fn: unknown, delay?: unknown) =>
-      typeof fn === "function" ? setInterval(fn as () => void, Number(delay) || 0) : 0;
-  }
-  if (sandbox["clearInterval"] === undefined) {
-    sandbox["clearInterval"] = (id: unknown) => clearInterval(Number(id));
-  }
-  if (sandbox["setTimeout"] === undefined) {
-    sandbox["setTimeout"] = (fn: unknown, delay?: unknown) =>
-      typeof fn === "function" ? setTimeout(fn as () => void, Number(delay) || 0) : 0;
-  }
-  if (sandbox["clearTimeout"] === undefined) {
-    sandbox["clearTimeout"] = (id: unknown) => clearTimeout(Number(id));
-  }
+  sandbox["matchMedia"] = createMatchMedia(() => mediaPreferences.environment(pageMedia()));
+  sandbox["CSS"] ??= { ...CSS };
   const api = fetchApi ?? makeFetchApi(href);
-  installEventTarget(sandbox, api);
+  installEventTarget(sandbox, api, host === undefined ? undefined : session, host);
+  installIdleCallbacks(sandbox, () => loop.now(), () => loop.idleBudget());
+  installMessageChannel(sandbox, (fn) => loop.postMessageTask(fn));
   return api;
 }
 
@@ -1761,12 +2462,36 @@ function createMemoryStorage(): {
   };
 }
 
+function documentWebSocketOptions(session: FineSession, csp: CspContext | null,
+  options: Pick<ScriptNetworkOptions, "wsTransport" | "cookieJar" | "hsts">): WorkerWebSocketOptions {
+  const source = options.wsTransport;
+  const transport: WsTransport | undefined = source === undefined ? undefined : {
+    connect: (url, peer, signal) => {
+      options.hsts?.upgrade(url);
+      if (url.protocol === "ws:" && isPotentiallyTrustworthyUrl(session.url) && !isPotentiallyTrustworthyUrl(url.href)) {
+        throw new TypeError(`Mixed Content: insecure WebSocket '${url.href}' from secure context '${session.url}' was blocked`);
+      }
+      if (csp !== null) {
+        const gated = csp.gateSubresourceUrl(url.href);
+        if (gated.blocked || !csp.check("connect", gated.url).allowed) {
+          throw new TypeError(`Refused to connect to '${url.href}' because it violates the document's Content Security Policy directive: "connect-src".`);
+        }
+        if (gated.url !== url.href) url = new URL(gated.url);
+      }
+      return source.connect(url, peer, signal);
+    },
+  };
+  return { initiator: session.url, opaqueInitiator: csp?.allowsSandbox("allow-same-origin") === false,
+    ...(options.cookieJar === undefined ? {} : { jar: options.cookieJar }), ...(transport === undefined ? {} : { transport }) };
+}
+
 export function runScriptsOnSession(
   session: FineSession,
   sources: readonly string[],
-  resources: ReadonlyMap<string, string> = new Map(),
+  resources: ReadonlyMap<string, VirtualResource> = new Map(),
   options: {
     readonly wsTransport?: WsTransport;
+    readonly cookieJar?: CookieJar;
     readonly csp?: import("./csp.js").CspContext | null;
     /** RFC 0033: drawImage(imgEl) source resolution (decodedImages). */
     readonly canvasImageSource?: (
@@ -1786,44 +2511,48 @@ export function runScriptsOnSession(
   // RFC 0032: live dedicated workers spawned by this document — the run
   // disposes them (an unref'd thread still pins `node --test` runs).
   const liveWorkers = new Set<() => void>();
-  const { document, globals: domGlobals, mutations, tickAnimations, hasActiveAnimations, ui, bindWsRealm, canvasBitmaps } =
+  const workerSocketHistory = new Set<() => void>();
+  const webSocket = documentWebSocketOptions(session, csp, options);
+  const objectUrls = new ObjectUrlRegistry();
+  const { document, globals: domGlobals, installNamedProperties, installBodyWindowHandlers, mutations, tickAnimations, hasActiveAnimations, ui, bindWsRealm, canvasBitmaps, disconnectWebSocketsForHistory, disposeDocumentResources } =
     buildDocumentApi(session, {
       locationBox,
+      animationTime: () => loop.now(),
+      scheduleGeometryFrame: (fn) => loop.afterAnimationFrame(fn),
+      windowEventTarget: () => window,
+      dispatchWindowEvent: (event, capture) => dispatchWindowListeners(sandbox, event, capture),
+      inlineHandlerCompiler: (body) => vm.compileFunction(body, ["event"], { parsingContext: context }),
       // Observer delivery rides the SAME microtask queue guests see, so
       // MutationObserver callbacks interleave with queueMicrotask in FIFO order.
       queueMicrotask: (fn) => loop.microtask(fn),
+      queueDomTask: fn => loop.queueDomTask(fn),
       ...(options.wsTransport !== undefined ? { wsTransport: options.wsTransport } : {}),
+      ...(options.cookieJar !== undefined ? { cookieJar: options.cookieJar } : {}),
       ...(options.canvasImageSource !== undefined ? { canvasImageSource: options.canvasImageSource } : {}),
       ...(options.media !== undefined
         ? {
             media: options.media,
             mediaClock: {
               now: () => loop.now(),
-              setTimeout: (fn: () => void, ms: number) => loop.setTimeout(fn, ms),
+              setTimeout: (fn: () => void, ms: number) => loop.setTimeout(fn, ms, true),
               clearTimeout: (id: number) => loop.clearTimeout(id),
             },
           }
         : {}),
     });
-  loop.onAnimationFrame(tickAnimations, hasActiveAnimations);
+  loop.onAnimationFrame((now) => {
+    tickAnimations(now);
+    options.media?.runVideoFrameCallbacks(now, false, (error) => { throw error; });
+  }, () => hasActiveAnimations() || options.media?.hasVideoFrameCallbacks() === true);
 
   // The fetch api bundle is shared with the sandbox classes (installed via
   // installBrowserGlobals below) so `instanceof` holds for guest-constructed
   // Request objects passed back into fetch — one bundle per document.
-  const fetchApi = makeFetchApi(session.url);
+  const fetchApi = makeFetchApi(session.requestUrl, () => session.baseUrl);
   // Bound to the REALM's TypeError once the vm context exists (fetch
   // rejections fire at drain time — after context creation) so guest
   // `instanceof TypeError` holds across the realm boundary.
   let realmTypeError: typeof TypeError | undefined;
-  const serveResource = (href: string, rawUrl: string): RawFetchResult => {
-    const body = resources.get(href) ?? resources.get(rawUrl);
-    return {
-      status: body !== undefined ? 200 : 404,
-      url: href,
-      headers: body !== undefined ? { "content-type": "text/plain; charset=utf-8" } : {},
-      body: body !== undefined ? new TextEncoder().encode(body) : new Uint8Array(),
-    };
-  };
   const fetchFn = (input: unknown, init?: unknown): Thenable<object> => {
     // Normalization is synchronous — Request construction errors throw here,
     // before any async step (matching the platform's argument checking).
@@ -1842,17 +2571,8 @@ export function runScriptsOnSession(
       );
       return deferred;
     }
-    // RFC 0028: `mode:"same-origin"` is a client-side gate — a cross-origin
-    // target rejects before serving. `no-cors` resolves as an OPAQUE response
-    // (the Map transport has no ACAO headers to check, so a cors-mode request
-    // stays permissive here — the real stack enforces; documented bound).
-    let crossOriginTarget = false;
-    try {
-      crossOriginTarget = new URL(request.url).origin !== new URL(session.url).origin;
-    } catch {
-      crossOriginTarget = false;
-    }
-    if (request.mode === "same-origin" && crossOriginTarget) {
+    const opaque = csp?.allowsSandbox("allow-same-origin") === false;
+    if (request.mode === "same-origin" && virtualCorsOrigin(request.url, session.requestUrl, opaque) !== undefined) {
       loop.microtask(() =>
         deferred.reject(
           // The realm's own TypeError — guest `instanceof TypeError` holds.
@@ -1866,7 +2586,7 @@ export function runScriptsOnSession(
     // RFC 0029: baseline mixed content is CLIENT-side policy — the virtual
     // Map transport enforces the same block rules as the real stack (fetch
     // lands on destination "empty": blockable, not upgradable).
-    const mixed = mixedContentVerdict(request.url, session.url, "empty", request.mode);
+    const mixed = mixedContentVerdict(request.url, session.requestUrl, "empty", request.mode);
     if (mixed.action === "block") {
       loop.microtask(() =>
         deferred.reject(
@@ -1893,24 +2613,58 @@ export function runScriptsOnSession(
       );
       return deferred;
     }
-    loop.microtask(() => {
-      deferred.resolve(
-        fetchApi.responseFromRaw(
-          request.mode === "no-cors"
-            ? { status: 0, url: "", headers: {}, body: new Uint8Array(0), type: "opaque" }
-            : serveResource(fetchUrl, String(input)),
+    const foreignOrigin = virtualCorsOrigin(fetchUrl, session.requestUrl, opaque);
+    if (foreignOrigin !== undefined && request.mode === "no-cors" && request.redirect !== "follow") {
+      loop.microtask(() =>
+        deferred.reject(
+          new (realmTypeError ?? TypeError)(
+            `Failed to fetch: request mode "no-cors" requires redirect mode "follow"`,
+          ),
         ),
       );
+      return deferred;
+    }
+    loop.microtask(() => {
+      try {
+        const origin = request.mode === "cors" ? foreignOrigin : undefined;
+        if (origin !== undefined) {
+          checkVirtualPreflight(request, origin, virtualResourceResponse(resources.get(`OPTIONS ${fetchUrl}`), fetchUrl));
+        }
+        const resource = resources.get(`${request.method} ${fetchUrl}`) ?? resources.get(fetchUrl) ?? resources.get(String(input));
+        const raw = virtualResourceResponse(resource, fetchUrl);
+        const filtered = origin !== undefined ? filterVirtualCors(raw, origin, request.credentials === "include")
+          : request.mode === "no-cors" && foreignOrigin !== undefined ? { ...raw, type: "opaque" }
+          : { ...raw, type: "basic" };
+        const redirect = raw.status === 301 || raw.status === 302 || raw.status === 303 ||
+          raw.status === 307 || raw.status === 308;
+        if (redirect && request.redirect === "error") throw new TypeError("Failed to fetch: redirect mode is error");
+        const response = redirect && request.redirect === "manual"
+          ? { ...filtered, type: "opaqueredirect" } : filtered;
+        deferred.resolve(fetchApi.responseFromRaw(response));
+      } catch (error) {
+        deferred.reject(new (realmTypeError ?? TypeError)(error instanceof Error ? error.message : String(error)));
+      }
     });
     return deferred;
   };
 
-  const sandbox: Record<string, unknown> = {
+  const fetchInWorker: WorkerFetchBroker = async (url, init) => {
+    const res = await fetchFn(url, {
+      method: init.method,
+      headers: init.headers !== undefined ? Object.fromEntries(init.headers) : undefined,
+      body: init.body ?? undefined,
+      credentials: init.credentials,
+      mode: init.mode,
+      redirect: init.redirect,
+    });
+    return toWorkerFetchResultAsync(await adaptResponseLike(res, url));
+  };
+
+  const context = vm.createContext(vm.constants?.DONT_CONTEXTIFY ?? {});
+  const sandbox: Record<string, unknown> = Object.assign(context, {
     document,
     ...domGlobals,
-    setTimeout: (fn: unknown, delay: unknown) =>
-      typeof fn === "function" ? loop.setTimeout(fn as () => void, Number(delay) || 0) : 0,
-    clearTimeout: (id: unknown) => loop.clearTimeout(Number(id)),
+    ...windowTimers(loop, () => window),
     queueMicrotask: (fn: unknown) => {
       if (typeof fn === "function") loop.microtask(fn as () => void);
     },
@@ -1922,35 +2676,44 @@ export function runScriptsOnSession(
     // resource map is the worker-source channel here.
     Worker: makeWorkerCtor({
       loop,
+      resolveBlob: (url) => workerBlobBytes(objectUrls, url),
       documentUrl: session.url,
+      baseUrl: () => documentBaseUrl(session.dom, session.url),
+      sandbox: () => sandbox,
+      typeError: (message) => new (realmTypeError ?? TypeError)(message),
       fetchWorkerSource: (u) => {
-        const body = resources.get(u);
-        return Promise.resolve(
-          body === undefined ? undefined : new TextEncoder().encode(body),
-        );
+        return Promise.resolve(virtualResourceBytes(resources.get(u)));
       },
       csp,
       registerWorker: (dispose) => liveWorkers.add(dispose),
+      webSocket,
+      registerWebSocketHistory: (disconnect) => workerSocketHistory.add(disconnect),
+      // RFC 0032: worker `fetch` runs on the PAGE's stack, so `connect-src`,
+      // cookies and mixed-content policy do not vanish at the thread edge.
+      fetchInWorker,
+      fontResource: (url) => session.fontResource(url, csp),
     }),
     // RFC 0042: SharedWorker — the virtual resource map is the script
     // channel; a caller-supplied registry shares realms across pages.
     SharedWorker: makeSharedWorkerCtor({
       loop,
       documentUrl: session.url,
+      fetchInWorker,
+      webSocket,
       fetchWorkerSource: (u) => {
-        const body = resources.get(u);
-        return Promise.resolve(
-          body === undefined ? undefined : new TextEncoder().encode(body),
-        );
+        return Promise.resolve(virtualResourceBytes(resources.get(u)));
       },
       csp,
       registry: options.sharedWorkerRegistry ?? new SharedWorkerRegistry(),
       registerWorker: (dispose) => liveWorkers.add(dispose),
     }),
-  };
+  });
+  installWindowScrollOffsets(sandbox, domGlobals);
   installBrowserGlobals(
+    loop,
     sandbox,
-    session.url,
+    session,
+    undefined,
     undefined,
     undefined,
     undefined,
@@ -1963,27 +2726,34 @@ export function runScriptsOnSession(
       ? [createServiceWorkerContainer({
           registry: options.serviceWorkerRegistry,
           pageUrl: session.url,
-          postTask: (fn) => loop.setTimeout(fn, 0),
+          postTask: (fn) => loop.postMessageTask(fn),
+          typeError: (message) => new (realmTypeError ?? TypeError)(message),
         })]
       : []),
   );
+  loop.taskTimeline = new ResourceTimingTimeline();
+  installResourceTiming(sandbox, loop.taskTimeline, session.url);
+  installDocumentObjectUrls(sandbox, objectUrls, session.requestUrl, csp?.allowsSandbox("allow-same-origin") === false);
+  const stopCspEvents = dispatchCspViolations(csp, loop, document);
+  options.media?.installEncryptedMedia(sandbox, session.url);
   locationBox.current = sandbox["location"];
   installXMLHttpRequest(
     sandbox,
     (sandbox["fetch"] as (input: unknown, init?: unknown) => Promise<object>),
-    session.url,
+    () => session.baseUrl,
   );
 
   let error: string | null = null;
-  const context = vm.createContext(sandbox);
+  const window = bindMessageRealm(sandbox, context);
+  bindStorageRealm(sandbox, context, window);
+  if (csp?.allowsSandbox("allow-same-origin") === false) installOpaqueOriginGlobals(context);
+  const stopNamedProperties = installNamedProperties(context);
+  const stopBodyWindowHandlers = installBodyWindowHandlers(sandbox);
   // Bind the realm's own error intrinsics so API-thrown errors pass guest
   // `instanceof TypeError`/`instanceof DOMException` checks (host-constructed
   // errors fail cross-realm identity).
   {
-    const errs = vm.runInContext(
-      "({ TypeError, RangeError, ArrayBuffer, EvalError, DOMException: typeof DOMException !== \"undefined\" ? DOMException : null })",
-      context,
-    ) as { TypeError: typeof TypeError; RangeError: typeof RangeError; ArrayBuffer: typeof ArrayBuffer; EvalError: typeof EvalError; DOMException: typeof DOMException | null };
+    const errs = errorIntrinsics(context);
     // Node's vm realm has no DOMException intrinsic — fall back to the
     // guest-package class, installed as the sandbox global so guest
     // `e instanceof DOMException` still holds.
@@ -1992,18 +2762,12 @@ export function runScriptsOnSession(
     sandbox["DOMException"] = de;
     realmTypeError = errs.TypeError;
     // RFC 0022: realm ArrayBuffer for binaryType:"arraybuffer" delivery.
-    bindWsRealm({ ArrayBuffer: errs.ArrayBuffer, TypeError: errs.TypeError });
+    bindWsRealm(errs);
     // RFC 0027: `unsafe-eval` — replace the realm's eval/Function globals with
     // throwing stubs when an enforcing policy omits the keyword.
     if (csp !== null && !csp.allowsEval) {
       const blockedEval = (): never => {
-        csp.violations.push({
-          directive: "script-src",
-          effectiveDirective: "script-src",
-          blockedUrl: "eval",
-          documentUrl: csp.documentUrl,
-          disposition: "enforce",
-        });
+        csp.recordBlockedEval();
         throw new errs.EvalError(
           "Refused to evaluate a string as JavaScript because 'unsafe-eval' is not an allowed source of script",
         );
@@ -2039,31 +2803,52 @@ export function runScriptsOnSession(
     context,
     getMutations: mutations,
     drain: () => loop.drain(),
+    disconnectWebSocketsForHistory: () => {
+      disconnectWebSocketsForHistory();
+      for (const disconnect of workerSocketHistory) disconnect();
+    },
     disposeWorkers: () => {
+      disposeMessageRealm(sandbox);
+      disconnectDocumentStorage(sandbox);
+      stopCspEvents();
+      stopNamedProperties();
+      stopBodyWindowHandlers();
       for (const dispose of [...liveWorkers]) dispose();
       liveWorkers.clear();
+      workerSocketHistory.clear();
+      objectUrls.clear();
+      disposeDocumentResources();
     },
     canvasBitmaps,
     ui,
   };
 }
 
+type ScriptSource = string | Promise<string | null> | (() => string | null);
+
 export function runScriptsOnSessionReal(
   session: FineSession,
-  sources: readonly string[],
+  sources: readonly ScriptSource[],
   fetchFn: FetchFn = defaultFetch,
   options: ScriptNetworkOptions = {},
 ): Promise<EventDrivenRun> {
-  return runScriptsOnSessionRealInner(session, sources, fetchFn, options);
+  return runInDocument(options.sessionHost === undefined ? undefined : session,
+    () => runScriptsOnSessionRealInner(session, sources, fetchFn, options));
 }
 
 async function runScriptsOnSessionRealInner(
   session: FineSession,
-  sources: readonly string[],
+  sources: readonly ScriptSource[],
   fetchFn: FetchFn = defaultFetch,
   options: ScriptNetworkOptions = {},
 ): Promise<EventDrivenRun> {
+  if (canvasKitIfReady() === undefined && !(options.deferCanvasKit && deferCanvasKitInitialization())) await loadCanvasKit();
   const locationBox: { current: unknown } = { current: null };
+  const box = options.currentScriptBox ?? { current: null };
+  let parserScript: NodeId | null = null;
+  let ignoreDestructiveWrite = false;
+  type ParserScriptTask = { active: () => boolean; execute: (task: () => void) => void };
+  let writtenScriptEvaluator: ((node: NodeId, parser?: ParserScriptTask) => void | Promise<void>) | null = null;
   // Late-bound dynamic script evaluator: the vm context exists only after
   // the sandbox is fully assembled, but appendChild can fire any time.
   let dynamicScriptEvaluator: ((nodeId: NodeId) => void) | null = null;
@@ -2071,53 +2856,109 @@ async function runScriptsOnSessionRealInner(
   const navHost = options.sessionHost;
   // RFC 0032: live dedicated workers — the run disposes them on teardown.
   const liveWorkers = new Set<() => void>();
-  const loop = new VirtualEventLoop({ realTime: true });
+  const workerSocketHistory = new Set<() => void>();
+  const objectUrls = new ObjectUrlRegistry();
+  let disposed = false;
+  let resumeParser: (() => void) | undefined;
+  const wakeParser = () => resumeParser?.();
+  const loop = new VirtualEventLoop({
+    realTime: true,
+    enqueueMicrotask: (fn) => queueMicrotask(() => { if (!disposed) fn(); }),
+    onTaskQueued: wakeParser,
+  });
+  loop.setHidden(options.initiallyHidden === true);
+  const microtaskCheckpoint = (): Promise<void> => new Promise((resolve) => { setImmediate(resolve); });
+  let draining: Promise<void> | undefined;
+  const scriptDocument = navHost === undefined ? undefined : session;
+  const drainTasks = (maxSteps: number, maxFrames: number, deadline: number): Promise<void> =>
+    draining ??= runInDocument(scriptDocument,
+      () => loop.drainWithMicrotasks(microtaskCheckpoint, maxSteps, maxFrames, deadline, () => !disposed,
+        maxFrames > 0 && Number.isFinite(deadline) && options.media?.needsVideoData(3500) === true,
+        maxFrames > 0 && Number.isFinite(deadline) && options.media ? () => options.media!.hasDueVideoFrame() : undefined))
+      .finally(() => { draining = undefined; });
+  const waitForDocumentWork = async <T>(work: Promise<T>): Promise<T | undefined> => {
+    const state: { settled?: { value: T } | { error: unknown } } = {};
+    void work.then(
+      (value) => { state.settled = { value }; wakeParser(); },
+      (error: unknown) => { state.settled = { error }; wakeParser(); },
+    );
+    await Promise.resolve();
+    while (state.settled === undefined && !disposed) {
+      await drainTasks(1000, 1, performance.now() + 8);
+      if (state.settled !== undefined || disposed) break;
+      const next = loop.nextTaskAt();
+      await new Promise<void>((resolve) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        resumeParser = () => {
+          resumeParser = undefined;
+          if (timer !== undefined) clearTimeout(timer);
+          resolve();
+        };
+        if (next !== undefined) timer = setTimeout(resumeParser, Math.max(0, next - performance.timeOrigin - performance.now()));
+      });
+    }
+    if (disposed || state.settled === undefined) return undefined;
+    if ("error" in state.settled) throw state.settled.error;
+    return state.settled.value;
+  };
   // RFC 0027: the document's CSP context — options take precedence, else the
   // session's installed policy (set by the app layer from response headers).
   const csp = options.csp ?? session.csp ?? null;
-  const { document, globals: domGlobals, mutations, tickAnimations, hasActiveAnimations, fireDocumentLifecycleEvents, fireScriptElementEvent, clickElement, dispatchElementEvent, ui, bindWsRealm, canvasBitmaps } =
+  const webSocket = documentWebSocketOptions(session, csp, options);
+  const stylesheetJobs = new Set<() => void>();
+  const { document, elementFor, globals: domGlobals, installNamedProperties, installBodyWindowHandlers, mutations, tickAnimations, hasActiveAnimations, setHidden, fireDocumentLifecycleEvents, advanceParserToggles, finishParserInsertion, fireWindowLoad, checkFontReadiness, fireScriptElementEvent, clickElement, dispatchElementEvent, replaceText, ui, bindWsRealm, canvasBitmaps, disconnectWebSocketsForHistory, disposeDocumentResources, publishDocumentScrollRange, updateDocumentScroll, scrollState, scrollToFragment, publishImage, publishImageFailure, observeImageRequest, hasPendingEagerImages } =
     buildDocumentApi(session, {
-      geometryMode: "stub",
-      styleMode: "fast",
+      initiallyHidden: options.initiallyHidden === true,
+      // App runtime reads the real FragmentTree. A stub here made
+      // getBoundingClientRect and the observers report empty boxes.
+      // Reuse the tree across reads in one script turn; observers that probe
+      // dozens of elements must not trigger dozens of full layouts.
+      geometryMode: "cached",
+      animationTime: () => loop.now(),
+      hasPendingStylesheets: () => stylesheetJobs.size > 0,
       locationBox,
+      windowEventTarget: () => window,
+      documentView: () => disposed ? null : viewForDocument(session, navHost, window),
+      documentExecution: scriptDocument,
+      dispatchWindowEvent: (event, capture) => dispatchWindowListeners(sandbox, event, capture),
+      inlineHandlerCompiler: (body) => vm.compileFunction(body, ["event"], { parsingContext: context }),
+      currentScriptBox: box,
+      parserScript: () => parserScript,
+      ignoreDestructiveWrite: () => ignoreDestructiveWrite,
+      onWrittenScript: (node, active, execute) => writtenScriptEvaluator?.(node, { active, execute }),
+      onDocumentOpened: () => resetWindowListeners(sandbox),
+      onDocumentClosed: () => {
+        fireDocumentLifecycleEvents();
+        fireWindowLoad(window, dispatchLoadEvent);
+      },
+      openWindow: (url, name, features) => {
+        const open = sandbox["open"];
+        return typeof open === "function" ? Reflect.apply(open as (...args: unknown[]) => unknown, window, [url, name, features]) : null;
+      },
       queueMicrotask: (fn) => loop.microtask(fn),
+      queueDomTask: fn => loop.queueDomTask(fn),
+      scheduleFrame: (fn) => { loop.requestAnimationFrame(fn); },
+      scheduleGeometryFrame: (fn) => loop.afterAnimationFrame(fn),
+      scheduleScroll: (fn) => loop.beforeAnimationFrame(fn),
       ...(options.viewport !== undefined ? { viewport: options.viewport } : {}),
       // RFC 0027: WebSocket targets are `connect-src` fetches — wrap the host
       // transport so a refused URL fails the socket before any bytes move
       // (the WS layer surfaces the throw as error + 1006 close events).
-      ...(options.wsTransport !== undefined
-        ? {
-            wsTransport: {
-              connect: (u: URL) => {
-                // RFC 0029: ws:// from a secure context is blockable mixed
-                // content (sockets aren't in the upgradable set).
-                if (u.protocol === "ws:" && isPotentiallyTrustworthyUrl(session.url)) {
-                  throw new TypeError(
-                    `Mixed Content: insecure WebSocket '${u.href}' from secure context '${session.url}' was blocked`,
-                  );
-                }
-                if (csp !== null) {
-                  const gated = csp.gateSubresourceUrl(u.href);
-                  if (gated.blocked || !csp.check("connect", gated.url).allowed) {
-                    throw new TypeError(
-                      `Refused to connect to '${u.href}' because it violates the document's Content Security Policy directive: "connect-src".`,
-                    );
-                  }
-                  if (gated.url !== u.href) u = new URL(gated.url);
-                }
-                return options.wsTransport!.connect(u);
-              },
-            } satisfies WsTransport,
-          }
-        : {}),
+      ...(webSocket.transport !== undefined ? { wsTransport: webSocket.transport } : {}),
+      ...(options.cookieJar !== undefined ? { cookieJar: options.cookieJar } : {}),
       onDynamicScript: (nodeId: NodeId) => dynamicScriptEvaluator?.(nodeId),
       ...(options.canvasImageSource !== undefined ? { canvasImageSource: options.canvasImageSource } : {}),
+      ...(options.fetchElementImage === undefined ? {} : {
+        fetchElementImage: (...args: Parameters<NonNullable<ScriptNetworkOptions["fetchElementImage"]>>) => trackWork(options.fetchElementImage!(...args)),
+      }),
+      ...(options.readCachedImage === undefined ? {} : { readCachedImage: options.readCachedImage }),
+      ...(options.hasImageResource === undefined ? {} : { hasImageResource: options.hasImageResource }),
       ...(options.media !== undefined
         ? {
             media: options.media,
             mediaClock: {
               now: () => loop.now(),
-              setTimeout: (fn: () => void, ms: number) => loop.setTimeout(fn, ms),
+              setTimeout: (fn: () => void, ms: number) => loop.setTimeout(fn, ms, true),
               clearTimeout: (id: number) => loop.clearTimeout(id),
             },
           }
@@ -2127,16 +2968,14 @@ async function runScriptsOnSessionRealInner(
       ...(options.frameLookup !== undefined ? { frameLookup: options.frameLookup } : {}),
       ...(navHost !== undefined
         ? {
-            navigator: (url: string, init?: {
-              replace?: boolean; target?: string; method?: string;
-              body?: string; contentType?: string; download?: string;
-              referrerPolicy?: string;
-            }) => {
+            userActivation: () => navHost.activate?.(),
+            navigator: (url: string, init?: ActivationInit) => {
               if (init?.target !== undefined && navHost.navigateTarget !== undefined) {
                 navHost.navigateTarget(url, init.target, init);
                 return;
               }
-              if (navHost.submit !== undefined) navHost.submit(url, init);
+              if (navHost.submitFromDocument !== undefined) navHost.submitFromDocument(url, init);
+              else if (navHost.submit !== undefined) navHost.submit(url, init);
               else navHost.assign(url);
             },
           }
@@ -2148,16 +2987,40 @@ async function runScriptsOnSessionRealInner(
         loopErrorSink?.(error);
       },
     });
-  loop.onAnimationFrame(tickAnimations, hasActiveAnimations);
+  if (navHost !== undefined) session.setFragmentScroller(scrollToFragment, () => scrollState().y);
+  loop.onAnimationFrame((now) => {
+    tickAnimations(now);
+    options.media?.runVideoFrameCallbacks(now, true, (error) => loopErrorSink?.(error));
+  }, () => hasActiveAnimations() || options.media?.hasVideoFrameCallbacks() === true);
   const decoder = new TextDecoder();
-  const inflight = new Set<Promise<void>>();
-  const liveIntervals = new Set<number>();
-  const browserFetch = options.browserFetch;
+  let inflight = 0;
+  const waiters = new Set<() => void>();
+  const finishWork = () => {
+    if (--inflight === 0) for (const resume of waiters) resume();
+  };
+  const opaqueOrigin = csp?.allowsSandbox("allow-same-origin") === false;
+  const classicScriptMuted = (url: string | null, node: DomNode | undefined): boolean => {
+    if (url === null || !node?.attrs?.get("src")) return false;
+    const crossOrigin = node.attrs.get("crossorigin");
+    if (crossOrigin !== undefined) return false;
+    const muted = options.scriptMutedErrors?.(url);
+    if (muted !== undefined) return muted;
+    const script = new URL(url, session.baseUrl);
+    return (script.protocol === "http:" || script.protocol === "https:") &&
+      (opaqueOrigin || script.origin !== new URL(session.requestUrl).origin);
+  };
+  const resourceTiming = options.resourceTiming ?? new ResourceTimingTimeline();
+  const defaultNetwork = options.browserFetch === undefined && fetchFn === defaultFetch
+    ? createBrowserNetworkStack() : undefined;
+  const hsts = options.hsts ?? defaultNetwork?.hsts;
+  const browserFetch = options.browserFetch ?? (defaultNetwork === undefined
+    ? undefined
+    : networkStackToBrowserFetch(defaultNetwork, session.requestUrl, session.isolation.coep, undefined, opaqueOrigin, options.addressSpace, resourceTiming.report));
 
   const resolveFetchUrl = (input: unknown): string => {
     const raw = String(input);
     try {
-      return new URL(raw, session.url).href;
+      return new URL(raw, session.baseUrl).href;
     } catch {
       return raw;
     }
@@ -2167,15 +3030,15 @@ async function runScriptsOnSessionRealInner(
   // credentials/referrerPolicy), forbidden methods, and abort handling all
   // live there; this runner only supplies the transport core. Responses are
   // real guest `Response` instances (clone/bodyUsed/body stream work).
-  const fetchApi = makeFetchApi(session.url);
+  const fetchApi = makeFetchApi(session.requestUrl, () => session.baseUrl);
   // Bound to the realm's TypeError after vm context creation so fetch
   // rejections pass guest `instanceof TypeError` checks.
   let realmTypeError: typeof TypeError | undefined;
-  const fetchCore = async (req: NormalizedRequest): Promise<RawFetchResult> => {
+  const fetchCore = async (req: NormalizedRequest, initiatorType?: string): Promise<RawFetchResult> => {
     // RFC 0027: `connect-src` — a refused URL rejects the fetch promise with
     // a TypeError (Fetch §5.6's "network error" path); mixed-content upgrade
     // applies first. `blockedUrl` in the violation records the ORIGINAL URL.
-    let url = req.url;
+    let url = hsts?.upgradeUrl(req.url) ?? req.url;
     if (csp !== null) {
       const gated = csp.gateSubresourceUrl(url);
       const refused = gated.blocked || !csp.check("connect", gated.url).allowed;
@@ -2189,27 +3052,15 @@ async function runScriptsOnSessionRealInner(
     // RFC 0029: baseline mixed content — an http target from a secure
     // document rejects (fetch lands on destination "empty": blockable).
     // The stack-backed browserFetch path repeats this check in the stack.
-    const mixed = mixedContentVerdict(url, session.url, "empty", req.mode);
+    const mixed = mixedContentVerdict(url, session.requestUrl, "empty", req.mode);
     if (mixed.action === "block") {
       throw new TypeError(
         `Mixed Content: fetch of insecure URL '${url}' from secure context '${session.url}' was blocked`,
       );
     }
     if (mixed.action === "upgrade") url = mixed.url;
-    // RFC 0028: `mode:"same-origin"` is a pure client-side check — it rejects
-    // cross-origin fetches regardless of transport. `no-cors` semantics on
-    // the VIRTUAL path produce an opaque response (the real stack also does
-    // ACAO enforcement + preflights; a Map transport has no server headers,
-    // so cors-mode requests stay permissive here — a documented bound).
-    const sameOriginFail = (() => {
-      if (req.mode !== "same-origin") return false;
-      try {
-        return new URL(url).origin !== new URL(session.url).origin;
-      } catch {
-        return false;
-      }
-    })();
-    if (sameOriginFail) {
+    const origin = virtualCorsOrigin(url, session.requestUrl, opaqueOrigin);
+    if (req.mode === "same-origin" && origin !== undefined) {
       // Realm TypeError — guest `instanceof TypeError` holds.
       throw new (realmTypeError ?? TypeError)(
         `Failed to fetch: request mode "same-origin" cannot fetch cross-origin URL '${url}'`,
@@ -2225,22 +3076,21 @@ async function runScriptsOnSessionRealInner(
         signal: req.signal,
         mode: req.mode,
         credentials: req.credentials,
+        cache: req.cache,
+        redirect: req.redirect,
+        integrity: req.integrity,
+        referrer: req.referrer,
         referrerPolicy: req.referrerPolicy,
-      });
-      return adaptResponseLike(res, url);
+      }, initiatorType);
+      const raw = await adaptResponseLike(res, url);
+      const responseOrigin = origin ?? virtualCorsOrigin(raw.url || url, session.requestUrl, opaqueOrigin);
+      return req.mode === "cors" && responseOrigin !== undefined && raw.type !== "cors" && raw.type !== "opaqueredirect"
+        ? filterVirtualCors(raw, responseOrigin, req.credentials === "include") : raw;
     }
+    if (req.mode === "cors" && origin !== undefined) checkVirtualPreflight(req, origin, undefined);
     const bytes = await fetchFn(url);
-    if (req.mode === "no-cors") {
-      // Opaque filtered response — the bytes went over the (virtual) wire;
-      // guest script just can't READ them.
-      return {
-        status: 0,
-        url: "",
-        headers: {},
-        body: new Uint8Array(0),
-        type: "opaque",
-      };
-    }
+    // no-cors filtering happens in makeFetch (opaque filtered response). The
+    // bytes still travel; script is not given status, headers, URL, or body.
     const ok = bytes !== undefined;
     const body = ok ? bytes : new Uint8Array();
     const text = ok ? decoder.decode(bytes) : "";
@@ -2260,58 +3110,61 @@ async function runScriptsOnSessionRealInner(
           : url.includes(".css")
             ? "text/css; charset=utf-8"
             : "text/html; charset=utf-8";
-    return {
+    const raw: RawFetchResult = {
       status: ok ? 200 : 404,
       url,
       headers: { "content-type": contentType, "content-length": String(body.byteLength) },
       body,
     };
+    return req.mode === "cors" && origin !== undefined
+      ? filterVirtualCors(raw, origin, req.credentials === "include") : raw;
   };
-  const guestFetch = fetchApi.makeFetch(fetchCore);
-  const fetchImpl = (input: unknown, init?: unknown): Promise<object> => {
-    // In-flight tracking (the flush loop waits for network work to settle):
-    // the entry is removed when the fetch resolves OR rejects — never left
-    // behind, matching the previous job-tracking semantics.
-    const work = guestFetch(input, init) as Promise<object>;
-    const tracked = work.then(
-      () => {
-        inflight.delete(tracked);
-      },
-      () => {
-        inflight.delete(tracked);
-      },
-    );
-    inflight.add(tracked);
+  const guestFetch = fetchApi.makeFetch(fetchCore, opaqueOrigin);
+  const xhrFetch = fetchApi.makeFetch((req) => fetchCore(req, "xmlhttprequest"), opaqueOrigin);
+  const workerFetch = fetchApi.makeFetch((req) => fetchCore(req, "worker"), opaqueOrigin);
+  const trackWork = <T>(work: Promise<T>): Promise<T> => {
+    inflight++;
+    void work.then(finishWork, finishWork);
     return work;
   };
+  const fetchImpl = (input: unknown, init?: unknown): Promise<object> =>
+    trackWork(guestFetch(input, init) as Promise<object>);
 
-  const sandbox: Record<string, unknown> = {
+  const fetchInWorker: WorkerFetchBroker = async (url, init) => {
+    const res = await trackWork(workerFetch(url, {
+      method: init.method,
+      headers: init.headers !== undefined ? Object.fromEntries(init.headers) : undefined,
+      body: init.body ?? undefined,
+      credentials: init.credentials,
+      mode: init.mode,
+      redirect: init.redirect,
+    }));
+    return toWorkerFetchResultAsync(await adaptResponseLike(res, url));
+  };
+
+  const context = vm.createContext(vm.constants?.DONT_CONTEXTIFY ?? {});
+  const sandbox: Record<string, unknown> = Object.assign(context, {
     document,
     ...domGlobals,
-    setTimeout: (fn: unknown, delay: unknown) =>
-      typeof fn === "function" ? loop.setTimeout(fn as () => void, Number(delay) || 0) : 0,
-    clearTimeout: (id: unknown) => loop.clearTimeout(Number(id)),
-    setInterval: (fn: unknown, delay: unknown) => {
-      if (typeof fn !== "function") return 0;
-      const handle = setInterval(() => {
-        try {
-          (fn as () => void)();
-        } catch {
-          // Guest/page code may throw here; swallowed by design.
-        }
-      }, Number(delay) || 0);
-      if (options.keepAlive === true) handle.unref?.();
-      const id = handle as unknown as number;
-      liveIntervals.add(id);
-      return id;
-    },
-    clearInterval: (id: unknown) => {
-      const n = Number(id);
-      liveIntervals.delete(n);
-      clearInterval(n);
-    },
+    ...windowTimers(loop, () => window),
     queueMicrotask: (fn: unknown) => {
-      if (typeof fn === "function") loop.microtask(fn as () => void);
+      if (typeof fn !== "function") {
+        throw new (realmTypeError ?? TypeError)("queueMicrotask requires a callback");
+      }
+      loop.microtask(() => {
+        try {
+          Reflect.apply(fn, undefined, []);
+        } catch (cause) {
+          const event = new ErrorEvent("error", { cancelable: true, error: cause, message: String(cause) });
+          event._setTarget(window);
+          event._setCurrentTarget(window);
+          try {
+            if (dispatchLoadEvent(event)) throw cause;
+          } finally {
+            event._setCurrentTarget(null);
+          }
+        }
+      });
     },
     requestAnimationFrame: (fn: unknown) =>
       typeof fn === "function" ? loop.requestAnimationFrame(fn as (t: number) => void) : 0,
@@ -2322,19 +3175,29 @@ async function runScriptsOnSessionRealInner(
     // `worker-src` gates the spawn, inbound messages are loop tasks.
     Worker: makeWorkerCtor({
       loop,
-      documentUrl: session.url,
+      resolveBlob: (url) => workerBlobBytes(objectUrls, url),
+      documentUrl: session.requestUrl,
+      baseUrl: () => session.baseUrl,
+      sandbox: () => sandbox,
+      typeError: (message) => new (realmTypeError ?? TypeError)(message),
       fetchWorkerSource:
         options.fetchWorkerSource ?? ((u) => Promise.resolve(fetchFn(u))),
       csp,
       registerWorker: (dispose) => liveWorkers.add(dispose),
+      webSocket,
+      registerWebSocketHistory: (disconnect) => workerSocketHistory.add(disconnect),
+      fetchInWorker,
+      fontResource: (url) => trackWork(session.fontResource(url, csp)),
     }),
     // RFC 0042: `new SharedWorker(url)` — shared realm per (url,name); the
     // stack-bound registry makes navigations/iframes share workers.
     SharedWorker: makeSharedWorkerCtor({
       loop,
       documentUrl: session.url,
-      fetchWorkerSource:
-        options.fetchWorkerSource ?? ((u) => Promise.resolve(fetchFn(u))),
+      fetchInWorker,
+      webSocket,
+      fetchWorkerSource: async (u, entry) => options.fetchWorkerSource === undefined
+        ? fetchFn(u) : workerScriptBytes(await options.fetchWorkerSource(u, entry)),
       ...(options.fetchSharedWorkerSource !== undefined
         ? { fetchSharedWorkerSource: options.fetchSharedWorkerSource }
         : {}),
@@ -2342,10 +3205,12 @@ async function runScriptsOnSessionRealInner(
       registry: options.sharedWorkerRegistry ?? new SharedWorkerRegistry(),
       registerWorker: (dispose) => liveWorkers.add(dispose),
     }),
-  };
+  });
   installBrowserGlobals(
+    loop,
     sandbox,
-    session.url,
+    session,
+    options.viewport,
     undefined,
     options.sessionHost,
     options.storage,
@@ -2355,45 +3220,48 @@ async function runScriptsOnSessionRealInner(
       ? [createServiceWorkerContainer({
           registry: options.serviceWorkerRegistry,
           pageUrl: session.url,
-          postTask: (fn) => loop.setTimeout(fn, 0),
+          ...(options.addressSpace !== undefined ? { initiatorAddressSpace: options.addressSpace } : {}),
+          postTask: (fn) => loop.postMessageTask(fn),
+          typeError: (message) => new (realmTypeError ?? TypeError)(message),
         })]
       : []),
   );
+  installDocumentObjectUrls(sandbox, objectUrls, session.requestUrl, csp?.allowsSandbox("allow-same-origin") === false);
+  const stopCspEvents = dispatchCspViolations(csp, loop, document);
+  options.media?.installEncryptedMedia(sandbox, session.url);
+  loop.taskTimeline = resourceTiming;
+  installResourceTiming(sandbox, resourceTiming, session.url);
   // document.location must be the SAME object as window.location (HTML §7.3);
   // hand the document getter the installed location after globals exist.
   locationBox.current = sandbox["location"];
-  installXMLHttpRequest(
-    sandbox,
-    (sandbox["fetch"] as (input: unknown, init?: unknown) => Promise<object>),
-    session.url,
-  );
+  installWindowScrollOffsets(sandbox, domGlobals);
+  installXMLHttpRequest(sandbox, (input, init) => trackWork(xhrFetch(input, init)), () => session.baseUrl);
 
   let error: string | null = null;
-  const context = vm.createContext(sandbox);
+  const window = bindMessageRealm(sandbox, context);
+  bindStorageRealm(sandbox, context, window);
+  if (csp?.allowsSandbox("allow-same-origin") === false) installOpaqueOriginGlobals(context);
+  const stopNamedProperties = installNamedProperties(context);
+  const stopBodyWindowHandlers = installBodyWindowHandlers(sandbox);
+  const dispatchLoadEvent = sandbox["dispatchEvent"] as (event: unknown) => boolean;
+  const closePromiseRealm = registerPromiseRealm(context, sandbox, task => {
+    if (!disposed) loop.setTimeout(task, 0);
+  });
   // Bind realm error intrinsics (same rationale as the virtual runner).
   {
-    const errs = vm.runInContext(
-      "({ TypeError, RangeError, ArrayBuffer, EvalError, DOMException: typeof DOMException !== \"undefined\" ? DOMException : null })",
-      context,
-    ) as { TypeError: typeof TypeError; RangeError: typeof RangeError; ArrayBuffer: typeof ArrayBuffer; EvalError: typeof EvalError; DOMException: typeof DOMException | null };
+    const errs = errorIntrinsics(context);
     const de = errs.DOMException ?? DOMException;
     fetchApi.bindRealmErrors({ ...errs, DOMException: de });
     sandbox["DOMException"] = de;
     realmTypeError = errs.TypeError;
-    bindWsRealm({ ArrayBuffer: errs.ArrayBuffer, TypeError: errs.TypeError });
+    bindWsRealm(errs);
     // RFC 0027: `unsafe-eval` — with an enforcing script-src/default-src that
     // lacks the keyword, the realm's `eval`/`Function` globals become throwing
     // stubs (the VM's own eval machinery is unaffected; guest code sees
     // EvalError like a real CSP-blocked eval).
     if (csp !== null && !csp.allowsEval) {
       const blockedEval = (): never => {
-        csp.violations.push({
-          directive: "script-src",
-          effectiveDirective: "script-src",
-          blockedUrl: "eval",
-          documentUrl: csp.documentUrl,
-          disposition: "enforce",
-        });
+        csp.recordBlockedEval();
         throw new errs.EvalError(
           "Refused to evaluate a string as JavaScript because 'unsafe-eval' is not an allowed source of script",
         );
@@ -2408,8 +3276,32 @@ async function runScriptsOnSessionRealInner(
   // `window.open(url,'_self')` must return the realm's OWN WindowProxy — the
   // contextified global — not a host-side wrapper (identity breaks across
   // the vm boundary otherwise).
+  const disposeRuntime = (): void => {
+    if (disposed) return;
+    disposed = true;
+    finishDocumentStartup();
+    wakeParser();
+    for (const resume of waiters) resume();
+    disposeMessageRealm(sandbox);
+    disconnectDocumentStorage(sandbox);
+    stopCspEvents();
+    stopNamedProperties();
+    stopBodyWindowHandlers();
+    loop.clearIntervals();
+    closePromiseRealm();
+    for (const dispose of [...liveWorkers]) dispose();
+    liveWorkers.clear();
+    workerSocketHistory.clear();
+    objectUrls.clear();
+    disposeDocumentResources();
+  };
+  const loadSignal = options.documentLoadSignal;
+  const finishDocumentStartup = (): void => loadSignal?.removeEventListener("abort", disposeRuntime);
+  if (loadSignal?.aborted) disposeRuntime();
+  else loadSignal?.addEventListener("abort", disposeRuntime, { once: true });
   if (options.sessionHost !== undefined) {
-    options.sessionHost.selfWindow = vm.runInContext("this", context);
+    options.sessionHost.selfWindow = window;
+    options.sessionHost.publishWindow?.(session, window, sandbox, disposeRuntime, elementFor);
   }
   // First error wins; include a short stack like the ESM runner so page
   // failures are diagnosable without a debugger.
@@ -2423,7 +3315,30 @@ async function runScriptsOnSessionRealInner(
   // directly. Each inserted script element runs at most once; evaluation is
   // scheduled as a microtask-adjacent task so chunk code registers modules
   // before the next timer fires. currentScript points at the executing node.
+  let modules: ReturnType<typeof moduleGraph> | undefined;
+  const graph = () => modules ??= moduleGraph(context, options.fetchModule ?? fetchFn, csp,
+    () => !disposed && !loadSignal?.aborted, options.sessionHost ? session : undefined);
+  const executeClassic = (source: string, filename: string, external: boolean): void => {
+    const base = external && URL.canParse(filename, session.baseUrl) ? new URL(filename, session.baseUrl).href : session.baseUrl;
+    vm.runInContext(source, context, {
+      timeout: 2000, filename,
+      importModuleDynamically: specifier => trackWork(graph().importFrom(specifier, base)),
+    });
+  };
   const executedDynamicScripts = new Set<NodeId>();
+  for (const id of options.scriptNodeIds ?? []) if (id !== null) executedDynamicScripts.add(id);
+  // CSP3 'strict-dynamic': scripts allowed through a nonce (or through trust
+  // propagation) may create further scripts without a nonce. Trust is keyed by
+  // the executing <script> node, which the currentScript box names.
+  const trustedScripts = new Set<NodeId>();
+  const createdByTrustedScript = (): boolean => {
+    if (csp === null) return false;
+    const creator = box.current;
+    if (creator === null) return false;
+    if (trustedScripts.has(creator)) return true;
+    const creatorNode = session.dom.nodes.get(creator);
+    return csp.nonceAllowsScript(creatorNode?.attrs?.get("nonce") ?? undefined);
+  };
   const inlineScriptText = (nodeId: NodeId): string => {
     const node = session.dom.nodes.get(nodeId);
     if (node === undefined) return "";
@@ -2432,28 +3347,67 @@ async function runScriptsOnSessionRealInner(
     for (const child of node.children) out += inlineScriptText(child);
     return out;
   };
-  dynamicScriptEvaluator = (nodeId: NodeId): void => {
-    if (executedDynamicScripts.has(nodeId)) return;
-    executedDynamicScripts.add(nodeId);
+  writtenScriptEvaluator = (nodeId: NodeId, parser?: ParserScriptTask): void | Promise<void> => {
+    if (disposed || loadSignal?.aborted || executedDynamicScripts.has(nodeId)) return;
     const node = session.dom.nodes.get(nodeId);
     if (node === undefined || node.kind !== "element") return;
-    const type = node.attrs?.get("type");
-    if (type !== undefined && type !== "" && !/javascript|ecmascript/i.test(type)) return;
+    if (parser !== undefined) {
+      for (let parent = node.parent; parent !== null;) {
+        const ancestor = session.dom.nodes.get(parent);
+        if (ancestor?.tag === "template") return;
+        parent = ancestor?.parent ?? null;
+      }
+    }
+    const type = node.attrs?.get("type")?.trim().toLowerCase();
+    const module = type === "module";
+    if (!module && (type && !/javascript|ecmascript/.test(type) || node.attrs?.has("nomodule"))) return;
     const src = node.attrs?.get("src")?.trim();
+    if (src === undefined && !inlineScriptText(nodeId).trim()) return;
+    executedDynamicScripts.add(nodeId);
+    if (src === "") {
+      loop.queueDomTask(() => fireScriptElementEvent(nodeId, "error"));
+      return;
+    }
+    const trustedByCreator = parser === undefined && createdByTrustedScript();
+    const nonce = node.attrs?.get("nonce");
+    const moduleEvent = (event: "load" | "error") => {
+      if (!disposed) loop.queueDomTask(() => {
+        if (!disposed && !loadSignal?.aborted && parser?.active() !== false) fireScriptElementEvent(nodeId, event);
+      });
+    };
     const evaluate = (code: string, label: string): void => {
-      loop.microtask(() => {
+      if (disposed) return;
+      if (module) {
+        const run = async () => {
+          const loader = graph();
+          const entry = src === undefined ? loader.compile(session.baseUrl, code) : await loader.moduleFor(label, code);
+          await loader.execute(entry);
+        };
+        void trackWork(run().then(() => moduleEvent("load"), () => moduleEvent("error")));
+        return;
+      }
+      const task = (): void => {
+        if (parser !== undefined && (!parser.active() || !session.isDocumentAttached(nodeId))) return;
+        const priorScript = box.current;
+        const priorIgnore = ignoreDestructiveWrite;
+        ignoreDestructiveWrite = src !== undefined && src !== "";
         box.current = nodeId;
         try {
-          vm.runInContext(code, context, { timeout: 2000, filename: label });
+          withMutedScriptErrors(classicScriptMuted(src === undefined || src === "" ? null : label, node),
+            () => executeClassic(code, label, src !== undefined));
           // script executed → `load` fires on the element (webpack loaders
           // resolve their chunk promise from this event)
           fireScriptElementEvent(nodeId, "load");
         } catch (e) {
           if (error === null) error = formatError(e);
           fireScriptElementEvent(nodeId, "error");
+        } finally {
+          box.current = priorScript;
+          ignoreDestructiveWrite = priorIgnore;
         }
-        box.current = null;
-      });
+      };
+      if (parser === undefined) loop.microtask(task);
+      else parser.execute(task);
     };
     if (src !== undefined && src !== "") {
       let href = resolveFetchUrl(src);
@@ -2461,31 +3415,63 @@ async function runScriptsOnSessionRealInner(
       // network error (element fires `error`, the loader pattern still works).
       if (csp !== null) {
         const gated = csp.gateSubresourceUrl(href);
-        // `<script src>` injection is a script-src-ELEM fetch.
-        if (gated.blocked || !csp.check("script", gated.url, "elem").allowed) {
+        // `<script src>` injection is a script-src-ELEM fetch. A nonced
+        // element (or one created by a trusted script under 'strict-dynamic')
+        // may load even when host sources are ignored.
+        if (
+          gated.blocked ||
+          !csp.check("script", gated.url, "elem", { nonce, trusted: trustedByCreator }).allowed
+        ) {
           fireScriptElementEvent(nodeId, "error");
           return;
         }
+        trustedScripts.add(nodeId);
         href = gated.url;
       }
-      void (async (): Promise<void> => {
+      const load = trackWork((async (): Promise<void> => {
         try {
-          let code: string | null = null;
-          if (browserFetch !== undefined) {
-            const response = await browserFetch(href);
-            code = response.ok ? await response.text() : null;
-          } else {
-            const response = await fetch(href);
-            code = response.ok ? await response.text() : null;
+          const integrity = node.attrs?.get("integrity")?.trim();
+          const crossOrigin = node.attrs?.get("crossorigin") ?? (module ? "anonymous" : undefined);
+          const referrerPolicy = node.attrs?.get("referrerpolicy");
+          const fetchCode = async (): Promise<string> => {
+            if (disposed || loadSignal?.aborted) throw new Error("Inactive document");
+            let bytes: Uint8Array | undefined;
+            if (options.fetchDynamicScript) {
+              bytes = await options.fetchDynamicScript(href, {
+                ...(crossOrigin !== undefined ? { crossOrigin } : {}),
+                ...(referrerPolicy !== undefined ? { referrerPolicy } : {}),
+              });
+            } else if (module) {
+              bytes = await (options.fetchModule ?? fetchFn)(href);
+            } else if (browserFetch) {
+              const response = await browserFetch(href);
+              if (!response.ok) throw new Error("Script unavailable");
+              if (!integrity) return response.text();
+              bytes = new Uint8Array(await response.arrayBuffer());
+            } else {
+              bytes = await fetchFn(href);
+            }
+            if (!bytes || integrity && !integrityMatches(bytes, integrity)) throw new Error("Script unavailable");
+            return decoder.decode(bytes);
+          };
+          if (module && !integrity && parser === undefined) {
+            const loader = graph();
+            const entry = await loader.moduleFor(href, fetchCode);
+            await loader.execute(entry);
+            moduleEvent("load");
+            return;
           }
-          if (code !== null) evaluate(code, href);
-          else fireScriptElementEvent(nodeId, "error");
+          const code = await fetchCode();
+          if (disposed || loadSignal?.aborted || parser !== undefined && !parser.active()) return;
+          evaluate(code, href);
         } catch {
           // network failure: report `error` on the element (the page's loader
           // listens for it) and let the script simply never run.
-          fireScriptElementEvent(nodeId, "error");
+          if (module) moduleEvent("error");
+          else if (!disposed && !loadSignal?.aborted && parser?.active() !== false) fireScriptElementEvent(nodeId, "error");
         }
-      })();
+      })());
+      if (parser !== undefined) return load;
     } else {
       const inline = inlineScriptText(nodeId);
       // RFC 0027: `script-src-elem`/`script-src` gates injected inline bodies —
@@ -2495,73 +3481,170 @@ async function runScriptsOnSessionRealInner(
         if (csp !== null &&
           !csp.checkInline(
             "script",
-            { nonce: node.attrs?.get("nonce"), text: inline.trim() },
+            { nonce: node.attrs?.get("nonce"), text: inline.trim(), trusted: trustedByCreator },
             "elem",
           ).allowed) {
           fireScriptElementEvent(nodeId, "error");
           return;
         }
+        if (csp !== null) trustedScripts.add(nodeId);
         evaluate(inline, "inline-dynamic");
       }
     }
   };
+  dynamicScriptEvaluator = (nodeId) => { void writtenScriptEvaluator?.(nodeId); };
   loop.onUncaught((e) => {
     if (error === null) error = formatError(e);
   });
   loopErrorSink = (e: unknown): void => {
     if (error === null) error = formatError(e);
   };
-  const box = options.currentScriptBox ?? { current: null as import("@browser-engine/ir").NodeId | null };
+  let documentLoadingComplete = false;
+  let windowLoadRequested = false;
+  let windowLoadDelivered = false;
+  const queueWindowLoad = (): boolean => {
+    if (!windowLoadRequested || stylesheetJobs.size > 0 || hasPendingEagerImages()) return false;
+    windowLoadRequested = false;
+    loop.queueDomTask(() => {
+      if (stylesheetJobs.size === 0 && !hasPendingEagerImages()) {
+        windowLoadDelivered = true;
+        fireWindowLoad(window, dispatchLoadEvent);
+      } else {
+        windowLoadRequested = true;
+      }
+    });
+    return true;
+  };
+  const requestWindowLoad = (): void => {
+    windowLoadRequested = true;
+    queueWindowLoad();
+  };
+  await options.observeStylesheetLoads?.(dispatchElementEvent, (job) => {
+    let release = (): void => {};
+    const cancelled = new Promise<undefined>((resolve) => { release = () => resolve(undefined); });
+    const cancel = (): void => {
+      stylesheetJobs.delete(cancel);
+      release();
+      queueWindowLoad();
+      checkFontReadiness();
+    };
+    stylesheetJobs.add(cancel);
+    const scheduled = Promise.race([job, cancelled]).then((complete) => {
+      if (complete === undefined || !stylesheetJobs.has(cancel)) return;
+      loop.queueDomTask(() => {
+        if (!stylesheetJobs.delete(cancel)) return;
+        try {
+          complete();
+        } finally {
+          queueWindowLoad();
+          checkFontReadiness();
+        }
+      });
+    });
+    if (!windowLoadDelivered) void trackWork(scheduled);
+    else void scheduled;
+    return cancel;
+  });
+  let scriptsFailed = 0;
+  const notifyScript = (script: NodeId | null, type: "load" | "error"): void => {
+    if (disposed || script === null) return;
+    try {
+      fireScriptElementEvent(script, type);
+    } catch (error) {
+      loopErrorSink?.(error);
+    }
+  };
   for (let i = 0; i < sources.length; i += 1) {
-    const source = sources[i] ?? "";
-    if (source.trim() === "") continue;
-    box.current = options.scriptNodeIds?.[i] ?? null;
+    if (disposed) break;
+    const script = options.scriptNodeIds?.[i] ?? null;
+    const node = script === null ? undefined : session.dom.nodes.get(script);
+    const deferred = options.scriptUrls?.[i] != null && (node?.attrs?.has("defer") || node?.attrs?.has("async"));
+    if (deferred) advanceParserToggles(null);
+    else if (script !== null) advanceParserToggles(script);
+    const input = sources[i] ?? "";
+    const prepared = typeof input === "function" ? input() : input;
+    const source = typeof prepared === "string" || prepared === null ? prepared : await waitForDocumentWork(prepared) ?? null;
+    if (disposed) break;
+    const isExternal = options.scriptUrls?.[i] != null;
+    if (source === null || source.trim() === "") {
+      if (isExternal) notifyScript(script, source === null ? "error" : "load");
+      continue;
+    }
+    box.current = script;
+    if (deferred) {
+      ignoreDestructiveWrite = true;
+    } else {
+      parserScript = box.current;
+    }
+    // Seed 'strict-dynamic' trust for nonced static scripts (usually the
+    // inline bootstrap that then injects the app's chunks).
+    if (csp !== null && box.current !== null) {
+      const nonce = session.dom.nodes.get(box.current)?.attrs?.get("nonce");
+      if (csp.nonceAllowsScript(nonce)) trustedScripts.add(box.current);
+    }
+    const filename = options.scriptUrls?.[i] ?? `inline-script-${i}.js`;
     try {
       // Per-source filename: guest stack frames must identify WHICH script
       // failed (inline sources are labeled by index, externals by URL when
       // the host provided scriptUrls).
-      const filename = options.scriptUrls?.[i] ?? `inline-script-${i}.js`;
-      vm.runInContext(source, context, { timeout: 2000, filename });
+      withMutedScriptErrors(classicScriptMuted(isExternal ? filename : null, node),
+        () => executeClassic(source, filename, isExternal));
     } catch (e) {
-      if (error === null) error = formatError(e);
+      scriptsFailed += 1;
+      if (error === null) error = `${filename}: ${formatError(e)}`;
+    } finally {
+      await microtaskCheckpoint();
+      if (parserScript !== null) finishParserInsertion(parserScript);
+      parserScript = null;
+      box.current = null;
+      ignoreDestructiveWrite = false;
     }
+    if (isExternal) notifyScript(script, "load");
   }
   box.current = null;
+  advanceParserToggles(null);
+  const waitForChildFrames = options.deferWindowLoad?.() === true;
   // HTML end-of-parsing lifecycle: DOMContentLoaded at the document, then
   // `load` at the window. SPAs commonly defer hydration until these fire.
   // Callback errors report through the loop's uncaught handler like any task.
-  loop.microtask(() => fireDocumentLifecycleEvents());
-  loop.microtask(() => {
-    const winDispatch = sandbox["dispatchEvent"];
-    if (typeof winDispatch === "function") {
-      (winDispatch as (event: unknown) => boolean)({ type: "load" });
-    }
-    const onLoad = sandbox["onload"];
-    if (typeof onLoad === "function") (onLoad as () => void)();
-  });
-  const flushAsync = async (maxMs = 500): Promise<void> => {
-    loop.drain();
+  const queueDocumentEvents = (): void => {
+    if (documentLoadingComplete || disposed) return;
+    documentLoadingComplete = true;
+    loop.microtask(() => {
+      fireDocumentLifecycleEvents();
+      if (!waitForChildFrames) void trackWork(microtaskCheckpoint().then(requestWindowLoad));
+    });
+  };
+  if (options.deferDocumentEvents !== true) queueDocumentEvents();
+  const flushAsync = async (maxMs = 500, maxFrames = 1000, afterDrain = false): Promise<void> => {
+    if (disposed) return;
+    const queued = queueWindowLoad();
+    if (options.keepAlive === true && maxFrames === 0 &&
+        (maxMs <= 0 || afterDrain && !queued && inflight === 0)) return;
+    const deadline = performance.now() + Math.max(0, maxMs);
+    const drain = async () => {
+      await drainTasks(100000, maxFrames, deadline);
+      if (queueWindowLoad()) await drainTasks(100000, 0, deadline);
+    };
+    await drain();
+    if (maxMs <= 0 && options.keepAlive === true) return;
     let rounds = 0;
-    const deadline = Date.now() + Math.max(0, maxMs);
-    while (inflight.size > 0 && rounds < 24 && Date.now() < deadline) {
-      const wait = Promise.allSettled([...inflight]);
-      const timeout = new Promise<void>((resolve) => {
-        setTimeout(resolve, Math.min(50, Math.max(0, deadline - Date.now())));
+    while (!disposed && inflight > 0 && rounds < 24 && performance.now() < deadline) {
+      await new Promise<void>((resolve) => {
+        const resume = () => {
+          waiters.delete(resume);
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(resume, Math.min(50, Math.max(0, deadline - performance.now())));
+        waiters.add(resume);
       });
-      await Promise.race([wait, timeout]);
-      loop.drain();
+      await drain();
       rounds += 1;
     }
-    inflight.clear();
-    loop.drain();
-    // Guest fetch chains run on REAL promise microtasks (host queue); a guest
-    // reaction may hop through our loop thenables, so yield a full macrotask
-    // turn (which runs ALL chained host microtasks) before the final drain.
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    loop.drain();
-    if (options.keepAlive !== true) {
-      for (const id of liveIntervals) clearInterval(id);
-      liveIntervals.clear();
+    if (options.keepAlive !== true || maxFrames > 0) await drain();
+    if (options.keepAlive !== true && documentLoadingComplete) {
+      loop.clearIntervals();
     }
   };
 
@@ -2576,20 +3659,50 @@ async function runScriptsOnSessionRealInner(
     timers: loop.timerCount,
     frames: loop.frameCount,
     mutations: mutations(),
-    error,
+    get error() { return error; },
+    get disposed() { return disposed; },
+    finishDocumentStartup,
+    waitForDocumentWork,
+    scriptsFailed,
     sandbox,
     context,
+    window,
     getMutations: mutations,
-    drain: () => loop.drain(),
-    flushAsync,
-    disposeWorkers: () => {
-      for (const dispose of [...liveWorkers]) dispose();
-      liveWorkers.clear();
+    drain: (deadline = Infinity) => drainTasks(100000, 1, deadline),
+    setHidden(hidden) {
+      if (disposed) return;
+      loop.setHidden(hidden);
+      runInDocument(scriptDocument, () => setHidden(hidden));
     },
+    nextTaskAt: () => loop.nextTaskAt(),
+    ordinaryTaskDelay: () => loop.ordinaryTaskDelay(),
+    frameInProgress: () => loop.frameInProgress(),
+    flushAsync,
+    flushInput: () => drainTasks(1000, 0, performance.now() + 4),
+    ...(options.deferDocumentEvents === true ? { completeDocumentLoading: async () => {
+      queueDocumentEvents();
+      await flushAsync();
+    } } : {}),
+    ...(waitForChildFrames ? { completeWindowLoading: async () => {
+      requestWindowLoad();
+      await flushAsync();
+    } } : {}),
+    publishDocumentScrollRange,
+    updateDocumentScroll,
+    scrollState,
+    replaceText,
+    publishImage,
+    publishImageFailure,
+    observeImageRequest,
+    disconnectWebSocketsForHistory: () => {
+      disconnectWebSocketsForHistory();
+      for (const disconnect of workerSocketHistory) disconnect();
+    },
+    disposeWorkers: disposeRuntime,
     canvasBitmaps,
-    clickElement: (nodeId) => {
+    clickElement: (nodeId, init) => {
       try {
-        clickElement(nodeId);
+        clickElement(nodeId, init);
       } catch {
         // Guest activation code may throw here; swallowed by design.
       }
@@ -2603,11 +3716,25 @@ async function runScriptsOnSessionRealInner(
     },
     ui: {
       pointerMove: (nodeId, init) => { try { ui.pointerMove(nodeId, init); } catch { /* guest listeners */ } },
+      pointerButton: (nodeId, phase, init) => {
+        try { ui.pointerButton(nodeId, phase, init); } catch { return; }
+      },
+      wheel: ui.wheel,
+      clipboard: ui.clipboard,
+      finishCut: ui.finishCut,
+      pointerBoundary: ui.pointerBoundary,
       click: (nodeId, init) => { try { ui.click(nodeId, init); } catch { /* guest listeners */ } },
       contextMenu: (nodeId, init) => { try { ui.contextMenu(nodeId, init); } catch { /* guest listeners */ } },
       dblClick: (nodeId, init) => { try { ui.dblClick(nodeId, init); } catch { /* guest listeners */ } },
-      key: (detail) => { try { ui.key(detail); } catch { /* guest listeners */ } },
+      selectOption: ui.selectOption,
+      key: (detail, phase, chain) => { try { return ui.key(detail, phase, chain); } catch { return false; } },
+      scrollKey: ui.scrollKey,
       tab: (dir) => { try { ui.tab(dir); } catch { /* guest listeners */ } },
+      compositionStart: () => { try { ui.compositionStart(); } catch { /* guest listeners */ } },
+      compositionUpdate: (data, selection) => { try { ui.compositionUpdate(data, selection); } catch { /* guest listeners */ } },
+      compositionEnd: (data) => { try { ui.compositionEnd(data); } catch { /* guest listeners */ } },
+      insertText: ui.insertText,
+      compositionTargetId: ui.compositionTargetId,
       focusedId: () => ui.focusedId(),
     },
   };
@@ -2621,7 +3748,7 @@ async function runScriptsOnSessionRealInner(
 export function runEventDriven(
   html: string,
   source: string,
-  resources: ReadonlyMap<string, string> = new Map(),
+  resources: ReadonlyMap<string, VirtualResource> = new Map(),
 ): EventDrivenRun {
   return runScriptsOnSession(new FineSession(html), [source], resources);
 }

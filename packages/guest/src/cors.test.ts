@@ -21,6 +21,7 @@ import {
 } from "./index.js";
 
 const PAGE = "https://page.example/app";
+const resolveAddresses = () => Promise.resolve([{ address: "192.0.2.1", family: 4 as const }]);
 const API = "https://api.example/data";
 
 // ---------- unit: safelist + preflight need ----------
@@ -118,6 +119,24 @@ void test("CorsCache: covers method+headers, expires, per-credentials key", () =
   assert.equal(stale.lookup("https://a.example", "https://api.example/x", false, "GET", [], Date.now() + 600_000), false);
 });
 
+void test("credentialed preflight cache entries require exact grants and honor zero max-age", () => {
+  const cache = new CorsCache();
+  const origin = "https://page.example";
+  const url = "https://api.example/data";
+  cache.store(origin, url, true, {
+    "access-control-allow-methods": "PUT, *",
+    "access-control-allow-headers": "x-granted, *",
+  }, 10);
+  assert.equal(cache.lookup(origin, url, true, "PUT", ["x-granted"], 11), true);
+  assert.equal(cache.lookup(origin, url, true, "DELETE", ["x-granted"], 11), false);
+  assert.equal(cache.lookup(origin, url, true, "PUT", ["x-other"], 11), false);
+  cache.store(origin, url, true, {
+    "access-control-allow-methods": "PUT", "access-control-allow-headers": "x-granted",
+    "access-control-max-age": "0",
+  }, 20);
+  assert.equal(cache.lookup(origin, url, true, "PUT", ["x-granted"], 20), false);
+});
+
 void test("crossoriginSettings: absent→null, anonymous→same-origin, use-credentials→include", () => {
   assert.equal(crossoriginSettings(null), null);
   assert.equal(crossoriginSettings(undefined), null);
@@ -171,7 +190,7 @@ async function withStubbedFetch<T>(
   }
 }
 
-const stack = () => createBrowserNetworkStack({ baseUrl: PAGE });
+const stack = () => createBrowserNetworkStack({ resolveAddresses, baseUrl: PAGE });
 
 void test("same-origin GET: no preflight, no CORS gate, full headers visible", async () => {
   const { requests, result } = await withStubbedFetch(
@@ -352,21 +371,111 @@ void test("redirect into a foreign origin without ACAO still fails (per-hop chec
 });
 
 void test("networkStackToBrowserFetch: no-cors → opaque; cors → filtered headers", async () => {
-  let fetch: ReturnType<typeof networkStackToBrowserFetch>;
-  const { result } = await withStubbedFetch(
-    new Map([
+  let fetch!: ReturnType<typeof networkStackToBrowserFetch>;
+  const same = `${PAGE}/mine`;
+  const { result, requests } = await withStubbedFetch(
+    new Map<string, (req: CapturedReq) => { status: number; headers?: Record<string, string>; body?: string }>([
       [API, () => ({ status: 200, body: "x", headers: { "access-control-allow-origin": "*", "x-secret": "s", "x-open": "o", "access-control-expose-headers": "x-open" } })],
+      [same, () => ({ status: 200, body: "SECRET", headers: { "x-secret": "leak", "content-type": "text/plain" } })],
     ]),
     async () => {
       fetch = networkStackToBrowserFetch(stack(), PAGE);
       const corsRes = await fetch(API, { mode: "cors" });
       const opaqueRes = await fetch(API, { mode: "no-cors" });
-      return { corsRes, opaqueRes };
+      const sameRes = await fetch(same, { mode: "no-cors" });
+      return { corsRes, opaqueRes, sameRes };
     },
   );
   assert.equal(result.corsRes.status, 200);
   assert.equal((result.corsRes.headers as { get(n: string): string | null }).get("x-secret"), null, "non-exposed header hidden");
   assert.equal((result.corsRes.headers as { get(n: string): string | null }).get("x-open"), "o", "exposed header visible");
-  assert.equal(result.opaqueRes.status, 0, "opaque response status is 0");
-  assert.equal(result.opaqueRes.ok, false);
+  const opaque = result.opaqueRes as typeof result.opaqueRes & {
+    type: string;
+    url: string;
+    statusText: string;
+    redirected: boolean;
+    body: unknown;
+    bodyUsed: boolean;
+    text: () => Promise<string>;
+    headers: { get(n: string): string | null; set(n: string, v: string): void };
+    clone: () => { type: string; status: number; url: string; body: unknown };
+  };
+  assert.equal(opaque.type, "opaque");
+  assert.equal(opaque.status, 0, "opaque response status is 0");
+  assert.equal(opaque.statusText, "");
+  assert.equal(opaque.ok, false);
+  assert.equal(opaque.url, "");
+  assert.equal(opaque.redirected, false);
+  assert.equal(opaque.body, null);
+  assert.equal(opaque.headers.get("x-secret"), null);
+  assert.equal(await opaque.text(), "");
+  assert.equal(opaque.bodyUsed, false);
+  assert.throws(() => opaque.headers.set("x", "1"), TypeError);
+  const cloned = opaque.clone();
+  assert.equal(cloned.type, "opaque");
+  assert.equal(cloned.status, 0);
+  assert.equal(cloned.url, "");
+  assert.equal(cloned.body, null);
+  const sameRes = result.sameRes as typeof opaque;
+  assert.equal(sameRes.type, "basic");
+  assert.equal(sameRes.status, 200);
+  assert.equal(await sameRes.text(), "SECRET");
+  assert.equal(sameRes.headers.get("x-secret"), "leak");
+  const before = requests.length;
+  await assert.rejects(fetch(API, { mode: "no-cors", redirect: "manual" }), TypeError);
+  assert.equal(requests.length, before, "non-follow no-cors does not touch the wire");
+});
+
+void test("redirected preflight is followed and re-validated at the new target", async () => {
+  const FINAL = "https://cdn.example/final";
+  type Responder = (req: CapturedReq) => { status: number; headers?: Record<string, string>; body?: string };
+  const responders = new Map<string, Responder>([
+    [
+      API,
+      (req: CapturedReq) =>
+        req.method === "OPTIONS"
+          ? { status: 307, headers: { location: FINAL } }
+          : { status: 200, body: "done", headers: { "access-control-allow-origin": "https://page.example" } },
+    ],
+    [
+      FINAL,
+      (req: CapturedReq) =>
+        req.method === "OPTIONS"
+          ? {
+              status: 200,
+              headers: {
+                "access-control-allow-origin": "https://page.example",
+                "access-control-allow-methods": "PUT",
+              },
+            }
+          : { status: 500, body: "" },
+    ],
+  ]);
+  const { requests, result } = await withStubbedFetch(responders, async () => {
+    const s = stack();
+    return s.request({ url: API, method: "PUT", mode: "cors", initiator: PAGE });
+  });
+  assert.equal(result.status, 200);
+  assert.deepEqual(
+    requests.map((r) => `${r.method} ${r.url}`),
+    [`OPTIONS ${API}`, `OPTIONS ${FINAL}`, `PUT ${API}`],
+    "the permission check moves to the redirect target; the actual request stays at the original URL",
+  );
+});
+
+void test("redirected preflight still fails when the target refuses the method", async () => {
+  const FINAL = "https://cdn.example/refuse";
+  type Responder = (req: CapturedReq) => { status: number; headers?: Record<string, string>; body?: string };
+  const responders = new Map<string, Responder>([
+    [API, (req: CapturedReq) => (req.method === "OPTIONS" ? { status: 302, headers: { location: FINAL } } : { status: 200, body: "x" })],
+    [FINAL, () => ({ status: 200, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET" } })],
+  ]);
+  const { requests } = await withStubbedFetch(responders, async () => {
+    const s = stack();
+    await assert.rejects(
+      () => s.request({ url: API, method: "PUT", mode: "cors", initiator: PAGE }),
+      /preflight/i,
+    );
+  });
+  assert.deepEqual(requests.map((r) => r.method), ["OPTIONS", "OPTIONS"], "no actual PUT after the refusal");
 });

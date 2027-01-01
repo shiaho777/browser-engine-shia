@@ -9,6 +9,7 @@ import {
   runWptSubsetManifestDir,
   type WptSubsetManifestRun,
   type WptSubsetManifestRunSummary,
+  type WptSubsetOptions,
 } from "./wpt-manifest.js";
 
 /** Parsed args for `wpt-subsets [manifest-dir] [--wpt-root path] [--json]`. */
@@ -20,7 +21,7 @@ export interface WptSubsetCommandArgs {
 }
 
 /** Parse the `wpt-subsets` command line. */
-export function parseWptSubsetArgs(argv: readonly string[]): WptSubsetCommandArgs {
+export function parseWptSubsetArgs(argv: readonly string[], defaultManifestDir = defaultWptSubsetDir()): WptSubsetCommandArgs {
   let manifestDir: string | undefined;
   let wptRootOverride: string | undefined;
   let json = false;
@@ -52,7 +53,7 @@ export function parseWptSubsetArgs(argv: readonly string[]): WptSubsetCommandArg
   }
 
   const parsed: WptSubsetCommandArgs = {
-    manifestDir: path.resolve(manifestDir ?? defaultWptSubsetDir()),
+    manifestDir: path.resolve(manifestDir ?? defaultManifestDir),
     json,
     trace,
   };
@@ -60,10 +61,14 @@ export function parseWptSubsetArgs(argv: readonly string[]): WptSubsetCommandArg
 }
 
 /** Run every maintained WPT subset manifest and return a process exit code. */
-export async function runWptSubsetsCommand(argv: readonly string[]): Promise<number> {
+export async function runWptSubsetsCommand(
+  argv: readonly string[],
+  runners: Pick<WptSubsetOptions, "runReftest" | "runBrowserTest"> = {},
+  defaultManifestDir?: string,
+): Promise<number> {
   let args: WptSubsetCommandArgs;
   try {
-    args = parseWptSubsetArgs(argv);
+    args = parseWptSubsetArgs(argv, defaultManifestDir);
   } catch (error: unknown) {
     console.error(error instanceof Error ? error.message : String(error));
     console.error("usage: wpt-subsets [manifest-dir] [--wpt-root path] [--json]");
@@ -72,6 +77,7 @@ export async function runWptSubsetsCommand(argv: readonly string[]): Promise<num
 
   try {
     const options = {
+      ...runners,
       ...(args.wptRootOverride === undefined ? {} : { wptRootOverride: args.wptRootOverride }),
       ...(args.trace ? { trace: true } : {}),
     };
@@ -103,6 +109,12 @@ export function formatWptSubsetSummary(summary: WptSubsetManifestRunSummary): st
         `  regression: candidate ${String(run.regression.candidate)} < baseline ${String(run.regression.baseline)}`,
       );
     }
+    if (run.manifest.minSubtestCount !== undefined && run.report.subtests < run.manifest.minSubtestCount) {
+      lines.push(`  assertions: expected at least ${run.manifest.minSubtestCount}, got ${run.report.subtests}`);
+    }
+    for (const [file, report] of run.report.byFile) {
+      if (report.harnessError !== null) lines.push(`  ${file}: ${report.harnessError}`);
+    }
     if (run.report.trace !== undefined) {
       lines.push(indent(formatStageTrace(run.report.trace), "  "));
     }
@@ -120,8 +132,10 @@ function formatRunLine(run: WptSubsetManifestRun): string {
     `passed=${String(run.report.passed)}`,
     `failed=${String(run.report.failed)}`,
     `errored=${String(run.report.errored)}`,
+    `harnessErrors=${String(run.report.harnessErrors)}`,
     `baseline=${String(run.manifest.baselinePassCount)}`,
     `delta=${String(run.regression.delta)}`,
+    `pct=${run.passPercent.toFixed(1)}`,
     `gate=${run.passedGate ? "PASS" : "FAIL"}`,
   ].join(" ");
 }
@@ -134,6 +148,7 @@ function serializableSummary(summary: WptSubsetManifestRunSummary): object {
       manifest: run.manifest,
       root: run.root,
       regression: run.regression,
+      passPercent: run.passPercent,
       passedGate: run.passedGate,
       report: {
         files: run.report.files,
@@ -141,6 +156,7 @@ function serializableSummary(summary: WptSubsetManifestRunSummary): object {
         passed: run.report.passed,
         failed: run.report.failed,
         errored: run.report.errored,
+        harnessErrors: run.report.harnessErrors,
         trace: run.report.trace,
         byFile: Object.fromEntries(run.report.byFile),
       },
