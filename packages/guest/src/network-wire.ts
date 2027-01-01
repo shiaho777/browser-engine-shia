@@ -31,8 +31,8 @@ export function withNetworkWirePort<T>(port: MessagePort, run: () => T): T {
   return bindings.run(binding, run);
 }
 
-export function releaseIdleNetwork(): void {
-  if (serviceRequired) currentBinding().port?.postMessage({ type: "document-ready" });
+export function releaseIdleNetwork(source: "static" | "inline" = "static"): void {
+  if (serviceRequired) currentBinding().port?.postMessage({ type: "document-ready", source });
 }
 
 export function networkCapabilities(): WireCapabilities | undefined { return currentBinding().capabilities; }

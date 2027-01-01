@@ -360,6 +360,7 @@ function openNetworkConnection(idleDelay: () => number, prepare: string | undefi
   let idleThrough = -1;
   let idleSince = performance.now();
   let documentReady = false;
+  let inlineReady = false;
   let localFrames = 0;
   let lastIdleRelease = -Infinity;
   let keepUntil = 0;
@@ -391,18 +392,28 @@ function openNetworkConnection(idleDelay: () => number, prepare: string | undefi
     const owner = upstream;
     const local = localFrames >= 3 && serial <= 3 && performance.now() - lastEarlyRetirement > 5000;
     const delay = local ? Math.min(grace, 180) : owners >= 4 && grace <= 900 ? Math.min(grace, 250) : grace;
-    const deadline = Math.max(idleSince + delay, keepUntil);
+    const deadline = Math.max(idleSince + delay, keepUntil, inlineReady ? idleSince + 32 : 0);
     idle = setTimeout(() => {
       if (upstream !== owner || !starting && idleThrough !== serial || !documentReady && !idleDelay()) return;
+      if (inlineReady && (owners !== 1 || serial > 3 || performance.now() - lastEarlyRetirement <= 5000)) {
+        inlineReady = documentReady = false;
+        scheduleIdle();
+        return;
+      }
       if (owner) lastIdleRelease = performance.now();
       release(true);
     }, Math.max(0, deadline - performance.now())).unref();
   };
   idle = setTimeout(() => { if (starting) release(); }, 4000).unref();
-  port1.on("message", (command: { type?: string; port?: MessagePort }) => {
+  port1.on("message", (command: { type?: string; source?: string; port?: MessagePort }) => {
     const port = command?.port;
     if (command?.type === "document-ready" && !port) {
       if (upstream && !documentReady) {
+        inlineReady = command.source === "inline";
+        if (inlineReady && (owners !== 1 || serial > 3 || idleThrough !== serial || performance.now() < keepUntil)) {
+          inlineReady = false;
+          return;
+        }
         documentReady = true;
         scheduleIdle();
       }
@@ -438,7 +449,7 @@ function openNetworkConnection(idleDelay: () => number, prepare: string | undefi
         connected.postMessage({ type: "attach", port: owner.port2 });
       }
       if (command.type !== "release") {
-        documentReady = false;
+        inlineReady = documentReady = false;
         localFrames = 0;
         clearTimeout(idle);
         serial++;
