@@ -19,7 +19,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { px, type DomTree, type FragmentTree, type NodeId } from "@browser-engine/ir";
+import { px, type DomTree, type FragmentId, type FragmentTree, type NodeId } from "@browser-engine/ir";
 import { parseHtml } from "@browser-engine/html-parser";
 import { parseCss } from "@browser-engine/css-parser";
 import { cascade } from "@browser-engine/cascade";
@@ -27,7 +27,9 @@ import {
   breakUnits,
   lbClass,
   layout,
+  metricsShaper,
   pairBreak,
+  type TextShaper,
 } from "@browser-engine/layout";
 import { uaStylesheet } from "./stylesheets.js";
 
@@ -35,11 +37,11 @@ const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
 const cp = String.fromCodePoint;
 
 /** parseHtml → cascade(UA + author) → layout for `html`. */
-function lay(html: string, css = "", w = 800): { dom: DomTree; tree: FragmentTree } {
+function lay(html: string, css = "", w = 800, shaper?: TextShaper): { dom: DomTree; tree: FragmentTree } {
   const dom: DomTree = parseHtml(enc(html));
   const sheets = [uaStylesheet(), ...(css !== "" ? [parseCss(enc(css))] : [])];
   const styleOf = (n: NodeId) => cascade(dom, sheets, n);
-  return { dom, tree: layout(dom, styleOf, { viewportWidth: px(w) }) };
+  return { dom, tree: layout(dom, styleOf, { viewportWidth: px(w), ...(shaper === undefined ? {} : { shaper }) }) };
 }
 
 /**
@@ -48,18 +50,22 @@ function lay(html: string, css = "", w = 800): { dom: DomTree; tree: FragmentTre
  */
 function lines({ dom, tree }: { dom: DomTree; tree: FragmentTree }): string[] {
   const pts: { ch: string; x: number; y: number }[] = [];
-  for (const f of tree.fragments.values()) {
+  const visit = (id: FragmentId, x: number, y: number): void => {
+    const f = tree.fragments.get(id);
+    if (f === undefined) return;
     const n = dom.nodes.get(f.node);
     if (n !== undefined && n.kind === "text" && f.text !== undefined) {
       for (const g of f.text.glyphs) {
         pts.push({
           ch: cp(g.glyphId),
-          x: Number(g.x) + Number(f.box.contentBox.x),
-          y: Number(g.y) + Number(f.box.contentBox.y),
+          x: x + Number(g.x) + Number(f.box.contentBox.x),
+          y: y + Number(g.y) + Number(f.box.contentBox.y),
         });
       }
     }
-  }
+    for (const child of f.children) visit(child, x + Number(f.box.marginBox.x), y + Number(f.box.marginBox.y));
+  };
+  visit(tree.root, 0, 0);
   pts.sort((a, b) => a.y - b.y || a.x - b.x);
   const out: string[] = [];
   let lastY = Number.NaN;
@@ -71,6 +77,41 @@ function lines({ dom, tree }: { dom: DomTree; tree: FragmentTree }): string[] {
     out[out.length - 1] += g.ch;
   }
   return out.filter((s) => s !== "");
+}
+
+/** Per-line content widths in px, ordered top to bottom. */
+function lineWidths({ dom, tree }: { dom: DomTree; tree: FragmentTree }): number[] {
+  // A fragment's box is relative to its containing block, so first accumulate
+  // every fragment's margin-box origin from the root down.
+  const origins = new Map<FragmentId, { x: number; y: number }>();
+  const visit = (id: FragmentId, ox: number, oy: number): void => {
+    const f = tree.fragments.get(id);
+    if (f === undefined) return;
+    const x = ox + Number(f.box.marginBox.x);
+    const y = oy + Number(f.box.marginBox.y);
+    origins.set(id, { x, y });
+    for (const child of f.children) visit(child, x, y);
+  };
+  visit(tree.root, 0, 0);
+
+  const rows = new Map<number, { x0: number; x1: number }>();
+  for (const [id, f] of tree.fragments) {
+    const origin = origins.get(id);
+    if (origin === undefined) continue;
+    const n = dom.nodes.get(f.node);
+    if (n === undefined || n.kind !== "text" || f.text === undefined) continue;
+    const ox = origin.x + Number(f.box.contentBox.x) - Number(f.box.marginBox.x);
+    const oy = origin.y + Number(f.box.contentBox.y) - Number(f.box.marginBox.y);
+    for (const g of f.text.glyphs) {
+      const x = ox + Number(g.x);
+      const y = oy + Number(g.y);
+      const row = rows.get(y) ?? { x0: Number.POSITIVE_INFINITY, x1: Number.NEGATIVE_INFINITY };
+      row.x0 = Math.min(row.x0, x);
+      row.x1 = Math.max(row.x1, x + Number(g.advance));
+      rows.set(y, row);
+    }
+  }
+  return [...rows.entries()].sort((a, b) => a[0] - b[0]).map(([, row]) => row.x1 - row.x0);
 }
 
 // ---------------------------------------------------------------------------
@@ -164,6 +205,65 @@ void test("breakUnits: whitespace folds to spaceBefore, never into text", () => 
     u.map((x) => [x.text, x.spaceBefore]),
     [["a", false], ["b", true], ["c", true]],
   );
+});
+
+for (const { language, words } of [
+  { language: "th", words: ["ภาษา", "ไทย"] },
+  { language: "lo", words: ["ພາສາ", "ລາວ"] },
+  { language: "km", words: ["ភាសាខ្មែរ", "មាន"] },
+  { language: "my", words: ["မြန်မာဘာသာ", "စကား"] },
+]) {
+  void test(`dictionary line breaking handles ${language} text without spaces`, () => {
+    const text = words.join("");
+    const width = 8 * Math.max(...words.map((word) => word.length)) + 1;
+    assert.deepEqual(breakUnits(text, {}).map(({ text }) => text), words);
+    assert.deepEqual(lines(lay(`<p lang="${language}">${text}</p>`, `p{width:${width}px}`)), words);
+    assert.deepEqual(lines(lay(`<p>${text}</p>`, `p{width:${width}px;word-break:keep-all}`)), words);
+    assert.deepEqual(lines(lay(`<p>${text}</p>`, `p{width:${width}px;white-space:nowrap}`)), [text]);
+  });
+}
+
+void test("dictionary line breaking keeps punctuation and combining marks with their words", () => {
+  assert.deepEqual(breakUnits("ภาษาไทย!ภาษา", {}).map(({ text }) => text), ["ภาษา", "ไทย!", "ภาษา"]);
+  assert.deepEqual(breakUnits("กิจก", { breakAll: true }).map(({ text }) => text), ["กิ", "จ", "ก"]);
+  assert.deepEqual(lines(lay('<p lang="th">กิจก</p>', "p{width:12px;overflow-wrap:anywhere}")), ["กิ", "จ", "ก"]);
+});
+
+void test("dictionary words keep their line break opportunities across styled text nodes", () => {
+  const rendered = lay('<p lang="th">X ภา<span style="color:red">ษา</span>ไทย</p>', "p{width:40px}");
+  assert.deepEqual(lines(rendered), ["X", "ภาษา", "ไทย"]);
+});
+
+void test("emergency wrapping respects full emoji clusters and combining marks", () => {
+  const clusters = ["👩🏽‍💻", "❤️‍🔥", "🇯🇵", "a\u0301"];
+  for (const options of [{ breakAll: true }, { anywhere: true }, { lineBreak: "anywhere" as const }]) {
+    assert.deepEqual(breakUnits(clusters.join(""), options).map(({ text }) => text), clusters);
+  }
+});
+
+void test("the line packers pass intact ZWJ sequences to the shaper", () => {
+  const emoji = "👩🏽‍💻";
+  const seen: string[] = [];
+  const shaper: TextShaper = {
+    shapeLine(text, font) {
+      seen.push(text);
+      return metricsShaper.shapeLine(text === emoji ? "X" : text, font);
+    },
+  };
+  assert.deepEqual(lines(lay(`<p>A${emoji}B</p>`, "p{width:9px;overflow-wrap:break-word}", 800, shaper)), ["A", "X", "B"]);
+  assert.deepEqual(lines(lay(`<p dir="rtl">א<span>${emoji}</span>ב</p>`, "p{width:100px}", 800, shaper)), ["בXא"]);
+  assert.ok(seen.includes(emoji));
+  assert.ok(!seen.some((text) => text !== emoji && /[\u200d\p{Extended_Pictographic}]/u.test(text)));
+});
+
+void test("a ZWJ across styled nodes does not introduce a line break inside its cluster", () => {
+  const shaper: TextShaper = {
+    shapeLine(text, font) {
+      return metricsShaper.shapeLine(text.replaceAll("👩", "UV").replaceAll("💻", "WX").replaceAll("\u200d", ""), font);
+    },
+  };
+  const html = "<p>A 👩<span style=\"color:red\">\u200d</span>💻 B</p>";
+  assert.deepEqual(lines(lay(html, "p{width:36px}", 800, shaper)), ["A", "UVWX", "B"]);
 });
 
 void test("breakUnits: CJK splits per char, ZWSP is a zero-width boundary", () => {
@@ -264,8 +364,9 @@ void test("layout: line-break:loose allows a break before small kana", () => {
 });
 
 void test("layout: adjacent text nodes get no phantom space", () => {
-  const out = lines(lay("<p>he<span>x</span>llo</p>", "", 800));
-  assert.deepEqual(out, ["x", "hello"], "he+llo join; span atom sits apart");
+  const rendered = lay("<p>he<span>x</span>llo</p>", "", 800);
+  assert.deepEqual(lines(rendered), ["hexllo"]);
+  assert.deepEqual(lineWidths(rendered), [48]);
 });
 
 void test("layout: a real space still breaks with its gap", () => {
@@ -292,4 +393,91 @@ void test("layout: long latin word with break-word splits on overflow only", () 
   );
   // 48px → 6 glyphs/line; an unbreakable word splits at the line edge.
   assert.deepEqual(out, ["superc", "alifra", "gilist", "ic"]);
+});
+
+void test("breakUnits: line-break strict keeps prohibited characters off the line start", () => {
+  // U+30FC (ー) is class ID, so `normal` may break before it; `strict` may not.
+  const normal = breakUnits("あーい", { lineBreak: "normal" }).map((u) => u.text);
+  const strict = breakUnits("あーい", { lineBreak: "strict" }).map((u) => u.text);
+  assert.deepEqual(normal, ["あ", "ー", "い"], "normal allows a break before the prolonged mark");
+  assert.deepEqual(strict, ["あー", "い"], "strict glues it to the preceding unit");
+  // KATAKANA MIDDLE DOT is also line-start prohibited under strict.
+  assert.deepEqual(breakUnits("あ・い", { lineBreak: "normal" }).map((u) => u.text), ["あ", "・", "い"]);
+  assert.deepEqual(breakUnits("あ・い", { lineBreak: "strict" }).map((u) => u.text), ["あ・", "い"]);
+});
+
+void test("breakUnits: regional indicators pair into flags and split between them", () => {
+  // Each flag is two RI code points; the boundary is allowed only after an even
+  // number of RIs (UAX #29 GB12/GB13).
+  const two = breakUnits("\u{1F1E8}\u{1F1F3}\u{1F1FA}\u{1F1F8}", {}).map((u) => u.text);
+  assert.deepEqual(two, ["\u{1F1E8}\u{1F1F3}", "\u{1F1FA}\u{1F1F8}"], "two flags, one unit each");
+  const one = breakUnits("\u{1F1E8}\u{1F1F3}", {}).map((u) => u.text);
+  assert.deepEqual(one, ["\u{1F1E8}\u{1F1F3}"], "a lone flag never splits");
+  const three = breakUnits("\u{1F1E8}\u{1F1F3}\u{1F1FA}", {}).map((u) => u.text);
+  assert.deepEqual(three, ["\u{1F1E8}\u{1F1F3}", "\u{1F1FA}"], "the third RI starts a new unit");
+});
+
+void test("breakUnits: a ZWJ emoji sequence stays one unit and keeps its joiner", () => {
+  const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}"; // 👨‍👩‍👧
+  const units = breakUnits(family, {});
+  assert.equal(units.length, 1, "the joiner glues the sequence into one unit");
+  assert.equal(units[0]!.text, family, "the ZWJ itself survives for the shaper");
+});
+
+void test("layout: text-wrap balance evens the lines without adding one", () => {
+  const doc = (wrap: string): string =>
+    `<p style="width:160px;text-wrap:${wrap}">aaa bbb ccc ddd eee fff</p>`;
+  const css = "p{margin:0;line-height:1}";
+  // Three-char words at 8px + 8px spaces: greedy fills 5 words then orphans one.
+  assert.deepEqual(lineWidths(lay(doc("wrap"), css)), [152, 24]);
+  // Balance keeps the two-line count and narrows the widest line to 3 words.
+  assert.deepEqual(lineWidths(lay(doc("balance"), css)), [88, 88]);
+});
+
+void test("layout: text-wrap pretty fixes only a one-word last line", () => {
+  const css = "p{margin:0;line-height:1}";
+  const orphan = (wrap: string): string =>
+    `<p style="width:160px;text-wrap:${wrap}">aaa bbb ccc ddd eee fff</p>`;
+  assert.deepEqual(lineWidths(lay(orphan("pretty"), css)), [88, 88], "the orphan is pulled down");
+  // A two-word last line is not an orphan: pretty leaves the greedy breakpoints.
+  const even = (wrap: string): string =>
+    `<p style="width:120px;text-wrap:${wrap}">aaa bbb ccc ddd eee fff</p>`;
+  assert.deepEqual(lineWidths(lay(even("wrap"), css)), [120, 56]);
+  assert.deepEqual(lineWidths(lay(even("pretty"), css)), [120, 56]);
+});
+
+void test("layout: text-wrap nowrap keeps the whole run on one line", () => {
+  const out = lineWidths(
+    lay('<p style="width:160px;text-wrap:nowrap">aaa bbb ccc ddd eee fff</p>', "p{margin:0;line-height:1}"),
+  );
+  assert.deepEqual(out, [184], "nowrap overflows instead of wrapping");
+});
+
+void test("layout: a soft hyphen at a member boundary shows at the break", () => {
+  const html = '<p>hy\u00AD<span>phen</span></p>';
+  const css = "p{margin:0;line-height:1}";
+  // 40px: "hy" (16) + "-" (8) fills the first line, "phen" (32) wraps.
+  assert.deepEqual(lineWidths(lay(html, css + "p{width:40px}", 200)), [24, 32]);
+  // Wide enough: the soft hyphen leaves no glyph and no break.
+  assert.deepEqual(lineWidths(lay(html, css + "p{width:100px}", 200)), [48]);
+});
+
+void test("layout: hyphens auto uses the language dictionary at line breaks", () => {
+  const doc = (attrs: string): string => `<p ${attrs} style="width:60px">hyphenation</p>`;
+  const css = "p{margin:0;line-height:1}";
+  // en-US breaks hy-phen-ation: 60px fits "hy"+"phen", the hyphen lands at 56.
+  assert.deepEqual(lineWidths(lay(doc('lang="en-US"'), css + " p{hyphens:auto}", 200)), [56, 40]);
+  assert.deepEqual(lines(lay(doc('lang="en-US"'), css + " p{hyphens:auto}", 200)), ["hyphen-", "ation"]);
+  // `manual` only honours SOFT HYPHEN, so the word overflows as one unit.
+  assert.deepEqual(lineWidths(lay(doc('lang="en-US"'), css + " p{hyphens:manual}", 200)), [88]);
+  // A language without a dictionary keeps manual behaviour.
+  assert.deepEqual(lineWidths(lay(doc('lang="fr"'), css + " p{hyphens:auto}", 200)), [88]);
+});
+
+void test("line breaking keeps UTF-16 boundaries across punctuation, joiners and soft hyphens", () => {
+  const words = breakUnits("a.b@host/2\tco\u00adop x\u2060y\n👩‍💻界", { hyphens: "none" });
+  assert.deepEqual(words.map(w => w.text), ["a.b@host/2", "coop", "xy", "👩‍💻", "界"]);
+  assert.equal(words[1]?.spaceBefore, true);
+  assert.equal(words[3]?.hardBreaksBefore, 1);
+  assert.deepEqual(breakUnits("ab\u00adcd\ufeffef", {}).map(w => [w.text, w.shyAfter]), [["ab", true], ["cdef", false]]);
 });

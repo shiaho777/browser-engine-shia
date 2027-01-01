@@ -11,12 +11,24 @@
  * The full WebGL1 constant set is installed as enumerable own properties so
  * `gl.TRIANGLES` etc. read exactly like the platform.
  */
-import { GL, WebGLCore } from "@browser-engine/gpu";
+import { createRequire } from "node:module";
+import type { WebGLCore, GLContextAttributes, NativeWebGLDevice } from "@browser-engine/gpu/webgl";
+import { DOMException } from "@browser-engine/guest";
 import type { DecodedImage } from "@browser-engine/ir";
+import { types } from "node:util";
+
+let devices: typeof import("@browser-engine/gpu/webgl") | undefined;
+function webglDevices(): typeof import("@browser-engine/gpu/webgl") {
+  return devices ??= createRequire(import.meta.url)("@browser-engine/gpu/webgl");
+}
 
 export interface WebGLContextOptions {
+  readonly invalidate?: () => void;
+  readonly queueContextTask?: (task: () => void) => void;
+  readonly contextEvent?: (type: "webglcontextlost" | "webglcontextrestored") => boolean;
   /** Resolve a canvas/img element's decoded bitmap for `texImage2D(source)`. */
   readonly imageSource?: (el: unknown) => DecodedImage | undefined;
+  readonly originClean?: (source: unknown) => boolean;
 }
 
 /** The shared prototype behind `WebGLRenderingContext.prototype` — ctx
@@ -29,6 +41,7 @@ export function makeWebGLContext(
   canvasEl: object,
   options: WebGLContextOptions = {},
 ): object {
+  const { GL } = webglDevices();
   const n = (v: unknown): number => (typeof v === "number" ? v : Number(v) || 0);
   const bool = (v: unknown): boolean => v === true || v === 1;
 
@@ -41,7 +54,7 @@ export function makeWebGLContext(
       return core.canvasHeight;
     },
     getContextAttributes: () => core.getParameter(GL.VERSION) !== null
-      ? { alpha: true, depth: true, stencil: false, antialias: false, premultipliedAlpha: true, preserveDrawingBuffer: false }
+      ? { alpha: true, depth: true, stencil: true, antialias: core.antialias, premultipliedAlpha: true, preserveDrawingBuffer: false }
       : null,
 
     // ---- object lifecycle ----
@@ -72,21 +85,24 @@ export function makeWebGLContext(
     createFramebuffer: () => core.createFramebuffer(),
     deleteFramebuffer: (f: never) => core.deleteFramebuffer(f),
     isFramebuffer: (f: unknown) => typeof f === "object" && f !== null,
-    createRenderbuffer: () => ({}), // honest: RB objects exist but bind/use is inert.
-    deleteRenderbuffer: () => undefined,
+    createRenderbuffer: () => core.createRenderbuffer(),
+    deleteRenderbuffer: (r: never) => core.deleteRenderbuffer(r ?? null),
     isRenderbuffer: (r: unknown) => typeof r === "object" && r !== null,
+    getRenderbufferParameter: (t: unknown, p: unknown) => core.getRenderbufferParameter(n(t), n(p)),
 
     // ---- bindings ----
     bindBuffer: (t: unknown, b: never) => core.bindBuffer(n(t), b ?? null),
     bindTexture: (t: unknown, x: never) => core.bindTexture(n(t), x ?? null),
     bindFramebuffer: (t: unknown, f: never) => core.bindFramebuffer(n(t), f ?? null),
-    bindRenderbuffer: () => undefined,
+    bindRenderbuffer: (t: unknown, r: never) => core.bindRenderbuffer(n(t), r ?? null),
     activeTexture: (u: unknown) => core.activeTexture(n(u)),
     framebufferTexture2D: (t: unknown, a: unknown, tt: unknown, tex: never, lvl: unknown) =>
       core.framebufferTexture2D(n(t), n(a), n(tt), tex ?? null, n(lvl)),
     checkFramebufferStatus: (t: unknown) => core.checkFramebufferStatus(n(t)),
-    framebufferRenderbuffer: () => undefined,
-    renderbufferStorage: () => undefined,
+    framebufferRenderbuffer: (t: unknown, a: unknown, rt: unknown, r: never) =>
+      core.framebufferRenderbuffer(n(t), n(a), n(rt), r ?? null),
+    renderbufferStorage: (t: unknown, f: unknown, w: unknown, h: unknown) =>
+      core.renderbufferStorage(n(t), n(f), n(w), n(h)),
 
     // ---- buffers ----
     bufferData: (t: unknown, d: unknown, u: unknown) => {
@@ -159,20 +175,30 @@ export function makeWebGLContext(
       }
       // source form: (target, level, internalformat, format, type, source) —
       // core reads a6 as the source; resolve DOM sources via imageSource.
-      const decoded = options.imageSource?.(e);
+      const decoded = textureSource(e, options);
       const src = decoded ?? (e as { width?: number; height?: number; pixels?: Uint8ClampedArray; data?: Uint8ClampedArray } | null);
       core.texImage2D(n(t), n(lvl), n(internal), n(a), n(b), src, 0, 0);
     },
-    texSubImage2D: () => undefined, // boundary: no sub-region uploads.
-    copyTexImage2D: () => undefined,
-    copyTexSubImage2D: () => undefined,
+    texSubImage2D: (t: unknown, lvl: unknown, x: unknown, y: unknown, a: unknown, b: unknown, c: unknown, d?: unknown, e?: unknown) => {
+      if (e !== undefined) {
+        core.texSubImage2D(n(t), n(lvl), n(x), n(y), n(a), n(b), n(c), n(d), e);
+      } else {
+        core.texSubImage2D(n(t), n(lvl), n(x), n(y), n(a), n(b), textureSource(c, options) ?? c);
+      }
+    },
+    copyTexImage2D: (t: unknown, lvl: unknown, internal: unknown, x: unknown, y: unknown, w: unknown, h: unknown, border?: unknown) =>
+      core.copyTexImage2D(n(t), n(lvl), n(internal), n(x), n(y), n(w), n(h), border === undefined ? 0 : n(border)),
+    copyTexSubImage2D: (t: unknown, lvl: unknown, xoff: unknown, yoff: unknown, x: unknown, y: unknown, w: unknown, h: unknown) =>
+      core.copyTexSubImage2D(n(t), n(lvl), n(xoff), n(yoff), n(x), n(y), n(w), n(h)),
     texParameteri: (t: unknown, p: unknown, v: unknown) => core.texParameteri(n(t), n(p), n(v)),
     texParameterf: (t: unknown, p: unknown, v: unknown) => core.texParameterf(n(t), n(p), n(v)),
     getTexParameter: () => null,
     generateMipmap: (t: unknown) => core.generateMipmap(n(t)),
     pixelStorei: (p: unknown, v: unknown) => core.pixelStorei(n(p), n(v)),
-    compressedTexImage2D: () => { core.getError(); }, // no compressed formats.
-    compressedTexSubImage2D: () => undefined,
+    compressedTexImage2D: (t: unknown, lvl: unknown, fmt: unknown, w: unknown, h: unknown, border: unknown, data: unknown) =>
+      core.compressedTexImage2D(n(t), n(lvl), n(fmt), n(w), n(h), n(border), data),
+    compressedTexSubImage2D: (t: unknown, lvl: unknown, x: unknown, y: unknown, w: unknown, h: unknown, fmt: unknown, data: unknown) =>
+      core.compressedTexSubImage2D(n(t), n(lvl), n(x), n(y), n(w), n(h), n(fmt), data),
 
     // ---- state ----
     enable: (c: unknown) => core.enable(n(c)),
@@ -198,12 +224,15 @@ export function makeWebGLContext(
     lineWidth: (w: unknown) => core.lineWidth(n(w)),
     polygonOffset: (f: unknown, u: unknown) => core.polygonOffset(n(f), n(u)),
     hint: (t: unknown, h: unknown) => core.hint(n(t), n(h)),
-    stencilFunc: () => undefined, // stencil inert — documented boundary.
-    stencilFuncSeparate: () => undefined,
-    stencilMask: () => undefined,
-    stencilMaskSeparate: () => undefined,
-    stencilOp: () => undefined,
-    stencilOpSeparate: () => undefined,
+    stencilFunc: (f: unknown, ref: unknown, mask: unknown) => core.stencilFunc(n(f), n(ref), n(mask)),
+    stencilFuncSeparate: (face: unknown, f: unknown, ref: unknown, mask: unknown) =>
+      core.stencilFuncSeparate(n(face), n(f), n(ref), n(mask)),
+    stencilMask: (mask: unknown) => core.stencilMask(n(mask)),
+    stencilMaskSeparate: (face: unknown, mask: unknown) => core.stencilMaskSeparate(n(face), n(mask)),
+    stencilOp: (fail: unknown, zfail: unknown, zpass: unknown) =>
+      core.stencilOp(n(fail), n(zfail), n(zpass)),
+    stencilOpSeparate: (face: unknown, fail: unknown, zfail: unknown, zpass: unknown) =>
+      core.stencilOpSeparate(n(face), n(fail), n(zfail), n(zpass)),
 
     // ---- clear/draw/read ----
     clear: (m: unknown) => core.clear(n(m)),
@@ -283,4 +312,318 @@ export function makeWebGLContext(
 /** The canvas-bitmap adapter — framebuffer snapshot for the paint channel. */
 export function webglBitmap(core: WebGLCore): DecodedImage {
   return core.snapshot();
+}
+
+export interface CanvasWebGLSurface {
+  readonly api: object;
+  resize(width: number, height: number): void;
+  snapshot(): DecodedImage;
+  clearDrawingBuffer(): void;
+  dispose(): void;
+}
+
+const standardMethods = `activeTexture attachShader bindAttribLocation bindBuffer bindFramebuffer bindRenderbuffer bindTexture
+  blendColor blendEquation blendEquationSeparate blendFunc blendFuncSeparate bufferData bufferSubData checkFramebufferStatus
+  clear clearColor clearDepth clearStencil colorMask compileShader compressedTexImage2D compressedTexSubImage2D
+  copyTexImage2D copyTexSubImage2D createBuffer createFramebuffer createProgram createRenderbuffer createShader createTexture
+  cullFace deleteBuffer deleteFramebuffer deleteProgram deleteRenderbuffer deleteShader deleteTexture depthFunc depthMask depthRange
+  detachShader disable disableVertexAttribArray drawArrays drawElements enable enableVertexAttribArray finish flush
+  framebufferRenderbuffer framebufferTexture2D frontFace generateMipmap getActiveAttrib getActiveUniform getAttachedShaders
+  getAttribLocation getBufferParameter getContextAttributes getError getFramebufferAttachmentParameter getParameter
+  getProgramInfoLog getProgramParameter getRenderbufferParameter getShaderInfoLog getShaderParameter getShaderPrecisionFormat
+  getShaderSource getTexParameter getUniform getUniformLocation getVertexAttrib getVertexAttribOffset hint isBuffer
+  isContextLost isEnabled isFramebuffer isProgram isRenderbuffer isShader isTexture lineWidth linkProgram pixelStorei
+  polygonOffset readPixels renderbufferStorage sampleCoverage scissor shaderSource stencilFunc stencilFuncSeparate stencilMask
+  stencilMaskSeparate stencilOp stencilOpSeparate texImage2D texParameterf texParameteri texSubImage2D
+  uniform1f uniform1fv uniform1i uniform1iv uniform2f uniform2fv uniform2i uniform2iv uniform3f uniform3fv uniform3i uniform3iv
+  uniform4f uniform4fv uniform4i uniform4iv uniformMatrix2fv uniformMatrix3fv uniformMatrix4fv useProgram validateProgram
+  vertexAttrib1f vertexAttrib1fv vertexAttrib2f vertexAttrib2fv vertexAttrib3f vertexAttrib3fv vertexAttrib4f vertexAttrib4fv
+  vertexAttribPointer viewport`.split(/\s+/);
+
+function nativeMembers(object: object): Set<string> {
+  const names = new Set<string>();
+  let current: object | null = object;
+  while (current !== null && current !== Object.prototype) {
+    for (const key of Object.getOwnPropertyNames(current)) if (!key.startsWith("_") && key !== "constructor") names.add(key);
+    current = Object.getPrototypeOf(current) as object | null;
+  }
+  return names;
+}
+
+function textureSource(source: unknown, options: WebGLContextOptions): DecodedImage | undefined {
+  if (options.originClean?.(source) === false) throw new DOMException("The image source is not origin-clean", "SecurityError");
+  const resolved = options.imageSource?.(source);
+  if (resolved !== undefined || typeof source !== "object" || source === null) return resolved;
+  const { width, height, data } = source as { width?: unknown; height?: unknown; data?: unknown };
+  if (typeof width !== "number" || typeof height !== "number" || !Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+    width < 1 || height < 1 || !types.isUint8ClampedArray(data) || data.byteLength !== width * height * 4) return undefined;
+  return { width, height, pixels: data };
+}
+
+function nativeArray(value: ArrayBufferView): ArrayBufferView {
+  const { buffer, byteOffset, byteLength } = value;
+  if (types.isFloat32Array(value)) return new Float32Array(buffer, byteOffset, byteLength / 4);
+  if (types.isInt32Array(value)) return new Int32Array(buffer, byteOffset, byteLength / 4);
+  if (types.isUint32Array(value)) return new Uint32Array(buffer, byteOffset, byteLength / 4);
+  if (types.isInt16Array(value)) return new Int16Array(buffer, byteOffset, byteLength / 2);
+  if (types.isUint16Array(value)) return new Uint16Array(buffer, byteOffset, byteLength / 2);
+  if (types.isInt8Array(value)) return new Int8Array(buffer, byteOffset, byteLength);
+  if (types.isUint8ClampedArray(value)) return new Uint8ClampedArray(buffer, byteOffset, byteLength);
+  if (types.isFloat64Array(value)) return new Float64Array(buffer, byteOffset, byteLength / 8);
+  return new Uint8Array(buffer, byteOffset, byteLength);
+}
+
+function nativeTexturePixels(image: DecodedImage, format: number, type: number, alignment: number): Uint8Array | Uint16Array | Float32Array {
+  const { GL } = webglDevices();
+  if (format === GL.RGBA && type === GL.UNSIGNED_BYTE && image.width * 4 % alignment === 0) return new Uint8Array(image.pixels);
+  const channels = format === GL.RGBA ? 4 : format === GL.RGB ? 3 : format === GL.LUMINANCE_ALPHA ? 2 : 1;
+  const packed = type === GL.UNSIGNED_SHORT_4_4_4_4 || type === GL.UNSIGNED_SHORT_5_5_5_1 || type === GL.UNSIGNED_SHORT_5_6_5;
+  const componentSize = packed ? 2 : type === GL.FLOAT ? 4 : 1;
+  const unpaddedSize = image.width * (packed ? 1 : channels) * componentSize;
+  const rowSize = Math.ceil(unpaddedSize / alignment) * alignment;
+  const buffer = new ArrayBuffer(rowSize * image.height);
+  const output = packed ? new Uint16Array(buffer) : type === GL.FLOAT ? new Float32Array(buffer) : new Uint8Array(buffer);
+  const stride = rowSize / componentSize;
+  const normalize = type === GL.FLOAT ? 255 : 1;
+  for (let y = 0; y < image.height; y += 1) {
+    for (let x = 0; x < image.width; x += 1) {
+      const i = (y * image.width + x) * 4;
+      const offset = y * stride + x * (packed ? 1 : channels);
+      const r = image.pixels[i]!;
+      const g = image.pixels[i + 1]!;
+      const b = image.pixels[i + 2]!;
+      const a = image.pixels[i + 3]!;
+      switch (type) {
+        case GL.UNSIGNED_SHORT_4_4_4_4: output[offset] = ((r >>> 4) << 12) | ((g >>> 4) << 8) | ((b >>> 4) << 4) | (a >>> 4); break;
+        case GL.UNSIGNED_SHORT_5_5_5_1: output[offset] = ((r >>> 3) << 11) | ((g >>> 3) << 6) | ((b >>> 3) << 1) | (a >>> 7); break;
+        case GL.UNSIGNED_SHORT_5_6_5: output[offset] = ((r >>> 3) << 11) | ((g >>> 2) << 5) | (b >>> 3); break;
+        default:
+          output[offset] = (format === GL.ALPHA ? a : r) / normalize;
+          if (format === GL.LUMINANCE_ALPHA) output[offset + 1] = a / normalize;
+          if (channels >= 3) {
+            output[offset + 1] = g / normalize;
+            output[offset + 2] = b / normalize;
+          }
+          if (channels === 4) output[offset + 3] = a / normalize;
+      }
+    }
+  }
+  return output;
+}
+
+function nativeWebGLContext(device: NativeWebGLDevice, canvas: object, options: WebGLContextOptions): object {
+  const { GL } = webglDevices();
+  const raw = device.context;
+  const nativeHandles = new WeakMap<object, object>();
+  const scriptHandles = new WeakMap<object, object>();
+  const extensions = new Map<string, object>();
+  const copiedResults = new Set(["getActiveAttrib", "getActiveUniform", "getContextAttributes", "getShaderPrecisionFormat"]);
+  const copyFields = ["name", "size", "type", "rangeMin", "rangeMax", "precision", "alpha", "depth", "stencil", "antialias",
+    "premultipliedAlpha", "preserveDrawingBuffer", "failIfMajorPerformanceCaveat", "powerPreference"];
+  const toScript = (value: unknown, fields = false): unknown => {
+    if (value === null || typeof value !== "object" || ArrayBuffer.isView(value)) return value;
+    if (Array.isArray(value)) return value.map((item: unknown) => toScript(item));
+    if (fields) {
+      const data = value as Record<string, unknown>;
+      return Object.fromEntries(copyFields.flatMap((key) => {
+        const item = data[key];
+        return typeof item === "string" || typeof item === "number" || typeof item === "boolean" ? [[key, item]] : [];
+      }));
+    }
+    let handle = scriptHandles.get(value);
+    if (handle === undefined) {
+      handle = Object.create(null) as object;
+      Object.defineProperty(handle, Symbol.toStringTag, { value: value.constructor.name });
+      nativeHandles.set(handle, value);
+      scriptHandles.set(value, handle);
+    }
+    return handle;
+  };
+  const toNative = (value: unknown): unknown => {
+    if (ArrayBuffer.isView(value)) return nativeArray(value);
+    if (types.isArrayBuffer(value)) return new Uint8Array(value);
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+    return nativeHandles.get(value) ?? Object.create(null) as object;
+  };
+  const invoke = (name: string, args: readonly unknown[], target = raw): unknown => {
+    if (device.lost) {
+      if (name === "isContextLost") return true;
+      return name === "getError" ? GL.CONTEXT_LOST_WEBGL : null;
+    }
+    const imageIndex = name === "texImage2D" && args.length === 6 ? 5 : name === "texSubImage2D" && args.length === 7 ? 6 : -1;
+    if (imageIndex !== -1) {
+      const image = textureSource(args[imageIndex], options);
+      if (image === undefined) throw new TypeError("Unsupported WebGL texture source");
+      const format = Number(args[imageIndex - 2]);
+      const type = Number(args[imageIndex - 1]);
+      const alignment = Number(device.invoke("getParameter", [raw["UNPACK_ALIGNMENT"]])) || 4;
+      const pixels = nativeTexturePixels(image, format, type, alignment);
+      const header = [...args.slice(0, imageIndex - 2), image.width, image.height];
+      if (name === "texImage2D") header.push(0);
+      return device.invoke(name, [...header, format, type, pixels]);
+    }
+    return toScript(device.invoke(name, args.map(toNative), target), copiedResults.has(name));
+  };
+  const gl = Object.create(WebGLRenderingContextProto) as Record<string, unknown>;
+  Object.defineProperties(gl, {
+    canvas: { value: canvas, enumerable: true },
+    drawingBufferWidth: { get: () => device.width, enumerable: true },
+    drawingBufferHeight: { get: () => device.height, enumerable: true },
+  });
+  for (const key of nativeMembers(raw)) {
+    if (/^[A-Z][A-Z0-9_]*$/.test(key) && typeof raw[key] === "number") gl[key] = raw[key];
+  }
+  for (const name of standardMethods) if (typeof raw[name] === "function") gl[name] = (...args: unknown[]) => invoke(name, args);
+  gl["getSupportedExtensions"] = () => {
+    const names = device.invoke("getSupportedExtensions", []);
+    return Array.isArray(names) ? names.filter((name: unknown): name is string => typeof name === "string" && !name.startsWith("STACKGL_")) : null;
+  };
+  gl["getExtension"] = (name: unknown): object | null => {
+    const key = String(name).toLowerCase();
+    if (key.startsWith("stackgl_")) return null;
+    const prior = extensions.get(key);
+    if (prior !== undefined) return prior;
+    const target = device.invoke("getExtension", [key]);
+    if (typeof target !== "object" || target === null) return null;
+    const extension: Record<string, unknown> = {};
+    const implementation = target as Record<string, unknown>;
+    for (const field of nativeMembers(target)) {
+      const value = implementation[field];
+      if (/^[A-Z][A-Z0-9_]*$/.test(field) && typeof value === "number") extension[field] = value;
+      else if (typeof value === "function" && /(?:ANGLE|OES|EXT|WEBGL)$/.test(field)) extension[field] = (...args: unknown[]) => invoke(field, args, implementation);
+    }
+    extensions.set(key, extension);
+    return extension;
+  };
+  return gl;
+}
+
+function createDrawingSurface(width: number, height: number, canvas: object,
+  attrs: GLContextAttributes = {}, options: WebGLContextOptions = {}): CanvasWebGLSurface | null {
+  const { createNativeWebGLDevice, nativeWebGLMode, WebGLCore } = webglDevices();
+  const native = createNativeWebGLDevice(width, height, attrs);
+  if (native !== null) return { api: nativeWebGLContext(native, canvas, options), resize: (w, h) => native.resize(w, h),
+    snapshot: () => native.snapshot(), clearDrawingBuffer: () => native.clearDrawingBuffer(), dispose: () => native.dispose() };
+  if (nativeWebGLMode() === "hardware" || attrs.failIfMajorPerformanceCaveat === true) return null;
+  const core = new WebGLCore(width, height, attrs);
+  return { api: makeWebGLContext(core, canvas, options), resize: (w, h) => core.resize(w, h),
+    snapshot: () => core.snapshot(), clearDrawingBuffer: () => core.clearDrawingBuffer(), dispose: () => undefined };
+}
+
+export function makeCanvasWebGLSurface(width: number, height: number, canvas: object,
+  attrs: GLContextAttributes = {}, options: WebGLContextOptions = {}): CanvasWebGLSurface | null {
+  const { GL } = webglDevices();
+  let surface = createDrawingSurface(width, height, canvas, attrs, options);
+  if (!surface) return null;
+  const queue = options.queueContextTask ?? queueMicrotask;
+  const api = Object.create(WebGLRenderingContextProto) as Record<string, unknown>;
+  const resources = new WeakMap<object, number>();
+  let generation = 1;
+  let closed = false;
+  let restoring = false;
+  let permitted: boolean | undefined;
+  let error: number = GL.NO_ERROR;
+  let empty: DecodedImage | undefined;
+  const invoke = (name: string, args: unknown[]): unknown => {
+    const target = surface?.api as Record<string, unknown> | undefined;
+    const fn = target?.[name];
+    if (typeof fn !== "function") return null;
+    return Reflect.apply(fn, target, args);
+  };
+  const restore = () => {
+    if (closed || restoring || surface) return;
+    restoring = true;
+    queue(() => {
+      restoring = false;
+      if (closed || surface || !permitted) return;
+      const fresh = createDrawingSurface(width, height, canvas, attrs, options);
+      if (!fresh) return;
+      surface = fresh;
+      options.invalidate?.();
+      generation++;
+      empty = undefined;
+      error = GL.NO_ERROR;
+      options.contextEvent?.("webglcontextrestored");
+    });
+  };
+  const lose = (automatic: boolean) => {
+    if (!surface || closed) return;
+    const current = surface;
+    surface = null;
+    current.dispose();
+    options.invalidate?.();
+    error = GL.CONTEXT_LOST_WEBGL;
+    permitted = undefined;
+    queue(() => {
+      if (closed) return;
+      permitted = options.contextEvent?.("webglcontextlost") === false;
+      if (automatic && permitted) restore();
+    });
+  };
+  const extension = { loseContext: () => lose(false), restoreContext: restore };
+  const checkLoss = () => {
+    if (surface && invoke("isContextLost", []) === true) lose(true);
+    return !surface;
+  };
+  const dispatch = (name: string, args: unknown[]) => {
+    if (name === "isContextLost") return checkLoss();
+    if (name === "getError") {
+      checkLoss();
+      if (error !== GL.NO_ERROR) {
+        const prior = error;
+        error = GL.NO_ERROR;
+        return prior;
+      }
+      return surface ? invoke(name, args) : GL.NO_ERROR;
+    }
+    if (!surface) return name.startsWith("is") ? false : name.startsWith("get") || name.startsWith("create") ? null : undefined;
+    if (name === "getExtension" && String(args[0]).toLowerCase() === "webgl_lose_context") return extension;
+    if (generation > 1) {
+      for (const arg of args) {
+        if (!arg || typeof arg !== "object") continue;
+        const owner = resources.get(arg);
+        if (owner === undefined || owner === generation) continue;
+        if (name.startsWith("is")) return false;
+        if (error === GL.NO_ERROR) error = GL.INVALID_OPERATION;
+        return undefined;
+      }
+    }
+    const result = invoke(name, args);
+    if (name === "drawArrays" || name === "drawElements" || name === "clear") options.invalidate?.();
+    if (name === "getSupportedExtensions" && Array.isArray(result) && !result.includes("WEBGL_lose_context")) {
+      return [...(result as string[]), "WEBGL_lose_context"];
+    }
+    if (result && typeof result === "object" && (name.startsWith("create") || name === "getUniformLocation")) {
+      resources.set(result, generation);
+    }
+    return result;
+  };
+  for (const name of Object.keys(surface.api)) {
+    if (name === "drawingBufferWidth" || name === "drawingBufferHeight") {
+      Object.defineProperty(api, name, { enumerable: true, get: () => surface ? Reflect.get(surface.api, name) as unknown : 0 });
+    } else {
+      const member: unknown = Reflect.get(surface.api, name);
+      api[name] = typeof member === "function" ? (...args: unknown[]) => dispatch(name, args) : member;
+    }
+  }
+  return {
+    api,
+    resize(w, h) {
+      width = w;
+      height = h;
+      surface?.resize(w, h);
+      options.invalidate?.();
+    },
+    snapshot() {
+      if (!checkLoss() && surface) return surface.snapshot();
+      return empty ??= { width: 1, height: 1, pixels: new Uint8ClampedArray(4) };
+    },
+    clearDrawingBuffer() { surface?.clearDrawingBuffer(); },
+    dispose() {
+      closed = true;
+      surface?.dispose();
+      surface = null;
+      empty = undefined;
+    },
+  };
 }

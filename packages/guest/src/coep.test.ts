@@ -16,9 +16,27 @@ import {
   parseCoep,
   parseCoop,
   parseCorp,
+  readIsolationReportOnlyPolicies,
 } from "./index.js";
 
 const PAGE = "https://page.example/app";
+const resolveAddresses = () => Promise.resolve([{ address: "192.0.2.1", family: 4 as const }]);
+
+void test("isolation report-only parsing validates structured fields and endpoint trust", () => {
+  const valid = {
+    "Cross-Origin-Embedder-Policy-Report-Only": 'require-corp; x="; report-to=bad"; report-to="group"',
+    "Cross-Origin-Opener-Policy-Report-Only": 'same-origin; report-to="other"',
+    "Reporting-Endpoints": 'group="/reports#private", other="http://insecure.test/report"',
+  };
+  assert.deepEqual(readIsolationReportOnlyPolicies(valid, PAGE), {
+    coep: { value: "require-corp", documentUrl: PAGE, endpoint: "https://page.example/reports" },
+    coop: { value: "same-origin", documentUrl: PAGE },
+  });
+  assert.deepEqual(readIsolationReportOnlyPolicies(valid, "http://page.example/app"), {});
+  assert.equal(parseCoep('require-corp; report-to="main"'), "require-corp");
+  assert.equal(parseCoop('same-origin; report-to="main", same-origin'), "unsafe-none");
+  assert.equal(parseCoep('require-corp; report-to="unterminated'), "unsafe-none");
+});
 
 // ---------- unit: header parsing ----------
 
@@ -44,6 +62,7 @@ void test("parseCorp: three values; absent/unknown → null", () => {
   assert.equal(parseCorp("same-origin"), "same-origin");
   assert.equal(parseCorp("same-site"), "same-site");
   assert.equal(parseCorp("cross-origin"), "cross-origin");
+  assert.equal(parseCorp("SAME-ORIGIN"), null);
   assert.equal(parseCorp("nope"), null);
   assert.equal(parseCorp(null), null);
 });
@@ -56,6 +75,8 @@ void test("corpAllows: cross-origin allows all; same-site/site; same-origin/orig
   const sameSite = "https://sub.a.example/r";
   assert.equal(corpAllows("cross-origin", req, cross), true);
   assert.equal(corpAllows("same-site", req, sameSite), true, "same site tail");
+  assert.equal(corpAllows("same-site", req, "http://sub.a.example/r"), true);
+  assert.equal(corpAllows("same-site", "http://a.example/x", sameSite), false);
   assert.equal(corpAllows("same-site", req, cross), false);
   assert.equal(corpAllows("same-origin", req, sameSite), false, "subdomain ≠ origin");
   assert.equal(corpAllows("same-origin", req, req), true);
@@ -177,7 +198,7 @@ void test("require-corp: cross-origin no-cors fetch needs an allowing CORP", asy
       ["https://cdn.example/bare.png", () => ({ status: 200, body: "bare" })],
     ]),
     async () => {
-      const s = createBrowserNetworkStack({ baseUrl: PAGE });
+      const s = createBrowserNetworkStack({ resolveAddresses, baseUrl: PAGE });
       const ok = await s.request({
         url: "https://cdn.example/ok.png",
         initiator: PAGE,
@@ -204,7 +225,7 @@ void test("require-corp: same-origin subresources are exempt", async () => {
   const { result } = await withStubbedFetch(
     new Map([["https://page.example/self.png", () => ({ status: 200, body: "s" })]]),
     () =>
-      createBrowserNetworkStack({ baseUrl: PAGE }).request({
+      createBrowserNetworkStack({ resolveAddresses, baseUrl: PAGE }).request({
         url: "https://page.example/self.png",
         initiator: PAGE,
         destination: "image",
@@ -231,7 +252,7 @@ void test("require-corp: CORP enforced per redirect hop (first hop clean, second
       ["https://other.example/final.png", () => ({ status: 200, body: "x" })],
     ]),
     async () => {
-      const s = createBrowserNetworkStack({ baseUrl: PAGE });
+      const s = createBrowserNetworkStack({ resolveAddresses, baseUrl: PAGE });
       await assert.rejects(
         s.request({
           url: "https://cdn.example/go.png",
@@ -258,9 +279,10 @@ void test("credentialless: cross-origin gated request goes out anonymous", async
       ],
     ]),
     async () => {
-      const s = createBrowserNetworkStack({ baseUrl: PAGE });
+      const s = createBrowserNetworkStack({ resolveAddresses, baseUrl: PAGE });
       // Plant a cookie for the CDN origin via a normal credentialed hit.
-      await s.request({ url: "https://cdn.example/res.png", initiator: PAGE, destination: "image", mode: "no-cors" });
+      await s.request({ url: "https://cdn.example/res.png", initiator: PAGE, destination: "image", mode: "no-cors", credentials: "include" });
+      assert.equal(s.jar.cookieHeader("https://cdn.example/"), "cd=1");
       // Now the SAME url under credentialless must NOT send it back.
       return s.request({
         url: "https://cdn.example/res.png",
@@ -290,7 +312,7 @@ void test("credentialless: same-origin gated request keeps jar credentials", asy
       ["https://page.example/img.png", () => ({ status: 200, body: "i" })],
     ]),
     async () => {
-      const s = createBrowserNetworkStack({ baseUrl: PAGE });
+      const s = createBrowserNetworkStack({ resolveAddresses, baseUrl: PAGE });
       await s.request({
         url: "https://page.example/seed",
         initiator: PAGE,
@@ -316,7 +338,7 @@ void test("credentialless: same-origin gated request keeps jar credentials", asy
   );
 });
 
-void test("require-corp iframe nav: child needs CORP AND its own non-unsafe COEP", async () => {
+void test("require-corp embedded navigations need an allowing CORP and COEP", async () => {
   await withStubbedFetch(
     new Map<string, Responder>([
       // CORP ok but no COEP → still rejected under a require-corp embedder.
@@ -337,34 +359,22 @@ void test("require-corp iframe nav: child needs CORP AND its own non-unsafe COEP
       ],
     ]),
     async () => {
-      const s = createBrowserNetworkStack({ baseUrl: PAGE });
-      await assert.rejects(
-        s.request({
-          url: "https://frame.example/nocoep",
-          initiator: PAGE,
-          destination: "iframe",
-          mode: "navigate",
-          initiatorCoep: "require-corp",
-        }),
-        /embedder-policy/i,
-      );
-      const ok = await s.request({
-        url: "https://frame.example/good",
-        initiator: PAGE,
-        destination: "iframe",
-        mode: "navigate",
-        initiatorCoep: "require-corp",
-      });
-      assert.equal(ok.status, 200);
+      const s = createBrowserNetworkStack({ resolveAddresses, baseUrl: PAGE });
+      for (const destination of ["iframe", "object", "embed"]) {
+        const options = { initiator: PAGE, destination, mode: "navigate", initiatorCoep: "require-corp" as const };
+        await assert.rejects(s.request({ url: "https://frame.example/nocoep", ...options }), /embedder-policy/i);
+        const ok = await s.request({ url: "https://frame.example/good", ...options });
+        assert.equal(ok.status, 200);
+      }
     },
   );
 });
 
-void test("unsafe-none initiator: CORP never enforced (regression)", async () => {
+void test("unsafe-none initiator: cross-origin no-cors permits a response without CORP", async () => {
   const { result } = await withStubbedFetch(
     new Map([["https://cdn.example/x.png", () => ({ status: 200, body: "p" })]]),
     () =>
-      createBrowserNetworkStack({ baseUrl: PAGE }).request({
+      createBrowserNetworkStack({ resolveAddresses, baseUrl: PAGE }).request({
         url: "https://cdn.example/x.png",
         initiator: PAGE,
         destination: "image",

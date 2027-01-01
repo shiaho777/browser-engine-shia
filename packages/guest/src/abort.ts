@@ -11,15 +11,8 @@
  */
 import { Event, EventTarget } from "./event-system.js";
 
-/** Minimal DOMException shape (name + message) for abort reasons. */
-export class DOMException extends Error {
-  override readonly name: string;
-
-  constructor(message: string, name: string) {
-    super(message);
-    this.name = name;
-  }
-}
+export const DOMException = globalThis.DOMException;
+export type DOMException = InstanceType<typeof DOMException>;
 
 const ABORT_ERROR_MESSAGE = "The operation was aborted.";
 let CREATION_SEQUENCE = 0;

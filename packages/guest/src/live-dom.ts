@@ -29,6 +29,7 @@ export interface LiveNode {
   tag: string | undefined;
   attrs: Map<string, string> | undefined;
   text: string | undefined;
+  documentType?: DomNode["documentType"];
   children: NodeId[];
   parent: NodeId | null;
 }
@@ -56,6 +57,7 @@ export class LiveDom {
         tag: node.tag,
         attrs: node.attrs !== undefined ? new Map(node.attrs) : undefined,
         text: node.text,
+        ...(node.documentType === undefined ? {} : { documentType: node.documentType }),
         children: [...node.children],
         parent: node.parent,
       };
@@ -201,6 +203,7 @@ export class LiveDom {
       tag: live.tag,
       attrs: live.attrs !== undefined ? new Map(live.attrs) : undefined,
       text: live.text,
+      ...(live.documentType === undefined ? {} : { documentType: live.documentType }),
       children: Object.freeze([...live.children]),
       parent: live.parent,
     }) as DomNode;

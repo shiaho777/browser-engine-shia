@@ -56,6 +56,8 @@ export {
   type ReftestBaseline,
 } from "./checks.js";
 
+import { pathToFileURL } from "node:url";
+
 import { formatStatus, runPhase0Checks } from "./checks.js";
 import { runRender } from "./render.js";
 import { runWptCommand } from "./wpt-run.js";
@@ -95,35 +97,54 @@ export {
   collectImagesAsync,
   warmDecodeImageBytes,
   collectFirstImageNodes,
+  imagePreloadSource,
   imageSourceCandidates,
+  imageRequestKey,
+  isResourceImageElement,
+  isSvgImageElement,
+  svgImageHref,
   parseSrcset,
   parseSizes,
   tryDecode,
+  setImageDecodeBackground,
   decodeDataUrl,
   type ImageLoader,
   type AsyncImageLoader,
   type ImageSourceContext,
+  type LoadedImage,
+  type ImageLoadFailure,
+  type DeferredImageBytes,
+  type DeferredImageRequest,
   type SrcsetCandidate,
 } from "./images.js";
+export { embeddedSvgImageHref, serializeSvgImage, svgComputedAttributes, svgGeometryViewport, svgImageUsedSize } from "./svg-style.js";
 export {
   loadResources,
   loadResourcesWithTrace,
+  loadResourceUrlsWithTrace,
   discoverSubresources,
   resolveUrl,
   cacheLoader,
   defaultFetch,
   documentBaseUrl,
   documentReferrerPolicy,
+  headerReferrerPolicy,
+  referrerPolicyToken,
+  collectStylesheetRequestSettings,
   collectCrossoriginSettings,
   collectSubresourceDestinations,
   type FetchFn,
   type ResourceCache,
+  type ResourceSource,
   type ResourceLoadEvent,
   type ResourceLoadResult,
 } from "./loader.js";
 export {
   pipelineShaper,
   pipelineShaperFor,
+  characterWidthRatioFor,
+  normalLineHeightFor,
+  browserFontPreferences,
   pipelineFontRegistry,
   pipelineRasterSource,
   pipelineFaceTable,
@@ -132,8 +153,12 @@ export {
   pipelineBoldFaces,
 } from "./fonts.js";
 export {
+  layoutWithWebFonts,
+  prepareWebFonts,
+  pendingWebFonts,
   registerFontFaces,
   registerFontFacesSync,
+  webFontRevision,
   type WebFontEvent,
   type WebFontOptions,
 } from "./webfonts.js";
@@ -168,6 +193,7 @@ export {
   qFinePaint,
 } from "./fine.js";
 export type { DomMutation, DomMutationSink, LayoutDamageStore } from "./fine.js";
+export { isXhtmlMimeType, navigationXmlContentType, parseNavigationXmlTree, parseXhtmlTree } from "./xml-document.js";
 
 // ---- M3.2: scripting bridge (real V8 JavaScript drives the DOM) ------------
 export { runScript, buildDocumentApi, type ScriptResult } from "./script.js";
@@ -218,21 +244,27 @@ export {
   runScriptsOnSession,
   runScriptsOnSessionReal,
   installNavigationGlobals,
+  openerWindowFor,
   type EventDrivenRun,
   type GuestBrowserFetch,
   type NavigationHost,
+  type NavigationDocument,
   type ScriptNetworkOptions,
   type SessionStorageBag,
-  type StorageAreaLike,
 } from "./event-loop.js";
+export { runInDocument } from "./document-execution.js";
+export type { StorageAreaLike, StorageChange } from "./storage-api.js";
 export { runModuleScripts, isEsmSupported, type ModuleEntry, type ModuleRunResult } from "./esm-runner.js";
 export {
   ServiceWorkerRegistry,
   createServiceWorkerContainer,
+  type PushPayload,
+  type PushSubscriptionRecord,
   type ServiceWorkerRegistryDeps,
   type SwContainerDeps,
   type SwState,
 } from "./service-worker.js";
+export { CacheDirectory, type StoredCacheEntry } from "./sw-cache.js";
 export {
   SharedWorkerRegistry,
   makeSharedWorkerCtor,
@@ -253,11 +285,22 @@ export {
   type MediaFetchInit,
   type MediaProbeResult,
   type DecodedAudio,
+  type AudioPlayback,
+  type VideoPresentation,
   type MediaElementState,
 } from "./media.js";
+export type { MediaFetchResult } from "./media-range.js";
+export { cuePresentation, type CueFormat, type VTTCue } from "./media-text-track.js";
+export { markVideoFramePresented, readVideoFrame, setVideoFrameClock, type VideoFrameRing } from "./media-video.js";
+export { pcmBatchWindow, waitForPcmBatchWindow } from "./media-pcm.js";
+export type { AudioBatchOffer } from "./media.js";
+export { virtualNetworkTransport, type VirtualResource } from "./virtual-fetch.js";
+export { clampScrollOffset, scrollInset, scrollsTowardLeft, viewportScrollRange } from "./window-viewport.js";
 
 // ---- UA + document stylesheet collection -----------------------------------
-export { documentStylesheets, uaStylesheet } from "./stylesheets.js";
+export { controlChromeOf, decodeCssDataUrl, documentStylesheets, uaStylesheet, type LinkedStylesheet } from "./stylesheets.js";
+export { EMPTY_STYLE_IMPORTS, loadStyleImports, parseStyleSource, styleText, type StyleImportGraph } from "./stylesheets.js";
+export { isActiveStylesheetLink, isEnabledStylesheetLink, isPreferredStylesheetLink } from "./link-rel.js";
 
 // ---- RFC 0027: Content-Security-Policy -------------------------------------
 export {
@@ -266,6 +309,8 @@ export {
   cspFromMeta,
   cspHash,
   documentCsp,
+  intersectSandboxTokens,
+  workerSandboxAllows,
   parseCspValue,
   type CspFetchKind,
   type CspInlineTarget,
@@ -360,6 +405,11 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
 }
 
 // Execute when invoked directly (the `browser-engine` bin / `node dist/index.js`).
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   process.exitCode = await runCli();
 }
+export { ResourceTimingTimeline } from "./resource-timing.js";
+export {
+  disposeMessage, messageTransferList, prepareWindowMessage, receiveWindowMessage, scheduleWindowMessage,
+  type WindowMessage, type MessagePacket,
+} from "./message-channel.js";

@@ -14,15 +14,18 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { decodePng } from "@browser-engine/test-harness";
+import { decodePng, encodePng } from "@browser-engine/test-harness";
 
 import {
   renderHtmlToPng,
   renderFileToPng,
+  renderUrlToPng,
   surfaceSizeFor,
   parseRenderArgs,
   formatStageTrace,
@@ -33,6 +36,53 @@ import {
 } from "./render.js";
 
 const HELLO = new TextEncoder().encode("<div>hello</div>");
+
+void test("URL rendering paints the body canvas with the image from a redirected stylesheet import", async () => {
+  const colors = [18, 93, 65, 255, 175, 98, 28, 255];
+  const pattern = encodePng({ width: 2, height: 1, data: Uint8Array.from(colors) });
+  const seen: string[] = [];
+  const server = createServer((req, res) => {
+    seen.push(req.url ?? "");
+    switch (req.url) {
+      case "/start": res.writeHead(302, { location: "/article/index.html" }).end(); return;
+      case "/article/index.html":
+        res.writeHead(200, { "content-type": "text/html" }).end('<!doctype html><link rel="stylesheet" href="theme.css">');
+        return;
+      case "/article/theme.css": res.writeHead(302, { location: "/assets/v2/current.css" }).end(); return;
+      case "/assets/v2/current.css":
+        res.writeHead(200, { "content-type": "text/css" }).end('@import "forward.css";');
+        return;
+      case "/assets/v2/forward.css": res.writeHead(302, { location: "/theme/imported.css" }).end(); return;
+      case "/theme/imported.css":
+        res.writeHead(200, { "content-type": "text/css" }).end("body { background: url(tile.png) }");
+        return;
+      case "/theme/tile.png": res.writeHead(200, { "content-type": "image/png" }).end(pattern); return;
+      default: res.writeHead(404).end();
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address !== null && typeof address !== "string");
+  const origin = `http://127.0.0.1:${address.port}`;
+  try {
+    const result = await renderUrlToPng(origin + "/start", undefined, { trace: true });
+    const png = decodePng(result.png);
+    const offset = (png.height - 1) * png.width * 4;
+    assert.deepEqual([...png.data.slice(offset, offset + 8)], colors);
+    assert.deepEqual(seen, ["/start", "/article/index.html", "/article/theme.css", "/assets/v2/current.css",
+      "/assets/v2/forward.css", "/theme/imported.css", "/theme/tile.png"]);
+    assert.deepEqual(result.resourceTrace?.loadedResources,
+      [origin + "/article/theme.css", origin + "/assets/v2/forward.css", origin + "/theme/tile.png"]);
+    const html = new TextEncoder().encode(
+      `<!doctype html><style>html { background-image: url(data:image/png;base64,${Buffer.from(pattern).toString("base64")}) }</style>`,
+    );
+    const inline = decodePng(renderHtmlToPng(html).png);
+    assert.deepEqual([...inline.data.slice(offset, offset + 8)], colors);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
 
 void test("Req 14.1: <div>hello</div> renders through the full pipeline to a valid PNG", () => {
   const result = renderHtmlToPng(HELLO);

@@ -108,8 +108,6 @@ void test("Req 3.4: ComputedStyle carries NO geometry field after adding the new
 });
 
 void test("Req 3.2: a malformed new-property value falls back to initial (no crash)", () => {
-  // A `%` translate needs the box size (unavailable to the cascade) → fails to
-  // parse → cascade uses the initial value rather than fabricating a matrix.
-  const cs = cascadeFirstElement("<div></div>", "div { transform: translate(50%) }");
+  const cs = cascadeFirstElement("<div></div>", "div { transform: translate(50invalid) }");
   assert.equal(cs["transform"], "none", "unparseable transform falls back to initial none");
 });

@@ -8,6 +8,7 @@
     color: red;
     width: 40px;
     font-size: 20px;
+    line-height: 24px;
   }
 </style>
 <body>
@@ -27,8 +28,8 @@ test(function () {
 
 test(function () {
   var cs = getComputedStyle(document.getElementById("target"));
-  assert_equals(cs.getPropertyValue("height"), "auto", "unset height resolves to the cascade initial value");
+  assert_equals(cs.getPropertyValue("height"), "24px", "auto height resolves to the line box height");
   assert_equals(cs.getPropertyValue("unknown-property"), "", "unknown CSS property returns an empty string");
-}, "getComputedStyle exposes initial values and empty unknown properties");
+}, "getComputedStyle exposes auto height and empty unknown properties");
 </script>
 </body>

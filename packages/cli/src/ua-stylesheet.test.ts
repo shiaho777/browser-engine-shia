@@ -58,3 +58,15 @@ h1 { color: #1d4ed8; font-size: 28px; background-color: #fee2e2; }
     assert.ok(Number(h1Bg.rect.y) >= 24, `h1 background should be below body margin, got ${h1Bg.rect.y}`);
   }
 });
+
+void test("linked sheet reuse verifies bytes and preserves the exact resource base", async () => {
+  const { parseStyleSource } = await import("./stylesheets.js");
+  const url = "https://linked.test/site.css";
+  const bytes = new TextEncoder().encode("p{color:red}");
+  const first = parseStyleSource({ bytes, url });
+  assert.equal(parseStyleSource({ bytes: bytes.slice(), url }) === first, true);
+  const other = parseStyleSource({ bytes, url: "https://linked.test/sub/site.css" });
+  assert.notEqual(other.sourceUrl, first.sourceUrl);
+  bytes.set(new TextEncoder().encode("p{color:tan}"));
+  assert.notDeepEqual(parseStyleSource({ bytes, url }).rules, first.rules);
+});

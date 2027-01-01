@@ -1,0 +1,7 @@
+{
+  "source": "https://raw.githubusercontent.com/mozilla-firefox/firefox/db2c22671badc61a0992a9476862fd3369f03f1d/security/manager/ssl/nsSTSPreloadList.inc",
+  "sha256": "2cd13719ce6711db9e5d57cd671d6ac304e059fe835677fe6bcca58b2b7644c8",
+  "expiresAt": "2027-03-26T18:54:01.669Z",
+  "entries": 123843,
+  "license": "MPL-2.0"
+}

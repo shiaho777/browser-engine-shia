@@ -24,6 +24,7 @@ import vm from "node:vm";
 import { DEFAULT_MEDIA_ENVIRONMENT } from "@browser-engine/css-parser";
 import { FineSession } from "./fine.js";
 import { buildDocumentApi } from "./script.js";
+import { registerPromiseRealm } from "./event-loop.js";
 import { CSS } from "./css-supports.js";
 import { createMatchMedia } from "./match-media.js";
 import { createMediaPreferences } from "./preferences.js";
@@ -54,6 +55,7 @@ export interface WptSuiteReport {
   readonly passed: number;
   readonly failed: number;
   readonly errored: number;
+  readonly harnessErrors: number;
   /** Per-file reports, keyed by the test's path relative to the suite root. */
   readonly byFile: ReadonlyMap<string, WptReport>;
   /** Optional aggregate query trace across every WPT file in this suite run. */
@@ -70,15 +72,22 @@ export interface WptSuiteOptions {
   readonly trace?: boolean;
   /** Document URL used for URL/base resolution inside the engine. */
   readonly documentUrl?: string;
+  readonly officialHarness?: string;
+  readonly resourceRoot?: string;
+  readonly runPage?: WptPageRunner;
+  readonly pageFiles?: ReadonlySet<string>;
 }
+
+export type WptPageRunner = (file: string, resourceRoot: string) => Promise<WptReport>;
 
 /** How to resolve a support resource include to its source text (or `undefined`). */
 export type ResourceResolver = (src: string) => string | undefined;
 const encodeResource = (s: string): Uint8Array => new TextEncoder().encode(s);
 
 /** Resource paths that OUR harness supplies, so a real include of them is a no-op. */
-function isHarnessResource(src: string): boolean {
-  return /testharness(report)?\.js|testdriver|\/common\/|idlharness/.test(src);
+function isHarnessResource(src: string, official = false): boolean {
+  return official ? /(?:^|\/)testharness(?:report)?\.js(?:$|[?#])/.test(src)
+    : /testharness(report)?\.js|testdriver|\/common\/|idlharness/.test(src);
 }
 
 // ---------------------------------------------------------------------------
@@ -352,6 +361,14 @@ export async function runWptHtml(
   // The guest vm context exists only after the sandbox is assembled below, so
   // the inline-handler compiler closes over a slot assigned right after.
   let guestContext: vm.Context | null = null;
+  const windowTarget = new EventTarget();
+  const reportError = (error: unknown): void => {
+    const message = typeof error === "object" && error !== null && "message" in error && typeof error.message === "string"
+      ? error.message : String(error);
+    const onerror = guestContext?.["onerror"] as unknown;
+    if (typeof onerror === "function" && (onerror as (...args: unknown[]) => unknown)(message, options.documentUrl, 0, 0, error) === true) return;
+    windowTarget.dispatchEvent(Object.assign(new Event("error", { cancelable: true }), { error, message }));
+  };
   const session = new FineSession(
     documentHtml(html),
     options.documentUrl ?? "wpt://doc",
@@ -363,11 +380,13 @@ export async function runWptHtml(
       },
     },
   );
-  const frameSlot: { current: (cb: () => void) => void } = {
-    current: (cb) => queueMicrotask(cb),
+  const frameSlot: { current: (cb: (time: number) => void) => void } = {
+    current: (cb) => queueMicrotask(() => cb(performance.now())),
   };
-  const { document, globals } = buildDocumentApi(session, {
+  const { document, globals, installNamedProperties, bindWsRealm, disposeDocumentResources } = buildDocumentApi(session, {
     scheduleFrame: (cb) => frameSlot.current(cb),
+    queueMicrotask,
+    onListenerError: reportError,
     inlineHandlerCompiler: (body): unknown => vm.runInContext(`(function (event) {\n${body}\n})`, guestContext as vm.Context),
     // a/area activation navigates: update the sandbox location and fire a
     // hashchange at the window (only when the fragment actually changed).
@@ -381,10 +400,16 @@ export async function runWptHtml(
       if (typeof handler === "function") (handler as (e: unknown) => void)({ oldURL, newURL });
     },
   });
-  const harness = buildAsyncHarness();
-  const sandbox: Record<string, unknown> = { document, ...globals, ...harness.globals };
+  const official = options.officialHarness !== undefined;
+  const harness = official ? undefined : buildAsyncHarness();
+  const sandbox: Record<string, unknown> = { document, ...globals, ...harness?.globals };
   const sandboxLocation: Record<string, unknown> = {
     href: options.documentUrl ?? "wpt://doc",
+    get origin() { return new URL(String(this["href"])).origin; },
+    get pathname() { return new URL(String(this["href"])).pathname; },
+    get protocol() { return new URL(String(this["href"])).protocol; },
+    get host() { return new URL(String(this["href"])).host; },
+    get search() { return new URL(String(this["href"])).search; },
     get hash() {
       const href = String(this["href"]);
       const index = href.indexOf("#");
@@ -399,6 +424,8 @@ export async function runWptHtml(
   sandbox["self"] = sandbox;
   sandbox["globalThis"] = sandbox;
   sandbox["window"] = sandbox;
+  sandbox["parent"] = sandbox;
+  sandbox["top"] = sandbox;
   // Real event-platform constructors: tests build targets and synthetic events
   // directly (`new EventTarget()`, `new Event("x")`), and abortable listener
   // options need the abort surface (DOM §3.2). The sandbox itself is the
@@ -441,43 +468,96 @@ export async function runWptHtml(
   const mediaPreferences = createMediaPreferences();
   sandbox["navigator"] = { preferences: mediaPreferences.api };
   sandbox["matchMedia"] = createMatchMedia(() => mediaPreferences.environment(DEFAULT_MEDIA_ENVIRONMENT));
-  sandbox["CSS"] = CSS;
+  sandbox["CSS"] ??= CSS;
   installConstructableStylesheets(sandbox);
-  // HTML named access: an element's id is a property of the window when that
-  // name is not already a global. Tests read `ex_ref` / `media_sheet` that way.
-  for (const node of session.dom.nodes.values()) {
-    if (node.kind !== "element") continue;
-    const id = node.attrs?.get("id");
-    if (id === undefined || id === "" || sandbox[id] !== undefined) continue;
-    const named = (document as { getElementById(elementId: string): object | null }).getElementById(id);
-    if (named !== null) sandbox[id] = named;
-  }
-  const windowTarget = new EventTarget();
   sandbox["addEventListener"] = windowTarget.addEventListener.bind(windowTarget);
   sandbox["removeEventListener"] = windowTarget.removeEventListener.bind(windowTarget);
-  sandbox["dispatchEvent"] = windowTarget.dispatchEvent.bind(windowTarget);
+  sandbox["dispatchEvent"] = (event: Event | { type: string; reason?: unknown; promise?: unknown; cancelable?: boolean }) => {
+    if (event instanceof Event) return windowTarget.dispatchEvent(event);
+    const notification = Object.assign(new Event(event.type, { cancelable: event.cancelable === true }), {
+      reason: event.reason, promise: event.promise,
+    });
+    return windowTarget.dispatchEvent(notification);
+  };
 
   let harnessError: string | null = null;
+  let subtests: readonly WptSubtest[] = harness?.subtests ?? [];
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const registerTimer = (fn: unknown, delay: unknown, ...args: unknown[]): ReturnType<typeof setTimeout> => {
+    if (typeof fn !== "function") throw new TypeError("Timer callback must be a function");
+    const callback = fn as (...values: unknown[]) => void;
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      try { callback(...args); }
+      catch (error) { reportError(error); }
+    }, Number(delay) || 0);
+    timers.add(timer);
+    return timer;
+  };
+  if (official) {
+    sandbox["setTimeout"] = registerTimer;
+    sandbox["clearTimeout"] = (timer: ReturnType<typeof setTimeout>) => {
+      clearTimeout(timer);
+      timers.delete(timer);
+    };
+    sandbox["queueMicrotask"] = queueMicrotask;
+  }
   vm.createContext(sandbox);
   guestContext = sandbox;
+  const stopNamedProperties = installNamedProperties(sandbox);
+  bindWsRealm(vm.runInContext("({TypeError, ArrayBuffer, Uint8ClampedArray})", sandbox) as Parameters<typeof bindWsRealm>[0]);
+  const closePromises = registerPromiseRealm(sandbox, sandbox);
   try {
+    let upstream: Promise<void> | undefined;
+    if (options.officialHarness !== undefined) {
+      vm.runInContext(options.officialHarness, sandbox, { filename: "/resources/testharness.js", timeout: 5000 });
+      upstream = new Promise<void>((resolve) => {
+        sandbox["__shiaWptComplete"] = (results: readonly { name: string; status: number; message: string | null }[],
+          status: { status: number; message: string | null }): void => {
+          subtests = results.map((result) => ({
+            name: result.name, status: result.status === 0 ? "PASS" : result.status === 1 ? "FAIL" : "ERROR",
+            message: result.message,
+          }));
+          if (status.status !== 0) harnessError = status.message ?? `WPT harness status ${status.status}`;
+          resolve();
+        };
+      });
+      vm.runInContext("setup({output:false, explicit_timeout:true});add_completion_callback(__shiaWptComplete);", sandbox, { timeout: 5000 });
+      delete sandbox["__shiaWptComplete"];
+    }
     for (const script of extractScripts(html)) {
       let source = script.content;
       if (script.src !== undefined) {
-        if (isHarnessResource(script.src)) continue; // provided by our harness.
-        source = resolveResource?.(script.src) ?? "";
+        if (isHarnessResource(script.src, official)) continue; // provided by our harness.
+        const resolved = resolveResource?.(script.src);
+        if (official && resolved === undefined) throw new Error(`Missing WPT support resource ${script.src}`);
+        source = resolved ?? "";
       }
       if (source.trim() === "") continue;
       vm.runInContext(source, sandbox, { timeout: 5000 });
     }
     // `load` is a macrotask so a test can subscribe during its startup
     // microtask and still observe it. Parser-blocking scripts run first.
-    setTimeout(() => {
+    registerTimer(() => {
       windowTarget.dispatchEvent(new Event("load"));
     }, 0);
-    await harness.settle(20000);
+    if (upstream === undefined) await harness?.settle(20000);
+    else await Promise.race([
+      upstream,
+      new Promise<void>((resolve) => {
+        registerTimer(() => {
+          vm.runInContext("timeout()", sandbox, { timeout: 5000 });
+          harnessError ??= "WPT harness timed out";
+          resolve();
+        }, 20000);
+      }),
+    ]);
   } catch (error) {
     harnessError = error instanceof Error ? error.message : String(error);
+  } finally {
+    for (const timer of timers) clearTimeout(timer);
+    closePromises();
+    stopNamedProperties();
   }
   let traceError: string | undefined;
   if (collector !== undefined) {
@@ -488,13 +568,14 @@ export async function runWptHtml(
     }
   }
 
-  const passed = harness.subtests.filter((t) => t.status === "PASS").length;
-  const failed = harness.subtests.length - passed;
+  disposeDocumentResources();
+  const passed = subtests.filter((t) => t.status === "PASS").length;
+  const failed = subtests.length - passed;
   return collector === undefined
-    ? { subtests: harness.subtests, passed, failed, harnessError }
+    ? { subtests, passed, failed, harnessError }
     : traceError === undefined
-      ? { subtests: harness.subtests, passed, failed, harnessError, trace: collector.trace() }
-      : { subtests: harness.subtests, passed, failed, harnessError, trace: collector.trace(), traceError };
+      ? { subtests, passed, failed, harnessError, trace: collector.trace() }
+      : { subtests, passed, failed, harnessError, trace: collector.trace(), traceError };
 }
 
 /** Run a `.window.js` / `.any.js` WPT test (JS body, implicit window/document). */
@@ -506,8 +587,12 @@ export async function runWptScriptFile(
   // `// META: script=foo.js` headers pull in extra includes (resolved from disk).
   const metaIncludes = [...source.matchAll(/^\/\/\s*META:\s*script=(.+)$/gim)].map((m) => (m[1] ?? "").trim());
   const prelude = metaIncludes
-    .filter((s) => !isHarnessResource(s))
-    .map((s) => resolveResource?.(s) ?? "")
+    .filter((s) => !isHarnessResource(s, options.officialHarness !== undefined))
+    .map((s) => {
+      const content = resolveResource?.(s);
+      if (options.officialHarness !== undefined && content === undefined) throw new Error(`Missing WPT support resource ${s}`);
+      return content ?? "";
+    })
     .join("\n");
   const html = "<html><head></head><body></body></html>";
   // Wrap as a single inline script so the HTML runner executes it.
@@ -569,12 +654,17 @@ export async function runWptFile(
   options: WptSuiteOptions = {},
 ): Promise<readonly [string, WptReport]> {
   const full = path.isAbsolute(file) ? file : path.join(root, file);
+  const resourceRoot = options.resourceRoot ?? root;
+  const suitePath = path.relative(root, full).split(path.sep).join("/");
+  if (options.runPage !== undefined && (options.pageFiles === undefined || options.pageFiles.has(suitePath))) {
+    return [suitePath, await options.runPage(full, resourceRoot)];
+  }
   const resolve: ResourceResolver = (src) => {
     const wptPath = pathFromWptDocumentUrl(src);
     const target = wptPath !== null
-      ? path.join(root, wptPath)
+      ? path.join(resourceRoot, wptPath)
       : src.startsWith("/")
-        ? path.join(root, src)
+        ? path.join(resourceRoot, src)
         : path.join(path.dirname(full), src);
     try {
       return readFileSync(target, "utf8");
@@ -583,7 +673,7 @@ export async function runWptFile(
     }
   };
   const source = readFileSync(full, "utf8");
-  const relative = path.relative(root, full).split(path.sep).join("/");
+  const relative = path.relative(resourceRoot, full).split(path.sep).join("/");
   const documentUrl = `wpt://doc/${relative}`;
   const report = /\.(window|any)\.js$/.test(full)
     ? await runWptScriptFile(source, resolve, { ...options, documentUrl })
@@ -616,6 +706,7 @@ export async function runWptFiles(
   let passed = 0;
   let failed = 0;
   let errored = 0;
+  let harnessErrors = 0;
 
   for (const file of files) {
     const relative = path.relative(root, path.isAbsolute(file) ? file : path.join(root, file)).split(path.sep).join("/");
@@ -624,7 +715,7 @@ export async function runWptFiles(
       [, report] = await runWptFile(
         root,
         file,
-        collector === undefined ? {} : { trace: true },
+        options,
       );
     } catch (error) {
       // One file's escaped exception (e.g. a throw inside a timer callback the
@@ -640,15 +731,20 @@ export async function runWptFiles(
     if (collector !== undefined) {
       replayTrace(report.trace, collector);
     }
-    subtests += report.subtests.length;
+    const assertions = report.harnessError === null ? report.subtests : report.subtests.filter((test) => test.name !== "(harness)");
+    subtests += assertions.length;
     passed += report.passed;
-    failed += report.subtests.filter((t) => t.status === "FAIL").length;
-    errored += report.subtests.filter((t) => t.status === "ERROR").length;
+    failed += assertions.filter((test) => test.status === "FAIL").length;
+    errored += assertions.filter((test) => test.status === "ERROR").length;
+    if (report.harnessError !== null) {
+      harnessErrors += 1;
+      errored += 1;
+    }
   }
 
   return collector === undefined
-    ? { files: files.length, subtests, passed, failed, errored, byFile }
-    : { files: files.length, subtests, passed, failed, errored, byFile, trace: collector.trace() };
+    ? { files: files.length, subtests, passed, failed, errored, harnessErrors, byFile }
+    : { files: files.length, subtests, passed, failed, errored, harnessErrors, byFile, trace: collector.trace() };
 }
 
 /**

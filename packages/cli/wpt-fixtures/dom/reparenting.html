@@ -41,7 +41,7 @@ test(function () {
   var stranger = document.createElement("span");
   stranger.id = "stranger";
 
-  assert_throws_js(Error, function () {
+  assert_throws_dom("NotFoundError", function () {
     one.removeChild(stranger);
   }, "removeChild rejects a node that is not this parent's child");
   assert_equals(stranger.parentNode, null, "failed removeChild leaves the stranger detached");

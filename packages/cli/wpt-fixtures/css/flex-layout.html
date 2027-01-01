@@ -46,11 +46,10 @@ test(function () {
 
 test(function () {
   // justify-content: center → two 50px items centered in 300px.
-  // Viewport x is the container content edge (16) plus the 100px centering offset.
   var r1 = document.getElementById("j1").getBoundingClientRect();
   var r2 = document.getElementById("j2").getBoundingClientRect();
-  assert_equals(r1.x, 116, "first centered item starts 100px into the container");
-  assert_equals(r2.x, 166, "second centered item starts 50px later");
+  assert_equals(r1.x, 108, "first centered item starts 100px into the container");
+  assert_equals(r2.x, 158, "second centered item starts 50px later");
 }, "justify-content: center centers items");
 
 test(function () {

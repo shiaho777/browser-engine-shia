@@ -13,49 +13,28 @@
  * `onmessage` or calling `start()` flushes the queue. `close()` on either
  * side severs the lane.
  *
- * Honest boundaries (same as RFC 0032): classic scripts only, V8
- * structured clone payloads, no transferables, `importScripts` sync via
- * data/file/curl, worker `fetch` is raw undici (page jar/CSP/COEP do not
- * cross the thread boundary).
  */
+import { workerLocation } from "./worker-location.js";
 import { parentPort, workerData } from "node:worker_threads";
 import vm from "node:vm";
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { DOMException, Event, MessageEvent, makeBlobClass, makeWebSocketApi } from "@browser-engine/guest";
+import { createWorkerGlobalContext } from "./worker-global-context.js";
+import { installWindowListeners } from "./window-events.js";
+import { registerPromiseRealm } from "./promise-events.js";
+import { bindMessageRealm, disposeMessageRealm, installMessageChannel } from "./message-channel.js";
+import { makeImageDataConstructor } from "./image-data.js";
+import { createImageBitmapApi } from "./image-bitmap.js";
+import { loadWorkerImport } from "./worker-script-import.js";
+import { createWorkerFetchClient, type WorkerFetchReply } from "./worker-fetch.js";
+import { WorkerSocketClient, type WorkerSocketReply } from "./worker-websocket.js";
 
 const data = workerData as {
   source: string;
   url: string;
   name: string;
+  socketInitiator?: string;
+  socketOpaque?: boolean;
 };
-
-/** Blocking fetch for `importScripts` — identical to dedicated-worker. */
-function syncFetch(url: string): Uint8Array | undefined {
-  try {
-    if (url.startsWith("data:")) {
-      const comma = url.indexOf(",");
-      if (comma < 0) return undefined;
-      const meta = url.slice(5, comma);
-      const body = url.slice(comma + 1);
-      return new TextEncoder().encode(
-        meta.endsWith(";base64") ? Buffer.from(body, "base64").toString("utf8") : decodeURIComponent(body),
-      );
-    }
-    if (url.startsWith("file://")) {
-      return new Uint8Array(readFileSync(fileURLToPath(url)));
-    }
-    if (/^https?:/i.test(url)) {
-      const out = execFileSync("curl", ["-sfL", "--max-time", "10", url], {
-        maxBuffer: 8 * 1024 * 1024,
-      });
-      return new Uint8Array(out);
-    }
-    return undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 /** lane → { port face, inbound dispatcher } — lanes die on either side's close. */
 const lanes = new Map<number, { port: Record<string, unknown>; dispatch: (payload: unknown) => void }>();
@@ -82,9 +61,9 @@ const makeLanePort = (lane: number): Record<string, unknown> => {
     for (const pending of inboundQueue.splice(0)) dispatch(pending);
   };
   const port: Record<string, unknown> = {
-    postMessage: (payload: unknown): void => {
+    postMessage: (payload: unknown, transfer?: readonly unknown[]): void => {
       if (closed) return;
-      parentPort?.postMessage({ t: "msg", lane, data: payload });
+      parentPort?.postMessage({ t: "msg", lane, data: payload }, transfer as never);
     },
     start,
     close: (): void => {
@@ -120,65 +99,232 @@ const makeLanePort = (lane: number): Record<string, unknown> => {
   return port;
 };
 
-const connectListeners: ((ev: { type: string; ports: readonly Record<string, unknown>[] }) => void)[] = [];
 
-const sandbox: Record<string, unknown> = {
-  location: { href: data.url, toString: () => data.url },
+/**
+ * Nested `SharedWorker` — a worker realm constructing another shared worker.
+ * The parent owns the registry, so the request is brokered over frames:
+ * `nestedOpen` allocates a lane in another realm, and this realm's port
+ * posts `nestedPost`/`nestedClose`; inbound replies arrive as `nestedMsg`.
+ */
+interface NestedClient {
+  dispatch: (payload: unknown) => void;
+  fail: (message: string) => void;
+}
+
+const nestedClients = new Map<number, NestedClient>();
+let nestedSeq = 0;
+
+function SharedWorker(url: unknown, opts?: unknown): Record<string, unknown> {
+  const opt =
+    typeof opts === "string"
+      ? { name: opts }
+      : ((opts ?? {}) as { type?: unknown; name?: unknown });
+  if (opt.type !== undefined && opt.type !== "classic") {
+    throw new TypeError(
+      `SharedWorker type "${typeof opt.type === "string" ? opt.type : "unknown"}" is not supported — only "classic" workers exist yet`,
+    );
+  }
+  const resolved = new URL(String(url), data.url).href;
+  const name = typeof opt.name === "string" ? opt.name : "";
+  const id = nestedSeq++;
+  const portListeners: ((ev: { data: unknown }) => void)[] = [];
+  const errorListeners: ((ev: unknown) => void)[] = [];
+  const inboundQueue: unknown[] = [];
+  let portOnmessage: unknown = null;
+  let workerOnerror: unknown = null;
+  let started = false;
+  let closed = false;
+
+  const dispatch = (payload: unknown): void => {
+    if (closed) return;
+    if (!started) {
+      inboundQueue.push(payload);
+      return;
+    }
+    const ev = { type: "message", data: payload };
+    if (typeof portOnmessage === "function") (portOnmessage as (e: unknown) => void)(ev);
+    for (const fn of [...portListeners]) fn(ev);
+  };
+  const fail = (message: string): void => {
+    const ev = { type: "error", message };
+    if (typeof workerOnerror === "function") (workerOnerror as (e: unknown) => void)(ev);
+    for (const fn of [...errorListeners]) fn(ev);
+  };
+  const start = (): void => {
+    if (started || closed) return;
+    started = true;
+    for (const pending of inboundQueue.splice(0)) dispatch(pending);
+  };
+
+  const port: Record<string, unknown> = {
+    postMessage: (payload: unknown, transfer?: readonly unknown[]): void => {
+      if (closed) return;
+      parentPort?.postMessage(
+        { t: "nestedPost", id, data: payload, ...(transfer !== undefined ? { transfer } : {}) },
+        transfer as never,
+      );
+    },
+    start,
+    close: (): void => {
+      if (closed) return;
+      closed = true;
+      inboundQueue.length = 0;
+      nestedClients.delete(id);
+      parentPort?.postMessage({ t: "nestedClose", id });
+    },
+    addEventListener: (type: string, fn: unknown): void => {
+      if (type === "message" && typeof fn === "function") {
+        portListeners.push(fn as (ev: { data: unknown }) => void);
+      }
+    },
+    removeEventListener: (type: string, fn: unknown): void => {
+      if (type !== "message") return;
+      const i = portListeners.indexOf(fn as (ev: { data: unknown }) => void);
+      if (i >= 0) portListeners.splice(i, 1);
+    },
+  };
+  Object.defineProperty(port, "onmessage", {
+    get: () => portOnmessage,
+    set: (fn: unknown) => {
+      portOnmessage = typeof fn === "function" ? fn : null;
+      start();
+    },
+    enumerable: true,
+    configurable: true,
+  });
+
+  const worker: Record<string, unknown> = {
+    port,
+    addEventListener: (type: string, fn: unknown): void => {
+      if (type === "error" && typeof fn === "function") {
+        errorListeners.push(fn as (ev: unknown) => void);
+      }
+    },
+    removeEventListener: (type: string, fn: unknown): void => {
+      if (type !== "error") return;
+      const i = errorListeners.indexOf(fn as (ev: unknown) => void);
+      if (i >= 0) errorListeners.splice(i, 1);
+    },
+  };
+  Object.setPrototypeOf(worker, (new.target?.prototype ?? SharedWorker.prototype) as object);
+  Object.defineProperty(worker, "onerror", {
+    get: () => workerOnerror,
+    set: (fn: unknown) => {
+      workerOnerror = typeof fn === "function" ? fn : null;
+    },
+    enumerable: true,
+    configurable: true,
+  });
+
+  nestedClients.set(id, { dispatch, fail });
+  parentPort?.postMessage({ t: "nestedOpen", id, url: resolved, name });
+  return worker;
+}
+
+const ctx = createWorkerGlobalContext("SharedWorkerGlobalScope");
+const sandbox: Record<string, unknown> = ctx;
+const scope = vm.runInContext("globalThis", ctx) as object;
+const RealmTypeError = vm.runInContext("TypeError", ctx) as typeof TypeError;
+const RealmPromise = vm.runInContext("Promise", ctx) as PromiseConstructor;
+const RealmPixelArray = vm.runInContext("Uint8ClampedArray", ctx) as Uint8ClampedArrayConstructor;
+const workerFetch = createWorkerFetchClient(data.url, (frame) => parentPort?.postMessage(frame),
+  (message) => new RealmTypeError(message));
+let closing = false;
+const workerSockets = new WorkerSocketClient(frame => parentPort?.postMessage(frame));
+const WorkerBlob = makeBlobClass();
+const workerWebSocket = makeWebSocketApi({ baseUrl: data.url, initiator: data.socketInitiator ?? data.url,
+  opaqueInitiator: data.socketOpaque === true, transport: workerSockets, BlobCtor: WorkerBlob,
+  queueTask: callback => setImmediate(() => { if (!closing) callback(); }) });
+workerWebSocket.bindRealm({ TypeError: RealmTypeError, ArrayBuffer: vm.runInContext("ArrayBuffer", ctx) as ArrayBufferConstructor });
+Object.assign(sandbox, {
+  location: workerLocation(data.url),
   name: data.name,
   setTimeout,
   clearTimeout,
   setInterval,
   clearInterval,
   queueMicrotask,
-  fetch: globalThis.fetch,
+  fetch: workerFetch.fetch,
+  WebSocket: workerWebSocket.WebSocket,
+  Blob: WorkerBlob,
+  DOMException,
+  Event,
+  Headers,
+  Request,
+  Response,
   console,
+  MessageEvent,
   onconnect: null,
   onerror: null,
+  SharedWorker,
   close: (): void => {
+    if (closing) return;
+    closing = true;
+    closePromiseRealm();
+    workerWebSocket.dispose();
+    workerSockets.dispose();
+    disposeMessageRealm(sandbox);
     parentPort?.close();
   },
   importScripts: (...urls: unknown[]): void => {
     for (const raw of urls) {
       const resolved = new URL(String(raw), data.url).href;
-      const bytes = syncFetch(resolved);
+      const bytes = loadWorkerImport(resolved, data.url, (request) => parentPort?.postMessage(request));
       if (bytes === undefined) {
         throw new Error(`importScripts: failed to load '${resolved}'`);
       }
       vm.runInContext(new TextDecoder().decode(bytes), ctx, { filename: resolved });
     }
   },
-  addEventListener: (type: unknown, fn: unknown): void => {
-    if (type === "connect" && typeof fn === "function") {
-      connectListeners.push(fn as (ev: { type: string; ports: readonly Record<string, unknown>[] }) => void);
-    }
-  },
-  removeEventListener: (type: unknown, fn: unknown): void => {
-    if (type === "connect") {
-      const i = connectListeners.indexOf(
-        fn as (ev: { type: string; ports: readonly Record<string, unknown>[] }) => void,
-      );
-      if (i >= 0) connectListeners.splice(i, 1);
-    }
-  },
-};
-sandbox["self"] = sandbox;
-sandbox["globalThis"] = sandbox;
+});
+installWindowListeners(sandbox, undefined, { reportException: (error) => { throw error; } });
+const closePromiseRealm = registerPromiseRealm(ctx, sandbox);
+const dispatchGlobal = sandbox["dispatchEvent"] as (event: Event) => boolean;
+sandbox["ImageData"] = makeImageDataConstructor(() => RealmPixelArray, message => new RealmTypeError(message));
+const bitmapApi = createImageBitmapApi(() => RealmPromise, undefined, message => new RealmTypeError(message));
+sandbox["ImageBitmap"] = bitmapApi.ImageBitmap;
+sandbox["createImageBitmap"] = bitmapApi.createImageBitmap;
+installMessageChannel(sandbox, task => setImmediate(() => { if (!closing) task(); }), false);
+bindMessageRealm(sandbox, ctx);
 
-const ctx = vm.createContext(sandbox);
+type LaneFrame =
+  | { t: "connect"; lane: number }
+  | { t: "msg"; lane: number; data?: unknown }
+  | { t: "close"; lane: number }
+  | { t: "nestedMsg"; id: number; data?: unknown }
+  | { t: "nestedError"; id: number; message?: string };
 
-interface LaneFrame {
-  t: "connect" | "msg" | "close";
-  lane: number;
-  data?: unknown;
-}
-
-parentPort?.on("message", (frame: LaneFrame) => {
+parentPort?.on("message", (frame: LaneFrame | WorkerFetchReply | WorkerSocketReply) => {
+  if (frame.t === "socketHistory") { workerWebSocket.disconnectForHistory(); return; }
+  if (frame.t === "socketOpened" || frame.t === "socketData" || frame.t === "socketClosed" || frame.t === "socketFailed") {
+    workerSockets.accept(frame);
+    return;
+  }
+  if (frame.t === "fetchResult" || frame.t === "fetchError") {
+    workerFetch.accept(frame);
+    return;
+  }
+  if (frame.t === "nestedMsg") {
+    nestedClients.get(frame.id)?.dispatch(frame.data);
+    return;
+  }
+  if (frame.t === "nestedError") {
+    nestedClients.get(frame.id)?.fail(frame.message ?? "SharedWorker failed to load");
+    return;
+  }
   if (frame.t === "connect") {
     const port = makeLanePort(frame.lane);
-    const ev = { type: "connect", ports: [port] };
-    const handler = sandbox["onconnect"];
-    if (typeof handler === "function") (handler as (e: unknown) => void)(ev);
-    for (const fn of [...connectListeners]) fn(ev);
+    const ev = new MessageEvent("connect", { data: "", source: port, ports: [port] });
+    ev._setTrusted(true);
+    ev._setTarget(scope);
+    ev._setCurrentTarget(scope);
+    ev._setPhase(2);
+    try {
+      dispatchGlobal(ev);
+    } finally {
+      ev._setCurrentTarget(null);
+      ev._setPhase(0);
+    }
     return;
   }
   if (frame.t === "close") {

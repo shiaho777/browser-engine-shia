@@ -27,6 +27,7 @@ void test("formatWptReport summarizes suite totals and failing files", () => {
     passed: 1,
     failed: 1,
     errored: 1,
+    harnessErrors: 1,
     byFile: new Map([
       [
         "dom/example.html",

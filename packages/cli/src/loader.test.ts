@@ -14,9 +14,21 @@ import { parseHtml } from "@browser-engine/html-parser";
 import { decodePng, encodePng } from "@browser-engine/test-harness";
 
 import { renderUrlToPng, type ResourceTrace } from "./render.js";
-import { discoverSubresources, documentBaseUrl, loadResources, loadResourcesWithTrace, resolveUrl, cacheLoader, type FetchFn } from "./loader.js";
+import { discoverSubresources, documentFetchSettings, documentBaseUrl, loadResources, loadResourcesWithTrace, resolveUrl, cacheLoader, type FetchFn } from "./loader.js";
 
 const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
+
+void test("resource discovery respects a late base, inert templates and live replacements", () => {
+  const url = "https://example.org/docs/index.html";
+  const parsed = parseHtml(enc('<template><base href="/inert/"><img src="skip"></template><img src="cover"><base href="/live/"><link rel="stylesheet" href="b.css">'));
+  assert.deepEqual(discoverSubresources(parsed, url), ["https://example.org/live/cover", "https://example.org/live/b.css"]);
+  const nodes = new Map(parsed.nodes);
+  const live = { ...parsed, nodes };
+  assert.equal(documentBaseUrl(live, url), "https://example.org/live/");
+  const base = [...nodes.values()].find(node => node.attrs?.get("href") === "/live/")!;
+  nodes.set(base.id, { ...base, attrs: new Map([["href", "/next/"]]) });
+  assert.deepEqual(discoverSubresources(live, url, { stylesheetsOnly: true }), ["https://example.org/next/b.css"]);
+});
 
 /** A deterministic fetch backed by a fixed URL→bytes map (no network). */
 function mockFetch(map: ReadonlyMap<string, Uint8Array>): FetchFn {
@@ -2532,26 +2544,27 @@ void test("renderUrlToPng applies only-all-and media-feature stylesheets", async
   assert.ok(trace.paintOps.includes("rect"), "only all and matching min-width applies");
 });
 
-void test("renderUrlToPng keeps unsupported range media-feature syntax inactive", async () => {
-  const { calls, pngBytes, trace } = await renderStylesheetMediaCase("screen and (width >= 1px)");
+void test("renderUrlToPng loads a stylesheet whose viewport range matches", async () => {
+  const { calls, cssBytes, pngBytes, trace } = await renderStylesheetMediaCase("screen and (width >= 1px)");
 
-  assert.equal(calls.length, 1);
-  assert.deepEqual(trace.discoveredResources, []);
-  assert.deepEqual(trace.loadedResources, []);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1], "https://site.test/theme.css");
+  assert.deepEqual(trace.discoveredResources, ["https://site.test/theme.css"]);
+  assert.deepEqual(trace.loadedResources, ["https://site.test/theme.css"]);
   assert.deepEqual(trace.missingResources, []);
-  assert.equal(trace.loadedBytes, 0);
-  assert.equal(trace.stylesheetCount, 1, "only the UA stylesheet is active");
-  assert.equal(trace.authorStylesheetCount, 0);
-  assert.equal(trace.authorRuleCount, 0);
-  assert.equal(trace.authorDeclarationCount, 0);
+  assert.equal(trace.loadedBytes, cssBytes);
+  assert.equal(trace.stylesheetCount, 2);
+  assert.equal(trace.authorStylesheetCount, 1);
+  assert.equal(trace.authorRuleCount, 1);
+  assert.equal(trace.authorDeclarationCount, 3);
   assert.equal(trace.decodedImageCount, 0);
-  assert.ok(!trace.paintOps.includes("rect"), "unsupported range syntax does not fake a match");
-  assert.ok(trace.paintOps.includes("text"), "the rest of the page still renders visible text");
+  assert.ok(trace.paintOps.includes("rect"));
+  assert.ok(trace.paintOps.includes("text"));
   assert.ok(pngBytes > 0);
 });
 
-void test("renderUrlToPng applies a later media-list item after unsupported range syntax", async () => {
-  const { calls, cssBytes, trace } = await renderStylesheetMediaCase("(width >= 1px), screen");
+void test("renderUrlToPng applies a later media-list item after a nonmatching width range", async () => {
+  const { calls, cssBytes, trace } = await renderStylesheetMediaCase("(width >= 5000px), screen");
 
   assert.equal(calls.length, 2);
   assert.equal(calls[1], "https://site.test/theme.css");
@@ -2584,21 +2597,22 @@ void test("renderUrlToPng keeps unsupported calc media-feature lengths inactive"
   assert.ok(pngBytes > 0);
 });
 
-void test("renderUrlToPng keeps unsupported hover media-feature syntax inactive", async () => {
-  const { calls, pngBytes, trace } = await renderStylesheetMediaCase("screen and (hover: hover)");
+void test("renderUrlToPng loads a stylesheet when the desktop pointer supports hover", async () => {
+  const { calls, cssBytes, pngBytes, trace } = await renderStylesheetMediaCase("screen and (hover: hover)");
 
-  assert.equal(calls.length, 1);
-  assert.deepEqual(trace.discoveredResources, []);
-  assert.deepEqual(trace.loadedResources, []);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1], "https://site.test/theme.css");
+  assert.deepEqual(trace.discoveredResources, ["https://site.test/theme.css"]);
+  assert.deepEqual(trace.loadedResources, ["https://site.test/theme.css"]);
   assert.deepEqual(trace.missingResources, []);
-  assert.equal(trace.loadedBytes, 0);
-  assert.equal(trace.stylesheetCount, 1, "only the UA stylesheet is active");
-  assert.equal(trace.authorStylesheetCount, 0);
-  assert.equal(trace.authorRuleCount, 0);
-  assert.equal(trace.authorDeclarationCount, 0);
+  assert.equal(trace.loadedBytes, cssBytes);
+  assert.equal(trace.stylesheetCount, 2);
+  assert.equal(trace.authorStylesheetCount, 1);
+  assert.equal(trace.authorRuleCount, 1);
+  assert.equal(trace.authorDeclarationCount, 3);
   assert.equal(trace.decodedImageCount, 0);
-  assert.ok(!trace.paintOps.includes("rect"), "unsupported hover feature does not fake a match");
-  assert.ok(trace.paintOps.includes("text"), "the rest of the page still renders visible text");
+  assert.ok(trace.paintOps.includes("rect"));
+  assert.ok(trace.paintOps.includes("text"));
   assert.ok(pngBytes > 0);
 });
 
@@ -2620,21 +2634,22 @@ void test("renderUrlToPng keeps empty media-feature syntax inactive", async () =
   assert.ok(pngBytes > 0);
 });
 
-void test("renderUrlToPng keeps unsupported boolean width media-feature syntax inactive", async () => {
-  const { calls, pngBytes, trace } = await renderStylesheetMediaCase("screen and (width)");
+void test("renderUrlToPng loads a stylesheet when the viewport width is nonzero", async () => {
+  const { calls, cssBytes, pngBytes, trace } = await renderStylesheetMediaCase("screen and (width)");
 
-  assert.equal(calls.length, 1);
-  assert.deepEqual(trace.discoveredResources, []);
-  assert.deepEqual(trace.loadedResources, []);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1], "https://site.test/theme.css");
+  assert.deepEqual(trace.discoveredResources, ["https://site.test/theme.css"]);
+  assert.deepEqual(trace.loadedResources, ["https://site.test/theme.css"]);
   assert.deepEqual(trace.missingResources, []);
-  assert.equal(trace.loadedBytes, 0);
-  assert.equal(trace.stylesheetCount, 1, "only the UA stylesheet is active");
-  assert.equal(trace.authorStylesheetCount, 0);
-  assert.equal(trace.authorRuleCount, 0);
-  assert.equal(trace.authorDeclarationCount, 0);
+  assert.equal(trace.loadedBytes, cssBytes);
+  assert.equal(trace.stylesheetCount, 2);
+  assert.equal(trace.authorStylesheetCount, 1);
+  assert.equal(trace.authorRuleCount, 1);
+  assert.equal(trace.authorDeclarationCount, 3);
   assert.equal(trace.decodedImageCount, 0);
-  assert.ok(!trace.paintOps.includes("rect"), "unsupported boolean width syntax does not fake a match");
-  assert.ok(trace.paintOps.includes("text"), "the rest of the page still renders visible text");
+  assert.ok(trace.paintOps.includes("rect"));
+  assert.ok(trace.paintOps.includes("text"));
   assert.ok(pngBytes > 0);
 });
 
@@ -2997,4 +3012,46 @@ void test("renderUrlToPng renders gracefully when a subresource 404s (no throw)"
   const map = new Map<string, Uint8Array>([[base, enc(html)]]);
   const { png } = await renderUrlToPng(base, mockFetch(map));
   assert.ok(png.length > 0, "the document still renders without the missing stylesheet");
+});
+
+void test("document fetch settings share discovery without pinning live metadata", () => {
+  const parsed = parseHtml(enc('<template><meta name=referrer content=origin></template><base href="/scripts/">' +
+    '<script crossorigin src="main.js"></script><meta name=referrer content=no-referrer>'));
+  const dom = { ...parsed, nodes: new Map(parsed.nodes) };
+  const url = "https://example.org/page";
+  const initial = documentFetchSettings(dom, url, "origin");
+  assert.equal(initial.referrerPolicy, "no-referrer");
+  assert.equal(initial.crossMap.get("https://example.org/scripts/main.js")?.credentials, "same-origin");
+  const script = [...dom.nodes.values()].find(n => n.tag === "script")!;
+  dom.nodes.set(script.id, { ...script, attrs: new Map(script.attrs).set("crossorigin", "use-credentials") });
+  assert.equal(documentFetchSettings(dom, url).crossMap.get("https://example.org/scripts/main.js")?.credentials, "include");
+});
+
+void test("session resource discovery follows changed origins, moved bases and live metadata", async () => {
+  const { FineSession } = await import("./fine.js");
+  const url = "https://example.org/root/";
+  const session = new FineSession('<base href="/a/"><base href="/b/"><meta name=referrer content=origin>' +
+    '<script src="main.js" crossorigin></script><template><img src="inert"></template><img src="cover.png">', url);
+  const { dom } = session;
+  const all = [...dom.nodes.values()];
+  const [a, b] = all.filter(node => node.tag === "base");
+  const script = all.find(node => node.tag === "script")!;
+  const meta = all.find(node => node.tag === "meta")!;
+  const image = all.find(node => node.tag === "img" && node.attrs?.get("src") === "cover.png")!;
+  const settings = () => documentFetchSettings(dom, url);
+  assert.equal(settings().crossMap.get("https://example.org/a/main.js")?.credentials, "same-origin");
+  session.setAttribute(script.id, "crossorigin", "use-credentials");
+  session.setAttribute(meta.id, "content", "no-referrer");
+  assert.equal(settings().referrerPolicy, "no-referrer");
+  assert.equal(settings().crossMap.get("https://example.org/a/main.js")?.credentials, "include");
+  session.insertBefore(a!.parent!, b!.id, a!.id);
+  assert.equal(documentBaseUrl(dom, url), "https://example.org/b/");
+  session.setAttribute(b!.id, "href", "/c/");
+  assert.ok(settings().crossMap.has("https://example.org/c/main.js"));
+  session.removeChild(b!.parent!, b!.id);
+  assert.equal(documentBaseUrl(dom, url), "https://example.org/a/");
+  session.setAttribute(image.id, "src", "new.png");
+  assert.ok(discoverSubresources(dom, url).includes("https://example.org/a/new.png"));
+  session.removeChild(image.parent!, image.id);
+  assert.ok(!discoverSubresources(dom, url).some(x => x.includes("new.png") || x.includes("inert")));
 });

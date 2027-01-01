@@ -27,12 +27,10 @@
 <div id="flex-order"><div id="fo1"></div><div id="fo2"></div><div id="fo3"></div></div>
 <script>
 test(function () {
-  // Viewport coordinates include the 8px body margin (nested body → x=16).
-  // The gap itself is still 110px: 16 and 126.
   var r1 = document.getElementById("fg1").getBoundingClientRect();
   var r2 = document.getElementById("fg2").getBoundingClientRect();
-  assert_equals(r1.x, 16, "first item at the container content edge");
-  assert_equals(r2.x, 126, "second item is 100px plus the 10px gap");
+  assert_equals(r1.x, 8, "first item at the container content edge");
+  assert_equals(r2.x, 118, "second item is 100px plus the 10px gap");
 }, "flex gap creates space between items");
 
 test(function () {
@@ -40,9 +38,9 @@ test(function () {
   var r2 = document.getElementById("fo2").getBoundingClientRect();
   var r1 = document.getElementById("fo1").getBoundingClientRect();
   var r3 = document.getElementById("fo3").getBoundingClientRect();
-  assert_equals(r2.x, 16, "order 1 item at the container content edge");
-  assert_equals(r1.x, 66, "order 2 item is 50px later");
-  assert_equals(r3.x, 116, "order 3 item is another 50px later");
+  assert_equals(r2.x, 8, "order 1 item at the container content edge");
+  assert_equals(r1.x, 58, "order 2 item is 50px later");
+  assert_equals(r3.x, 108, "order 3 item is another 50px later");
 }, "flex order reorders items");
 </script>
 </body>

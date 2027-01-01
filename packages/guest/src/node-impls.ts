@@ -12,7 +12,7 @@
  */
 import { NotImplemented } from "@browser-engine/ir";
 import type { DomNode, DomTree, NodeId } from "@browser-engine/ir";
-import { parseHtml } from "@browser-engine/html-parser";
+import { parseHtml, serializeDocumentType } from "@browser-engine/html-parser";
 
 import { DomContext } from "./dom-context.js";
 import type { NodeInternal } from "./internal.js";
@@ -90,6 +90,8 @@ export class NodeImpl {
         return "#text";
       case "comment":
         return "#comment";
+      case "doctype":
+        return node.documentType?.name ?? "";
       case "document":
         return "#document";
     }
@@ -105,6 +107,8 @@ export class NodeImpl {
         return 3;
       case "comment":
         return 8;
+      case "doctype":
+        return 10;
       case "document":
         return 9;
     }
@@ -181,6 +185,7 @@ export class NodeImpl {
   // ---- Node.textContent ---------------------------------------------------
   get textContent(): string | null {
     const node = liveNode(this.#internal);
+    if (node.kind === "doctype") return null;
     if (node.kind === "text" || node.kind === "comment") {
       return node.text ?? "";
     }
@@ -196,6 +201,7 @@ export class NodeImpl {
   set textContent(value: string | null) {
     const ctx = getContextFromHandle(this.#internal);
     const node = liveNode(this.#internal);
+    if (node.kind === "doctype") return;
     // Remove all existing children.
     for (const childId of [...node.children]) {
       ctx.liveDom.removeChild(this.#internal.node, childId);
@@ -265,6 +271,7 @@ export class NodeImpl {
     const ctx = getContextFromHandle(this.#internal);
     const node = liveNode(this.#internal);
     const clone = ctx.liveDom.create(node.kind, node.tag, node.text);
+    if (node.documentType !== undefined) clone.documentType = node.documentType;
     if (node.attrs !== undefined) {
       clone.attrs = new Map(node.attrs);
     }
@@ -495,7 +502,7 @@ export class ElementImpl extends NodeImpl {
       ctx.liveDom.removeChild(handle.node, childId);
     }
     // Parse the HTML fragment and import its nodes.
-    const fragment = parseHtml(new TextEncoder().encode(html));
+    const fragment = parseHtml(new TextEncoder().encode(html), { allowDeclarativeShadowRoots: false });
     importDomTree(ctx, fragment, handle.node);
     ctx.syncNodeAndAncestors(handle.node);
   }
@@ -510,7 +517,7 @@ export class ElementImpl extends NodeImpl {
     const ctx = getContextFromHandle(handle);
     const parent = node.parent;
     // Parse the new HTML.
-    const fragment = parseHtml(new TextEncoder().encode(html));
+    const fragment = parseHtml(new TextEncoder().encode(html), { allowDeclarativeShadowRoots: false });
     // Insert new nodes before this node, then remove this node.
     for (const childId of [...fragment.nodes.keys()]) {
       const childNode = fragment.nodes.get(childId);
@@ -616,7 +623,7 @@ export class ElementImpl extends NodeImpl {
     const handle = readInternal(this);
     const ctx = getContextFromHandle(handle);
     const node = liveNode(handle);
-    const fragment = parseHtml(new TextEncoder().encode(text));
+    const fragment = parseHtml(new TextEncoder().encode(text), { allowDeclarativeShadowRoots: false });
     const insert = (parentId: NodeId, refId: NodeId | null): void => {
       for (const childId of [...fragment.nodes.keys()]) {
         const childNode = fragment.nodes.get(childId);
@@ -737,6 +744,14 @@ export class CommentImpl extends NodeImpl {
 
 installSurface(CommentImpl.prototype, "Comment");
 
+export class DocumentTypeImpl extends NodeImpl {
+  get name(): string { return liveNode(readInternal(this)).documentType?.name ?? ""; }
+  get publicId(): string { return liveNode(readInternal(this)).documentType?.publicId ?? ""; }
+  get systemId(): string { return liveNode(readInternal(this)).documentType?.systemId ?? ""; }
+}
+
+installSurface(DocumentTypeImpl.prototype, "DocumentType");
+
 // ---------------------------------------------------------------------------
 // DocumentImpl — the document wrapper.
 // ---------------------------------------------------------------------------
@@ -744,6 +759,13 @@ installSurface(CommentImpl.prototype, "Comment");
 export class DocumentImpl extends NodeImpl {
   get documentElement(): ElementImpl | null {
     return this.querySelector("html") ?? this.#firstElement();
+  }
+
+  get doctype(): DocumentTypeImpl | null {
+    const handle = readInternal(this);
+    const dom = getContextFromHandle(handle).liveDom;
+    const id = dom.get(handle.node)?.children.find((child) => dom.get(child)?.kind === "doctype");
+    return id === undefined ? null : wrapNode(handle, id) as DocumentTypeImpl;
   }
 
   get head(): ElementImpl | null {
@@ -1095,6 +1117,8 @@ function wrapNode(handle: NodeInternal, node: NodeId): NodeImpl {
         return new TextImpl(h);
       case "comment":
         return new CommentImpl(h);
+      case "doctype":
+        return new DocumentTypeImpl(h);
       case "document":
         if (node === ctx.liveDom.root) {
           return new DocumentImpl(h);
@@ -1114,6 +1138,8 @@ function serializeNode(node: LiveNode): string {
       return escapeText(node.text ?? "");
     case "comment":
       return `<!--${node.text ?? ""}-->`;
+    case "doctype":
+      return serializeDocumentType(node.documentType);
     default:
       return "";
   }
@@ -1159,6 +1185,8 @@ function serializeNodeWithDom(ctx: DomContext, node: LiveNode): string {
       return escapeText(node.text ?? "");
     case "comment":
       return `<!--${node.text ?? ""}-->`;
+    case "doctype":
+      return serializeDocumentType(node.documentType);
     case "document": {
       let inner = "";
       for (const childId of node.children) {

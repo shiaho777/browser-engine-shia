@@ -14,7 +14,7 @@
   [data-mode="LOUD" i] { background-color: rgb(10, 11, 12); }
   [data-missing] { width: 99px; }
 </style>
-<body>
+<body style="width: 400px">
   <div id="exists" data-exists>exists</div>
   <div id="exact" data-kind="primary">exact</div>
   <div id="token" class="alpha token beta">token</div>
@@ -69,7 +69,7 @@ test(function () {
 test(function () {
   assert_equals(
     getComputedStyle(document.getElementById("absent")).getPropertyValue("width"),
-    "auto"
+    "400px"
   );
 }, "attribute selectors do not match when the attribute is absent");
 </script>

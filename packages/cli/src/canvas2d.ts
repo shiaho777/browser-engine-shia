@@ -23,15 +23,12 @@
  *
  * ## Honest boundaries (kept current in RFC 0033)
  *
- *  - Text is unshaped single-run `drawText` (no bidi/script shaping,
- *    one resolved family); `ctx.font` accepts the CSS `font` shorthand's
- *    style/weight/size/family subset — families resolve to the engine's
- *    built-in face.
  *  - `isPointInStroke` approximates stroke coverage as distance-to-
  *    flattened-centerline ≤ lineWidth/2 (joins/caps/dashes ignored).
  *  - `putImageData`'s optional dirty-rect is honored; compositing is the
  *    spec's raw splat (no transform/clip/blend — correct).
- *  - No `CanvasFilter` (`ctx.filter`), no `getContextAttributes` state
+ *  - `ctx.filter` rasterizes `blur()` only; `ctx.direction` drives text
+ *    alignment and RTL glyph order. No `getContextAttributes` state
  *    beyond `{alpha:true}`, no `drawImage(video)` (no decoded frames).
  *  - A cold CanvasKit (nothing in the process ever rasterized) makes
  *    `getImageData`/`toDataURL` return correctly-sized transparent data —
@@ -39,15 +36,27 @@
  */
 
 import {
+  canvasKitDeferred,
   canvasKitIfReady,
+  canvasKitForDrawing,
+  encodeLosslessWebP,
   encodeSurfaceToPng,
   loadCanvasKit,
+  needsSyntheticBold,
 } from "@browser-engine/backend";
-import { builtinFontBytes } from "@browser-engine/font";
-import type { Color, DecodedImage } from "@browser-engine/ir";
-import type { Canvas, CanvasKit, Paint, Path, Typeface } from "canvaskit-wasm";
+import { builtinFont, hbFontInstance, parseFontFamilyList, type FontFace } from "@browser-engine/font";
+import { expandShorthand } from "@browser-engine/generator";
+import { DOMException } from "@browser-engine/guest";
+import { jpegCodec } from "./jpeg.js";
+import { px, rasterImageViewport, type Color, type DecodedImage } from "@browser-engine/ir";
+import { bidiVisualRuns, type ShapedGlyph, type TextShaper } from "@browser-engine/layout";
+import type { Canvas, CanvasKit, Font, Paint, Path, Typeface } from "canvaskit-wasm";
 
 import { parseCanvasColor } from "./canvas-color.js";
+import { pipelineFontRegistry, pipelineShaperFor } from "./fonts.js";
+import {
+  defaultImageData, imageDataInteger, imageDataObject, type CanvasImageData, type CanvasImageDataConstructor,
+} from "./image-data.js";
 
 /* ------------------------------------------------------------------ */
 /* 2D affine — the engine's [a,b,c,d,e,f] convention                    */
@@ -94,6 +103,16 @@ export type PathRep = readonly Verb[];
 
 const DEG = 180 / Math.PI;
 
+function ovalArc(builder: InstanceType<CanvasKit["PathBuilder"]>, oval: ReturnType<CanvasKit["LTRBRect"]>,
+  v: Extract<Verb, { v: "A" | "E" }>): void {
+  const start = (v.a0 % (Math.PI * 2)) * DEG;
+  const sweep = normSweep(v.a0, v.a1, v.ccw) * DEG;
+  if (Math.abs(sweep) > 180) {
+    builder.arcToOval(oval, start, sweep / 2, false);
+    builder.arcToOval(oval, start + sweep / 2, sweep / 2, false);
+  } else builder.arcToOval(oval, start, sweep, false);
+}
+
 /** Replay a PathRep via PathBuilder → immutable Path (degrees per CanvasKit). */
 function toSkiaPath(ck: CanvasKit, rep: PathRep, transform?: M6): Path {
   const b = new ck.PathBuilder();
@@ -108,22 +127,24 @@ function toSkiaPath(ck: CanvasKit, rep: PathRep, transform?: M6): Path {
         case "A": {
           // arc → oval sweep; forceMoveTo=false stitches to the current point.
           const oval = ck.LTRBRect(v.cx - v.r, v.cy - v.r, v.cx + v.r, v.cy + v.r);
-          b.arcToOval(oval, v.a0 * DEG, normSweep(v.a0, v.a1, v.ccw) * DEG, false);
+          ovalArc(b, oval, v);
           break;
         }
         case "E": {
           const oval = ck.LTRBRect(v.cx - v.rx, v.cy - v.ry, v.cx + v.rx, v.cy + v.ry);
           if (v.rot === 0) {
-            b.arcToOval(oval, v.a0 * DEG, normSweep(v.a0, v.a1, v.ccw) * DEG, false);
+            ovalArc(b, oval, v);
           } else {
             // Rotated ellipse: build it unrotated, transform, extend.
             const sub = new ck.PathBuilder();
-            sub.arcToOval(oval, v.a0 * DEG, normSweep(v.a0, v.a1, v.ccw) * DEG, false);
-            const c = Math.cos(v.rot);
-            const s = Math.sin(v.rot);
-            sub.transform([c, s, v.cx * (1 - c) - v.cy * s, -s, c, v.cy * (1 - c) + v.cx * s, 0, 0, 1]);
-            b.addPath(sub);
-            sub.delete();
+            try {
+              ovalArc(sub, oval, v);
+              const c = Math.cos(v.rot), s = Math.sin(v.rot);
+              const path = sub.snapshot();
+              try {
+                b.addPath(path, [c, -s, v.cx * (1 - c) + v.cy * s, s, c, v.cy * (1 - c) - v.cx * s, 0, 0, 1], true);
+              } finally { path.delete(); }
+            } finally { sub.delete(); }
           }
           break;
         }
@@ -255,7 +276,9 @@ function flattenPath(rep: PathRep, m: M6): { x: number; y: number }[][] {
 function normSweep(a0: number, a1: number, ccw: boolean): number {
   const tau = Math.PI * 2;
   if (a0 === a1) return 0;
-  let s = (a1 - a0) % tau;
+  const diff = a1 - a0;
+  if (ccw ? diff <= -tau : diff >= tau) return ccw ? -tau : tau;
+  let s = Number.isFinite(diff) ? diff % tau : (a1 % tau - a0 % tau) % tau;
   if (!ccw) {
     if (s <= 0) s += tau; // (0, 2π]; s==0 means congruent → full circle
     return s;
@@ -343,13 +366,77 @@ interface DrawCommon {
   readonly blend: string;
   readonly shadow: ShadowSpec;
   readonly smoothing: boolean;
+  readonly smoothingQuality: "low" | "medium" | "high";
+  /** CSS Canvas filter string (only `blur()` is rasterized today). */
+  readonly filter: string;
+}
+
+interface SolidRect {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly color: number;
+}
+
+const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
+const releaseSolidPixels = Symbol();
+
+type CanvasRaster = DecodedImage & { [releaseSolidPixels]?: () => void };
+
+function solidImage(width: number, height: number, opaque: boolean, rects: readonly SolidRect[]): CanvasRaster {
+  let pixels: Uint8ClampedArray | undefined;
+  const last = rects.at(-1);
+  const word = last && last.left <= 0 && last.top <= 0 && last.right >= width && last.bottom >= height
+    ? last.color : undefined;
+  const colorOf = (value: number): Color => Object.freeze(littleEndian
+    ? { r: value & 255, g: value >>> 8 & 255, b: value >>> 16 & 255, a: 1 }
+    : { r: value >>> 24, g: value >>> 16 & 255, b: value >>> 8 & 255, a: 1 });
+  const opaqueRects = word === undefined && rects.length <= 16 && !opaque && width * height >= 4096
+    ? Object.freeze(rects.map(r => Object.freeze({
+        left: Math.max(0, r.left), top: Math.max(0, r.top), right: Math.min(width, r.right),
+        bottom: Math.min(height, r.bottom), color: colorOf(r.color),
+      }))) : undefined;
+  return Object.freeze({
+    width, height, format: "png",
+    ...(word !== undefined ? { solidColor: colorOf(word) } : opaqueRects ? { opaqueRects } : {}),
+    [releaseSolidPixels]() { pixels = undefined; },
+    get pixels() {
+      if (pixels) return pixels;
+      const bytes = new Uint8ClampedArray(width * height * 4);
+      const words = new Uint32Array(bytes.buffer);
+      if (opaque) words.fill(littleEndian ? 0xff000000 : 255);
+      for (const { left, top, right, bottom, color } of rects) {
+        const start = Math.max(0, left), end = Math.min(width, right);
+        if (start >= end) continue;
+        const first = Math.max(0, top), last = Math.min(height, bottom);
+        if (first >= last) continue;
+        if (start === 0 && end === width) words.fill(color, first * width, last * width);
+        else for (let row = first; row < last; row++) words.fill(color, row * width + start, row * width + end);
+      }
+      return pixels = bytes;
+    },
+  });
+}
+
+function opaqueRect(state: DrawState, x: number, y: number, w: number, h: number): SolidRect | undefined {
+  if (state.fill.k !== "color" || state.fill.c.a !== 1 || state.alpha !== 1 || state.blend !== "source-over" ||
+      state.clips.length || state.shadow.color.a || state.filter !== "none" ||
+      !state.ctm.every((n, i) => n === IDENTITY[i])) return undefined;
+  const { r, g, b } = state.fill.c;
+  if (![x, y, x + w, y + h].every(n => Number.isInteger(n) && Math.abs(n) <= 8388608) ||
+      ![r, g, b].every(n => Number.isInteger(n) && n >= 0 && n <= 255)) return undefined;
+  return { left: Math.min(x, x + w), right: Math.max(x, x + w), top: Math.min(y, y + h), bottom: Math.max(y, y + h),
+    color: littleEndian ? r | g << 8 | b << 16 | 255 << 24 : r << 24 | g << 16 | b << 8 | 255 };
 }
 
 type RasterOp =
-  | (DrawCommon & { readonly k: "fill"; readonly path: PathRep; readonly rule: "nonzero" | "evenodd"; readonly paint: PaintSpec })
+  | (DrawCommon & { readonly k: "fill"; readonly rule: "nonzero" | "evenodd"; readonly paint: PaintSpec } &
+      ({ readonly solid: SolidRect } | { readonly solid?: undefined; readonly path: PathRep }))
   | (DrawCommon & { readonly k: "stroke"; readonly path: PathRep; readonly paint: PaintSpec; readonly stroke: StrokeSpec })
-  | (DrawCommon & { readonly k: "image"; readonly src: DecodedImage; readonly sx: number; readonly sy: number; readonly sw: number; readonly sh: number; readonly dx: number; readonly dy: number; readonly dw: number; readonly dh: number })
-  | (DrawCommon & { readonly k: "text"; readonly text: string; readonly x: number; readonly y: number; readonly font: FontSpec; readonly mode: "fill" | "stroke"; readonly paint: PaintSpec; readonly stroke: StrokeSpec; readonly align: DrawState["textAlign"]; readonly baseline: DrawState["textBaseline"] })
+  | (DrawCommon & { readonly k: "image"; readonly src: DecodedImage; readonly mipmaps: boolean; readonly sx: number; readonly sy: number; readonly sw: number; readonly sh: number; readonly dx: number; readonly dy: number; readonly dw: number; readonly dh: number })
+  | (DrawCommon & { readonly k: "text"; readonly run: CanvasTextRun; readonly x: number; readonly y: number; readonly scaleX: number; readonly rtl: boolean; readonly font: FontSpec; readonly mode: "fill" | "stroke"; readonly paint: PaintSpec; readonly stroke: StrokeSpec; readonly align: DrawState["textAlign"]; readonly baseline: DrawState["textBaseline"] })
   | { readonly k: "clear"; readonly x: number; readonly y: number; readonly w: number; readonly h: number; readonly ctm: M6; readonly clips: readonly ClipEntry[] }
   | { readonly k: "raw"; readonly pixels: Uint8ClampedArray; readonly w: number; readonly h: number; readonly dx: number; readonly dy: number };
 
@@ -366,9 +453,10 @@ interface DrawState {
   textAlign: "start" | "end" | "left" | "right" | "center";
   textBaseline: "alphabetic" | "top" | "hanging" | "middle" | "ideographic" | "bottom";
   direction: "ltr" | "rtl" | "inherit";
+  filter: string;
   shadow: ShadowSpec;
   smoothing: boolean;
-  smoothingQuality: string;
+  smoothingQuality: "low" | "medium" | "high";
   dash: number[];
 }
 
@@ -386,6 +474,7 @@ function defaultState(): DrawState {
     textAlign: "start",
     textBaseline: "alphabetic",
     direction: "inherit",
+    filter: "none",
     shadow: { blur: 0, color: { r: 0, g: 0, b: 0, a: 0 }, dx: 0, dy: 0 },
     smoothing: true,
     smoothingQuality: "low",
@@ -397,23 +486,129 @@ function copyState(s: DrawState): DrawState {
   return { ...s, clips: [...s.clips], dash: [...s.dash] };
 }
 
-/** Parse `ctx.font`'s CSS shorthand subset — `<style>? <weight>? <size>[/<lh>]? <family>`. */
 function parseFontSpec(raw: string): FontSpec | undefined {
-  const m =
-    /^\s*(?:(italic|oblique)\s+)?(?:(\d{3}|bold|bolder|lighter|normal)\s+)?(?:small-caps\s+)?([\d.]+)px(?:\s*\/\s*[^\s]+)?\s+(.+?)\s*$/i.exec(raw);
-  if (m === null) return undefined;
-  const weightTok = (m[2] ?? "normal").toLowerCase();
-  const weight =
-    weightTok === "bold" ? 700
-      : weightTok === "normal" ? 400
-        : /^\d{3}$/.test(weightTok) ? Number(weightTok)
-          : 400;
-  return {
-    sizePx: Number(m[3]),
-    style: (m[1]?.toLowerCase() ?? "normal") as FontSpec["style"],
-    weight,
-    family: m[4]!.trim(),
-  };
+  const expanded = expandShorthand("font", raw);
+  if (expanded === null) return undefined;
+  const property = (name: string) => expanded.find(declaration => declaration.property === name)?.value;
+  const size = property("font-size");
+  const family = property("font-family");
+  if (size === undefined || family === undefined || !/^(?:\d+\.?\d*|\.\d+)px$/i.test(size)) return undefined;
+  const sizePx = Number(size.slice(0, -2));
+  if (!Number.isFinite(sizePx)) return undefined;
+  const slant = property("font-style");
+  const style = slant === "italic" ? "italic" : slant?.startsWith("oblique") === true ? "oblique" : "normal";
+  const weight = Number(property("font-weight")) || 400;
+  return { sizePx, family, style, weight };
+}
+
+const canvasTypefaces = new Map<FontFace, Typeface | null>();
+
+function canvasFontFace(spec: FontSpec, scope: unknown, text: string): FontFace {
+  const registry = pipelineFontRegistry;
+  const candidates = registry.resolve(parseFontFamilyList(spec.family), {
+    weight: spec.weight,
+    italic: spec.style !== "normal",
+  }, scope, text || " ", true);
+  for (const index of candidates) {
+    const face = registry.faces[index];
+    if (face?.data !== undefined) return face;
+  }
+  return builtinFont();
+}
+
+function canvasFontData(face: FontFace): ArrayBuffer | undefined {
+  if (face.data === undefined) return undefined;
+  const bytes = new Uint8Array(face.data);
+  const index = face.collectionIndex ?? 0;
+  if (index > 0) {
+    const data = new DataView(bytes.buffer);
+    const selected = 12 + index * 4;
+    const firstOffset = data.getUint32(12);
+    data.setUint32(12, data.getUint32(selected));
+    data.setUint32(selected, firstOffset);
+  }
+  return bytes.buffer;
+}
+
+function makeCanvasFont(ck: CanvasKit, face: FontFace, spec: FontSpec): Font | undefined {
+  let typeface = canvasTypefaces.get(face);
+  if (typeface === undefined) {
+    const data = canvasFontData(face);
+    typeface = data === undefined ? null : ck.Typeface.MakeFreeTypeFaceFromData(data);
+    if (canvasTypefaces.size >= 32) {
+      const oldest = canvasTypefaces.keys().next().value!;
+      canvasTypefaces.get(oldest)?.delete();
+      canvasTypefaces.delete(oldest);
+    }
+    canvasTypefaces.set(face, typeface);
+  }
+  if (typeface === null) return undefined;
+  const font = new ck.Font(typeface, Math.max(0.01, spec.sizePx));
+  font.setSubpixel(true);
+  font.setLinearMetrics(true);
+  if (spec.style !== "normal" && face.italic !== true) font.setSkewX(-0.2);
+  if (needsSyntheticBold(spec.weight, face.weight, true)) font.setEmbolden(true);
+  return font;
+}
+
+interface CanvasTextRun {
+  readonly face: FontFace;
+  readonly width: number;
+  readonly groups: readonly CanvasGlyphGroup[];
+}
+
+interface CanvasGlyphGroup {
+  readonly face: FontFace;
+  readonly size: number;
+  readonly variations: ShapedGlyph["variations"];
+  readonly glyphs: number[];
+  readonly positions: number[];
+}
+
+function canvasGlyphRun(shaper: TextShaper, spec: FontSpec, scope: unknown, text: string, rtl: boolean): CanvasTextRun {
+  const normalized = text.replace(/[\t\n\f\r]/g, " ").replaceAll("\u0000", "");
+  const face = canvasFontFace(spec, scope, normalized);
+  const groups: CanvasGlyphGroup[] = [];
+  let width = 0;
+  for (const visual of bidiVisualRuns(normalized, rtl ? "rtl" : "ltr")) {
+    const shaped = shaper.shapeLine(visual.text, {
+      fontSize: px(spec.sizePx),
+      fontWeight: spec.weight,
+      css: { family: spec.family, style: spec.style },
+      direction: visual.level % 2 === 1 ? "rtl" : "ltr",
+    });
+    for (const glyph of shaped.glyphs) {
+      const glyphFace = pipelineFontRegistry.faces[glyph.faceIndex];
+      if (!glyph.invisible && glyphFace !== undefined) {
+        const size = (glyph.sizeScale ?? 1) * spec.sizePx;
+        let group = groups.at(-1);
+        if (group?.face !== glyphFace || group.size !== size || group.variations !== glyph.variations) {
+          group = { face: glyphFace, size, variations: glyph.variations, glyphs: [], positions: [] };
+          groups.push(group);
+        }
+        group.glyphs.push(glyph.glyphId);
+        group.positions.push(width + glyph.xOffset, glyph.yOffset);
+      }
+      width += glyph.advance;
+    }
+  }
+  return { face, groups, width };
+}
+
+function canvasTextAlignment(align: DrawState["textAlign"], rtl: boolean, width: number): number {
+  if (align === "center") return width / 2;
+  return align === "right" || align === (rtl ? "start" : "end") ? width : 0;
+}
+
+function canvasTextBaseline(baseline: DrawState["textBaseline"], ascent: number, descent: number): number {
+  switch (baseline) {
+    case "top": return ascent;
+    case "hanging": return ascent * 0.8;
+    case "middle": return (ascent - descent) / 2;
+    case "ideographic":
+    case "bottom": return -descent;
+    default: return 0;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -464,6 +659,33 @@ const num = (v: unknown): number => {
   return Number.isFinite(n) ? n : 0;
 };
 
+export function encodeCanvasBitmap(img: DecodedImage, type: string, quality?: number): { readonly bytes: Uint8Array; readonly mime: string } {
+  const mime = type.trim().toLowerCase();
+  const q = quality !== undefined && Number.isFinite(quality) ? Math.min(1, Math.max(0, quality)) : 0.92;
+  if (mime === "image/jpeg" || mime === "image/jpg") {
+    const encoded = jpegCodec().encode({ data: Buffer.from(img.pixels), width: img.width, height: img.height }, Math.round(q * 100));
+    return { bytes: new Uint8Array(encoded.data), mime: "image/jpeg" };
+  }
+  if (mime === "image/webp") {
+    const ck = canvasKitIfReady();
+    if (ck !== undefined) {
+      const image = ck.MakeImage({ width: img.width, height: img.height, colorType: ck.ColorType.RGBA_8888,
+        alphaType: ck.AlphaType.Unpremul, colorSpace: ck.ColorSpace.SRGB }, img.pixels, img.width * 4);
+      if (image !== null) {
+        try {
+          const bytes = image.encodeToBytes(ck.ImageFormat.WEBP, Math.round(q * 100));
+          if (bytes !== null) return { bytes, mime: "image/webp" };
+        } finally {
+          image.delete();
+        }
+      }
+    }
+    const bytes = encodeLosslessWebP(img);
+    if (bytes !== undefined) return { bytes, mime: "image/webp" };
+  }
+  return { bytes: encodeSurfaceToPng({ width: img.width, height: img.height, pixels: img.pixels }, { level: 6 }), mime: "image/png" };
+}
+
 /**
  * One canvas's backing store + draw state. Pure record/replay: guest calls
  * append ops and mutate state; `rasterize()` produces pixels via Skia when
@@ -477,18 +699,46 @@ export class Canvas2DEngine {
   #stack: DrawState[] = [];
   #path: Verb[] = [];
   #ops: RasterOp[] = [];
-  #raster: DecodedImage | null = null;
-  #dirty = true;
-  #typeface: Typeface | null | undefined;
-  readonly #opaque: boolean;
+  #retainedBytes = 0;
+  readonly #invalidate: (() => void) | undefined;
 
-  constructor(width: number, height: number, options: { opaque?: boolean } = {}) {
+  get retainedOperations(): number { return this.#ops.length; }
+  releaseCachedRaster(): void {
+    if (!this.#dirty && this.#raster !== null) {
+      if (this.#raster[releaseSolidPixels]) {
+        this.#raster[releaseSolidPixels]();
+        return;
+      }
+      this.#raster = null;
+      this.#dirty = true;
+    }
+  }
+  #raster: CanvasRaster | null = null;
+  #dirty = true;
+  readonly #opaque: boolean;
+  readonly #fontScope: unknown;
+  readonly #shaper: TextShaper;
+  readonly #sourceDirection: (() => "ltr" | "rtl") | undefined;
+  /** Canvas origin-clean flag (HTML §4.12.5.1): drawing a cross-origin image
+   *  clears it permanently; pixel readback then throws SecurityError. */
+  #originClean = true;
+
+  constructor(width: number, height: number, options: {
+    invalidate?: () => void;
+    opaque?: boolean;
+    fontScope?: unknown;
+    sourceDirection?: () => "ltr" | "rtl";
+  } = {}) {
     this.#w = Math.max(0, Math.floor(width));
     this.#h = Math.max(0, Math.floor(height));
+    this.#invalidate = options.invalidate;
     this.#opaque = options.opaque === true;
+    this.#fontScope = options.fontScope;
+    this.#shaper = pipelineShaperFor(this.#fontScope);
+    this.#sourceDirection = options.sourceDirection;
     // Warm the WASM module proactively — by the time paint/getImageData
     // asks for pixels, init has usually settled.
-    if (canvasKitIfReady() === undefined) void loadCanvasKit();
+    if (!canvasKitDeferred() && canvasKitIfReady() === undefined) void loadCanvasKit().then(() => this.#invalidate?.());
   }
 
   get bitmapWidth(): number {
@@ -497,6 +747,16 @@ export class Canvas2DEngine {
 
   get bitmapHeight(): number {
     return this.#h;
+  }
+
+  /** False once a cross-origin image/tainted canvas has been drawn. */
+  get originClean(): boolean {
+    return this.#originClean;
+  }
+
+  /** Taint the bitmap (cross-origin draw, or a tainted source canvas). */
+  markTainted(): void {
+    this.#originClean = false;
   }
 
   /** `canvas.width =` / `height =` reset: new dims + cleared state (spec). */
@@ -512,20 +772,50 @@ export class Canvas2DEngine {
     this.#stack = [];
     this.#path = [];
     this.#ops = [];
+    this.#raster = null;
+    this.#retainedBytes = 0;
+    this.#invalidate?.();
     this.#dirty = true;
   }
 
   /** Pixels — rasterizes the op log via Skia; `undefined` while ck is cold. */
   rasterize(): DecodedImage | undefined {
     if (!this.#dirty && this.#raster !== null) return this.#raster;
-    const ck = canvasKitIfReady();
-    if (ck === undefined) return undefined;
-    this.#raster = rasterizeOps(ck, this.#ops, this.#w, this.#h, () => this.#typefaceOf(ck), this.#opaque);
+    if (!this.#w || !this.#h || this.#w * this.#h > 64 * 1024 * 1024) return undefined;
+    if (this.#ops.length < 256) {
+      const rects: SolidRect[] = [];
+      for (const op of this.#ops) {
+        if (op.k !== "fill" || !op.solid) break;
+        rects.push(op.solid);
+      }
+      if (rects.length === this.#ops.length) {
+        this.#dirty = false;
+        return this.#raster = solidImage(this.#w, this.#h, this.#opaque, rects);
+      }
+    }
+    const ck = canvasKitForDrawing();
+    if (ck === undefined) {
+      // Cold CanvasKit: report the canvas's real dimensions with transparent
+      // pixels instead of `undefined` (paint, getImageData and toDataURL all
+      // then degrade to an empty canvas of the right size). NOT cached, so the
+      // first call after the WASM module settles rasterizes the real ops.
+      return {
+        width: this.#w,
+        height: this.#h,
+        pixels: new Uint8ClampedArray(this.#w * this.#h * 4),
+      };
+    }
+    const compact = this.#ops.length >= 256 || this.#retainedBytes >= 32 * 1024 * 1024 ||
+      this.#retainedBytes > Math.max(1024 * 1024, this.#w * this.#h * 4);
+    this.#raster = rasterizeOps(ck, this.#ops, this.#w, this.#h, this.#opaque, compact ? pixels => {
+      this.#ops = [{ k: "raw", pixels, w: this.#w, h: this.#h, dx: 0, dy: 0 }];
+      this.#retainedBytes = 0;
+    } : undefined);
     this.#dirty = false;
     return this.#raster;
   }
 
-  /** PNG bytes via the repo encoder; `undefined` while ck is cold. */
+  /** PNG bytes via the repo encoder; a cold engine yields a transparent PNG. */
   toPngBytes(): Uint8Array | undefined {
     const img = this.rasterize();
     if (img === undefined) return undefined;
@@ -535,13 +825,18 @@ export class Canvas2DEngine {
     );
   }
 
-  #typefaceOf(ck: CanvasKit): Typeface | null {
-    if (this.#typeface === undefined) {
-      this.#typeface = ck.Typeface.MakeFreeTypeFaceFromData(
-        builtinFontBytes().buffer as ArrayBuffer,
-      );
-    }
-    return this.#typeface;
+  /**
+   * Encode the bitmap for `canvas.toDataURL`/`toBlob`. PNG goes through the
+   * Node encoder; JPEG through jpeg-js; WebP through CanvasKit when it is
+   * warm. An unsupported/failed format falls back to PNG (spec: the UA picks
+   * a supported type), and the returned `mime` says which bytes were made.
+   */
+  toEncodedBytes(
+    type: string,
+    quality?: number,
+  ): { readonly bytes: Uint8Array; readonly mime: string } | undefined {
+    const img = this.rasterize();
+    return img === undefined ? undefined : encodeCanvasBitmap(img, type, quality);
   }
 
   /* -------- state -------- */
@@ -612,12 +907,37 @@ export class Canvas2DEngine {
       blend: s.blend,
       shadow: s.shadow,
       smoothing: s.smoothing,
+      smoothingQuality: s.smoothingQuality,
+      filter: s.filter,
     };
   }
 
   #record(op: RasterOp): void {
-    this.#ops.push(op);
+    const clear = op.k === "clear" && !op.clips.length && op.ctm.every((value, i) => value === IDENTITY[i])
+      && op.x <= 0 && op.y <= 0 && op.x + op.w >= this.#w && op.y + op.h >= this.#h;
+    const covers = op.k === "fill" && op.solid && op.solid.left <= 0 && op.solid.top <= 0 &&
+      op.solid.right >= this.#w && op.solid.bottom >= this.#h;
+    if (clear || covers || (op.k === "raw" && op.dx === 0 && op.dy === 0 && op.w === this.#w && op.h === this.#h)) {
+      this.#ops.length = 0;
+      this.#retainedBytes = 0;
+    } else if (op.k === "fill" && op.solid) {
+      const { left, top, right, bottom } = op.solid;
+      const stop = Math.max(0, this.#ops.length - 16);
+      for (let i = this.#ops.length - 1; i >= stop; i--) {
+        const prior = this.#ops[i]!;
+        if (prior.k !== "fill" || !prior.solid) break;
+        const area = prior.solid;
+        if (left <= area.left && top <= area.top && right >= area.right && bottom >= area.bottom) this.#ops.splice(i, 1);
+      }
+    }
+    if (op.k === "image") this.#retainedBytes += op.src.solidColor || op.src.opaqueRects
+      ? op.src.width * op.src.height * 4 : op.src.pixels.byteLength;
+    else if (op.k === "raw") this.#retainedBytes += op.pixels.byteLength;
+    if (!clear || this.#opaque) this.#ops.push(op);
     this.#dirty = true;
+    this.#raster = null;
+    this.#invalidate?.();
+    if ((this.#ops.length >= 8192 || this.#retainedBytes >= 32 * 1024 * 1024) && canvasKitForDrawing()) this.rasterize();
   }
 
   /* -------- drawing verbs -------- */
@@ -644,22 +964,20 @@ export class Canvas2DEngine {
   }
 
   clearRect(x: number, y: number, w: number, h: number): void {
-    if (w <= 0 || h <= 0) return;
-    this.#record({ k: "clear", x, y, w, h, ctm: this.#st.ctm, clips: this.#st.clips });
+    if (![x, y, w, h].every(Number.isFinite) || w === 0 || h === 0) return;
+    this.#record({ k: "clear", x: x + Math.min(0, w), y: y + Math.min(0, h), w: Math.abs(w), h: Math.abs(h), ctm: this.#st.ctm, clips: this.#st.clips });
   }
 
   fillRect(x: number, y: number, w: number, h: number): void {
-    if (w === 0 || h === 0) return;
-    this.#record({
-      k: "fill",
-      path: rectPath(x, y, w, h),
-      rule: "nonzero",
-      paint: this.#st.fill,
-      ...this.common(),
-    });
+    if (![x, y, w, h].every(Number.isFinite) || w === 0 || h === 0) return;
+    const solid = opaqueRect(this.#st, x, y, w, h);
+    this.#record(solid
+      ? { k: "fill", solid, rule: "nonzero", paint: this.#st.fill, ...this.common() }
+      : { k: "fill", path: rectPath(x, y, w, h), rule: "nonzero", paint: this.#st.fill, ...this.common() });
   }
 
   strokeRect(x: number, y: number, w: number, h: number): void {
+    if (![x, y, w, h].every(Number.isFinite)) return;
     this.#record({
       k: "stroke",
       path: rectPath(x, y, w, h),
@@ -669,18 +987,31 @@ export class Canvas2DEngine {
     });
   }
 
-  drawImage(src: DecodedImage, sx: number, sy: number, sw: number, sh: number, dx: number, dy: number, dw: number, dh: number): void {
-    if (sw <= 0 || sh <= 0 || dw === 0 || dh === 0 || src.width <= 0 || src.height <= 0) return;
-    this.#record({ k: "image", src, sx, sy, sw, sh, dx, dy, dw, dh, ...this.common() });
+  drawImage(src: DecodedImage, sx: number, sy: number, sw: number, sh: number, dx: number, dy: number, dw: number, dh: number, mipmaps = true): void {
+    const horizontal = clipImageAxis(sx, sw, src.width, dx, dw);
+    const vertical = clipImageAxis(sy, sh, src.height, dy, dh);
+    if (horizontal === undefined || vertical === undefined) return;
+    this.#record({ k: "image", src, mipmaps, sx: horizontal.source, sy: vertical.source,
+      sw: horizontal.sourceLength, sh: vertical.sourceLength, dx: horizontal.target, dy: vertical.target,
+      dw: horizontal.targetLength, dh: vertical.targetLength, ...this.common() });
   }
 
-  text(mode: "fill" | "stroke", text: string, x: number, y: number): void {
-    if (text.length === 0) return;
+  #textIsRtl(): boolean {
+    return this.#st.direction === "rtl" || this.#st.direction === "inherit" && this.#sourceDirection?.() === "rtl";
+  }
+
+  text(mode: "fill" | "stroke", text: string, x: number, y: number, maxWidth?: number): void {
+    if (text.length === 0 || !Number.isFinite(x) || !Number.isFinite(y) ||
+        (maxWidth !== undefined && (!Number.isFinite(maxWidth) || maxWidth <= 0))) return;
+    const rtl = this.#textIsRtl();
+    const run = canvasGlyphRun(this.#shaper, this.#st.font, this.#fontScope, text, rtl);
     this.#record({
       k: "text",
-      text,
+      run,
       x,
       y,
+      rtl,
+      scaleX: maxWidth === undefined || maxWidth >= run.width ? 1 : maxWidth / run.width,
       font: this.#st.font,
       mode,
       paint: mode === "fill" ? this.#st.fill : this.#st.stroke,
@@ -691,10 +1022,6 @@ export class Canvas2DEngine {
     });
   }
 
-  /**
-   * `measureText` — real glyph metrics when CanvasKit is warm; a 0-advance
-   * (but correctly-shaped) metrics object when cold.
-   */
   measureText(text: string): {
     width: number;
     actualBoundingBoxLeft: number;
@@ -710,89 +1037,99 @@ export class Canvas2DEngine {
     ideographicBaseline: number;
   } {
     const s = this.#st;
-    let width = 0;
-    let ascent = s.font.sizePx * 0.8;
-    let descent = s.font.sizePx * 0.2;
-    const ck = canvasKitIfReady();
+    const rtl = this.#textIsRtl();
+    const run = canvasGlyphRun(this.#shaper, s.font, this.#fontScope, text, rtl);
+    const width = run.width;
+    let ascent = run.face.ascent * s.font.sizePx / run.face.unitsPerEm;
+    let descent = Math.abs(run.face.descent) * s.font.sizePx / run.face.unitsPerEm;
+    let left = Infinity;
+    let right = -Infinity;
+    let top = Infinity;
+    let bottom = -Infinity;
+    const ck = canvasKitForDrawing();
     if (ck !== undefined) {
-      const face = this.#typefaceOf(ck);
-      if (face !== null) {
-        const font = new ck.Font(face, Math.max(0.01, s.font.sizePx));
+      const font = makeCanvasFont(ck, run.face, s.font);
+      if (font !== undefined) {
         try {
-          const ids = font.getGlyphIDs(text);
-          const widths = font.getGlyphWidths(ids);
-          width = widths.reduce((a, b) => a + b, 0);
-          const m = font.getMetrics();
-          ascent = -m.ascent;
-          descent = m.descent;
+          const metrics = font.getMetrics();
+          ascent = -metrics.ascent;
+          descent = metrics.descent;
         } finally {
           font.delete();
         }
       }
     }
+    for (const group of run.groups) {
+      const font = hbFontInstance(group.face, group.variations);
+      if (font === undefined) continue;
+      const scale = group.size / group.face.unitsPerEm;
+      for (let i = 0; i < group.glyphs.length; i += 1) {
+        const extents = font.glyphExtents(group.glyphs[i]!);
+        if (extents === undefined || extents.width === 0 || extents.height === 0) continue;
+        const x1 = group.positions[i * 2]! + extents.xBearing * scale;
+        const x2 = x1 + extents.width * scale;
+        const y1 = group.positions[i * 2 + 1]! - extents.yBearing * scale;
+        const y2 = y1 - extents.height * scale;
+        left = Math.min(left, x1, x2);
+        right = Math.max(right, x1, x2);
+        top = Math.min(top, y1, y2);
+        bottom = Math.max(bottom, y1, y2);
+      }
+    }
+    const alignment = canvasTextAlignment(s.textAlign, rtl, width);
+    const baseline = canvasTextBaseline(s.textBaseline, ascent, descent);
+    const hasInk = left !== Infinity;
     return {
       width,
-      actualBoundingBoxLeft: 0,
-      actualBoundingBoxRight: width,
-      actualBoundingBoxAscent: ascent,
-      actualBoundingBoxDescent: descent,
-      fontBoundingBoxAscent: ascent,
-      fontBoundingBoxDescent: descent,
-      emHeightAscent: ascent,
-      emHeightDescent: descent,
-      hangingBaseline: ascent * 0.8,
-      alphabeticBaseline: 0,
-      ideographicBaseline: -descent,
+      actualBoundingBoxLeft: hasInk ? alignment - left : 0,
+      actualBoundingBoxRight: hasInk ? right - alignment : 0,
+      actualBoundingBoxAscent: hasInk ? -top - baseline : 0,
+      actualBoundingBoxDescent: hasInk ? bottom + baseline : 0,
+      fontBoundingBoxAscent: ascent - baseline,
+      fontBoundingBoxDescent: descent + baseline,
+      emHeightAscent: ascent - baseline,
+      emHeightDescent: descent + baseline,
+      hangingBaseline: ascent * 0.8 - baseline,
+      alphabeticBaseline: -baseline,
+      ideographicBaseline: -descent - baseline,
     };
   }
 
   putImageData(
-    img: { data: ArrayLike<number> & { buffer?: ArrayBufferLike }; width: number; height: number },
+    img: CanvasImageData,
     dx: number,
     dy: number,
     dirty?: { x: number; y: number; w: number; h: number },
   ): void {
-    // Normalize to a host Uint8ClampedArray — guest-realm views copy across.
-    const src = img.data instanceof Uint8ClampedArray ? img.data : new Uint8ClampedArray(Array.from(img.data));
-    if (img.width <= 0 || img.height <= 0) return;
-    // dirty-rect crops the source region (spec §4.12.5.13).
-    let px = src;
-    let w = img.width;
-    let h = img.height;
-    let ox = dx;
-    let oy = dy;
-    if (dirty !== undefined && (dirty.w < img.width || dirty.h < img.height || dirty.x > 0 || dirty.y > 0)) {
-      const cx0 = Math.max(0, Math.floor(dirty.x));
-      const cy0 = Math.max(0, Math.floor(dirty.y));
-      const cx1 = Math.min(img.width, cx0 + Math.max(0, Math.floor(dirty.w)));
-      const cy1 = Math.min(img.height, cy0 + Math.max(0, Math.floor(dirty.h)));
-      if (cx1 <= cx0 || cy1 <= cy0) return;
-      const cw = cx1 - cx0;
-      const ch = cy1 - cy0;
-      const out = new Uint8ClampedArray(cw * ch * 4);
-      for (let row = 0; row < ch; row += 1) {
-        out.set(
-          src.subarray(((cy0 + row) * img.width + cx0) * 4, ((cy0 + row) * img.width + cx0 + cw) * 4),
-          row * cw * 4,
-        );
+    const region = dirty ?? { x: 0, y: 0, w: img.width, h: img.height };
+    const x0 = Math.max(0, region.x + Math.min(region.w, 0));
+    const y0 = Math.max(0, region.y + Math.min(region.h, 0));
+    const x1 = Math.min(img.width, region.x + Math.max(region.w, 0));
+    const y1 = Math.min(img.height, region.y + Math.max(region.h, 0));
+    if (x1 <= x0 || y1 <= y0) return;
+    const w = x1 - x0;
+    const h = y1 - y0;
+    const pixels = new Uint8ClampedArray(w * h * 4);
+    const source = img.data;
+    if (x0 === 0 && w === img.width) {
+      pixels.set(source.subarray(y0 * w * 4, y1 * w * 4));
+    } else {
+      for (let row = 0; row < h; row += 1) {
+        const from = ((y0 + row) * img.width + x0) * 4;
+        pixels.set(source.subarray(from, from + w * 4), row * w * 4);
       }
-      px = out;
-      w = cw;
-      h = ch;
-      ox = dx + cx0;
-      oy = dy + cy0;
     }
-    this.#record({ k: "raw", pixels: px, w, h, dx: ox, dy: oy });
+    this.#record({ k: "raw", pixels, w, h, dx: dx + x0, dy: dy + y0 });
   }
 
-  getImageData(x: number, y: number, w: number, h: number): { data: Uint8ClampedArray; width: number; height: number } {
-    const iw = Math.max(0, Math.floor(w));
-    const ih = Math.max(0, Math.floor(h));
-    const out = new Uint8ClampedArray(iw * ih * 4);
+  getImageData(x: number, y: number, w: number, h: number, ArrayType: Uint8ClampedArrayConstructor): { data: Uint8ClampedArray; width: number; height: number } {
+    const iw = Math.abs(w);
+    const ih = Math.abs(h);
+    const out = new ArrayType(iw * ih * 4);
     const img = this.rasterize();
     if (img === undefined) return { data: out, width: iw, height: ih };
-    const sx0 = Math.floor(x);
-    const sy0 = Math.floor(y);
+    const sx0 = x + Math.min(0, w);
+    const sy0 = y + Math.min(0, h);
     for (let row = 0; row < ih; row += 1) {
       const sy = sy0 + row;
       if (sy < 0 || sy >= img.height) continue;
@@ -810,23 +1147,35 @@ export class Canvas2DEngine {
   /* -------- hit testing -------- */
 
   isPointInPath(path: PathRep, x: number, y: number, rule: "nonzero" | "evenodd"): boolean {
-    const ck = canvasKitIfReady();
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    const [a, b, c, d, e, f] = this.#st.ctm;
+    const scaleX = Math.max(Math.abs(a), Math.abs(b));
+    const scaleY = Math.max(Math.abs(c), Math.abs(d));
+    if (scaleX === 0 || scaleY === 0) return false;
+    const determinant = (a / scaleX) * (d / scaleY) - (b / scaleX) * (c / scaleY);
+    if (!Number.isFinite(determinant) || determinant === 0) return false;
+    const dx = x - e;
+    const dy = y - f;
+    const localX = (((d / scaleY) * dx - (c / scaleY) * dy) / scaleX) / determinant;
+    const localY = (((a / scaleX) * dy - (b / scaleX) * dx) / scaleY) / determinant;
+    if (!Number.isFinite(localX) || !Number.isFinite(localY)) return false;
+    const ck = canvasKitForDrawing();
     if (ck !== undefined) {
       // Real path containment — curves stay analytic (no flattening).
-      const p = toSkiaPath(ck, path, this.#st.ctm);
+      const p = toSkiaPath(ck, path);
       try {
         p.setFillType(rule === "evenodd" ? ck.FillType.EvenOdd : ck.FillType.Winding);
-        return p.contains(x, y);
+        return p.contains(localX, localY);
       } finally {
         p.delete();
       }
     }
     // Cold-ck fallback: flattened-polygon winding test (same semantics).
-    return pointInPath(flattenPath(path, this.#st.ctm), x, y, rule === "evenodd");
+    return pointInPath(flattenPath(path, IDENTITY), localX, localY, rule === "evenodd");
   }
 
   isPointInStroke(path: PathRep, x: number, y: number): boolean {
-    const ck = canvasKitIfReady();
+    const ck = canvasKitForDrawing();
     if (ck !== undefined) {
       const p = toSkiaPath(ck, path, this.#st.ctm);
       try {
@@ -882,6 +1231,30 @@ function coercePaint(raw: unknown): PaintSpec | undefined {
   }
   const c = parseCanvasColor(String(raw));
   return c === undefined ? undefined : { k: "color", c };
+}
+
+function samplesBetweenImagePixels(op: Extract<RasterOp, { k: "image" }>): boolean {
+  const [a, b, c, d, e, f] = op.ctm;
+  const scaleX = a * (op.dw / op.sw);
+  const scaleY = d * (op.dh / op.sh);
+  return b !== 0 || c !== 0 || Math.abs(scaleX) !== 1 || Math.abs(scaleY) !== 1 ||
+    !Number.isInteger(a * op.dx + e - scaleX * op.sx) ||
+    !Number.isInteger(d * op.dy + f - scaleY * op.sy);
+}
+
+function premultiplyForSampling(pixels: Uint8Array): Uint8Array {
+  let i = 0;
+  while (i < pixels.length && pixels[i + 3] === 255) i += 4;
+  if (i === pixels.length) return pixels;
+  const premultiplied = pixels.slice();
+  for (; i < pixels.length; i += 4) {
+    const alpha = pixels[i + 3]!;
+    if (alpha === 255) continue;
+    premultiplied[i] = Math.round(pixels[i]! * alpha / 255);
+    premultiplied[i + 1] = Math.round(pixels[i + 1]! * alpha / 255);
+    premultiplied[i + 2] = Math.round(pixels[i + 2]! * alpha / 255);
+  }
+  return premultiplied;
 }
 
 /* ------------------------------------------------------------------ */
@@ -979,12 +1352,15 @@ function toSkiaPaint(
         disposables.push(img);
         const tx = spec.rep === "repeat" || spec.rep === "repeat-x" ? ck.TileMode.Repeat : ck.TileMode.Decal;
         const ty = spec.rep === "repeat" || spec.rep === "repeat-y" ? ck.TileMode.Repeat : ck.TileMode.Decal;
+        const source = canvasImageSize(spec.img);
+        const matrix = source.width === spec.img.width && source.height === spec.img.height ? spec.matrix
+          : mul(spec.matrix ?? IDENTITY, [source.width / spec.img.width, 0, 0, source.height / spec.img.height, 0, 0]);
         const shader = img.makeShaderOptions(
           tx,
           ty,
           ck.FilterMode.Nearest,
           ck.MipmapMode.None,
-          spec.matrix !== undefined ? toSkiaMatrix(spec.matrix) : undefined,
+          matrix !== undefined ? toSkiaMatrix(matrix) : undefined,
         );
         if (shader !== null) {
           paint.setShader(shader);
@@ -1071,6 +1447,36 @@ function applyShadow(ck: CanvasKit, paint: Paint, disposables: { delete(): void 
   }
 }
 
+/** `filter: blur(Npx)` radius, 0 for none/unsupported filters. */
+function filterBlurPx(value: string): number {
+  const m = /blur\(\s*([0-9]*\.?[0-9]+)px\s*\)/i.exec(value);
+  if (m === null) return 0;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n > 0 ? Math.min(64, n) : 0;
+}
+
+/**
+ * Apply `ctx.filter`'s blur to the operation's paint. Filters are applied to
+ * the source before compositing (Canvas spec), so an image filter on the
+ * paint is the right layer. Other CSS filter functions are accepted by the
+ * setter but not rasterized yet.
+ */
+function applyCtxFilter(
+  ck: CanvasKit,
+  paint: Paint,
+  disposables: { delete(): void }[],
+  filter: string,
+): void {
+  const blur = filterBlurPx(filter);
+  if (blur === 0) return;
+  const sigma = blur / 2;
+  const imageFilter = ck.ImageFilter.MakeBlur(sigma, sigma, ck.TileMode.Decal, null);
+  if (imageFilter !== null) {
+    paint.setImageFilter(imageFilter);
+    disposables.push(imageFilter);
+  }
+}
+
 /**
  * Replay the op log onto a fresh transparent Skia raster surface and return
  * premultiplied-safe RGBA pixels (Unpremul readback — the DecodedImage
@@ -1081,8 +1487,8 @@ function rasterizeOps(
   ops: readonly RasterOp[],
   w: number,
   h: number,
-  typeface: () => Typeface | null,
   opaque: boolean,
+  checkpoint?: (pixels: Uint8ClampedArray) => void,
 ): DecodedImage {
   const surface = ck.MakeSurface(Math.max(1, w), Math.max(1, h));
   if (surface === null) {
@@ -1126,6 +1532,12 @@ function rasterizeOps(
             const { paint, disposables } = toSkiaPaint(ck, op.paint, op.alpha, op.blend);
             try {
               applyShadow(ck, paint, disposables, op.shadow);
+              applyCtxFilter(ck, paint, disposables, op.filter);
+              if (op.solid) {
+                const { left, top, right, bottom } = op.solid;
+                cv.drawRect([left, top, right, bottom], paint);
+                break;
+              }
               const p = toSkiaPath(ck, op.path);
               try {
                 p.setFillType(op.rule === "evenodd" ? ck.FillType.EvenOdd : ck.FillType.Winding);
@@ -1142,6 +1554,7 @@ function rasterizeOps(
             const { paint, disposables } = buildStrokePaint(ck, op, op.paint, op.stroke);
             try {
               applyShadow(ck, paint, disposables, op.shadow);
+              applyCtxFilter(ck, paint, disposables, op.filter);
               const p = toSkiaPath(ck, op.path);
               try {
                 cv.drawPath(p, paint);
@@ -1162,29 +1575,59 @@ function rasterizeOps(
             );
             try {
               applyShadow(ck, paint, disposables, op.shadow);
+              applyCtxFilter(ck, paint, disposables, op.filter);
+              const interpolated = op.smoothing && samplesBetweenImagePixels(op);
+              const pixels = new Uint8Array(op.src.pixels.buffer, op.src.pixels.byteOffset, op.src.pixels.byteLength);
               const img = ck.MakeImage(
                 {
                   width: op.src.width,
                   height: op.src.height,
                   colorType: ck.ColorType.RGBA_8888,
-                  alphaType: ck.AlphaType.Unpremul,
+                  alphaType: interpolated ? ck.AlphaType.Premul : ck.AlphaType.Unpremul,
                   colorSpace: ck.ColorSpace.SRGB,
                 },
-                new Uint8Array(op.src.pixels.buffer, op.src.pixels.byteOffset, op.src.pixels.byteLength),
+                interpolated ? premultiplyForSampling(pixels) : pixels,
                 op.src.width * 4,
               );
               if (img !== null) {
+                const scaleX = op.dw / op.sw;
+                const scaleY = op.dh / op.sh;
+                const effectiveX = Math.hypot(op.ctm[0], op.ctm[1]) * scaleX;
+                const effectiveY = Math.hypot(op.ctm[2], op.ctm[3]) * scaleY;
+                const cubic = interpolated && op.smoothingQuality === "high" && effectiveX > 1 && effectiveY > 1;
+                const minification = interpolated && op.mipmaps && op.smoothingQuality !== "low" && effectiveX < 1 && effectiveY < 1;
+                const nearestShift = !op.smoothing && effectiveX <= 1 && effectiveY <= 1 &&
+                  (effectiveX < 1 || effectiveY < 1) &&
+                  (op.mipmaps || op.ctm[1] === 0 && op.ctm[2] === 0);
+                let sampled = img;
                 try {
+                  if (minification) sampled = img.makeCopyWithDefaultMipmaps();
                   const fm = op.smoothing ? ck.FilterMode.Linear : ck.FilterMode.Nearest;
-                  cv.drawImageRectOptions(
-                    img,
-                    [op.sx, op.sy, op.sx + op.sw, op.sy + op.sh],
-                    [op.dx, op.dy, op.dx + op.dw, op.dy + op.dh],
-                    fm,
-                    ck.MipmapMode.None,
-                    paint,
-                  );
+                  const mm = minification ? ck.MipmapMode.Linear : ck.MipmapMode.None;
+                  const destination = [op.dx, op.dy, op.dx + op.dw, op.dy + op.dh];
+                  const source = [op.sx, op.sy, op.sx + op.sw, op.sy + op.sh];
+                  const cropped = op.sx !== 0 || op.sy !== 0 || op.sw !== op.src.width || op.sh !== op.src.height;
+                  if (nearestShift || interpolated && (cropped || minification)) {
+                    const bias = nearestShift ? 1 / 65536 : 0;
+                    const matrix = [scaleX, 0, op.dx - (op.sx + bias) * scaleX,
+                      0, scaleY, op.dy - (op.sy + bias) * scaleY, 0, 0, 1];
+                    const shader = cubic
+                      ? sampled.makeShaderCubic(ck.TileMode.Clamp, ck.TileMode.Clamp, 1 / 3, 1 / 3, matrix)
+                      : sampled.makeShaderOptions(ck.TileMode.Clamp, ck.TileMode.Clamp, fm, mm, matrix);
+                    if (shader !== null) {
+                      try {
+                        paint.setShader(shader);
+                        cv.drawRect(destination, paint);
+                      } finally {
+                        shader.delete();
+                      }
+                      break;
+                    }
+                  }
+                  if (cubic) cv.drawImageRectCubic(sampled, source, destination, 1 / 3, 1 / 3, paint);
+                  else cv.drawImageRectOptions(sampled, source, destination, fm, mm, paint);
                 } finally {
+                  if (sampled !== img) sampled.delete();
                   img.delete();
                 }
               }
@@ -1194,36 +1637,32 @@ function rasterizeOps(
             break;
           }
           case "text": {
-            const face = typeface();
-            if (face === null) break;
-            const font = new ck.Font(face, Math.max(0.01, op.font.sizePx));
+            const run = op.run;
+            const font = makeCanvasFont(ck, run.face, op.font);
+            if (font === undefined) break;
             const { paint, disposables } =
               op.mode === "fill"
                 ? toSkiaPaint(ck, op.paint, op.alpha, op.blend)
                 : buildStrokePaint(ck, op, op.paint, op.stroke);
             try {
               applyShadow(ck, paint, disposables, op.shadow);
-              if (op.font.style !== "normal") font.setSkewX(-0.2);
-              if (op.font.weight >= 600) font.setEmbolden(true);
-              // textAlign shifts x by the measured advance; textBaseline
-              // shifts the baseline origin by the font's real metrics.
-              const ids = font.getGlyphIDs(op.text);
-              const widths = font.getGlyphWidths(ids);
-              const advance = widths.reduce((a, b) => a + b, 0);
+              applyCtxFilter(ck, paint, disposables, op.filter);
               const metrics = font.getMetrics();
-              const asc = -metrics.ascent;
-              const desc = metrics.descent;
-              const align = op.align === "end" || op.align === "right" ? "right"
-                : op.align === "center" ? "center" : "left";
-              const x = align === "right" ? op.x - advance
-                : align === "center" ? op.x - advance / 2 : op.x;
-              const dy =
-                op.baseline === "top" ? asc
-                  : op.baseline === "hanging" ? asc * 0.8
-                    : op.baseline === "middle" ? asc / 2
-                      : op.baseline === "ideographic" || op.baseline === "bottom" ? -desc
-                        : 0;
-              cv.drawText(op.text, x, op.y + dy, paint, font);
+              const x = op.x - canvasTextAlignment(op.align, op.rtl, run.width * op.scaleX);
+              const y = op.y + canvasTextBaseline(op.baseline, -metrics.ascent, metrics.descent);
+              for (const group of run.groups) {
+                const groupFont: Font | undefined = group.face === run.face && group.size === op.font.sizePx ? font
+                  : makeCanvasFont(ck, group.face, { ...op.font, sizePx: group.size });
+                if (groupFont === undefined) continue;
+                try {
+                  const positions = op.scaleX === 1 ? group.positions
+                    : group.positions.map((position, index) => index % 2 === 0 ? position * op.scaleX : position);
+                  if (op.scaleX !== 1) groupFont.setScaleX(op.scaleX);
+                  cv.drawGlyphs(group.glyphs, positions, x, y, groupFont, paint);
+                } finally {
+                  if (groupFont !== font) groupFont.delete();
+                }
+              }
             } finally {
               font.delete();
               for (const d of disposables) d.delete();
@@ -1247,7 +1686,8 @@ function rasterizeOps(
       return { width: w, height: h, pixels: new Uint8ClampedArray(Math.max(0, w * h * 4)), format: "png" };
     }
     const pixels = new Uint8ClampedArray(Math.max(0, w * h * 4));
-    pixels.set(new Uint8ClampedArray(out.buffer as ArrayBuffer, 0, Math.min(out.length, pixels.length)));
+    pixels.set(new Uint8ClampedArray(out.buffer as ArrayBuffer, out.byteOffset, Math.min(out.length, pixels.length)));
+    if (checkpoint && w > 0 && h > 0 && out.byteLength === pixels.byteLength) checkpoint(pixels.slice());
     if (opaque) {
       for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
     }
@@ -1452,8 +1892,14 @@ export interface Canvas2DApiDeps {
   readonly resolveImage?: (source: unknown) => DecodedImage | undefined;
   /** Resolve a canvas element/offscreen → its peer engine's bitmap. */
   readonly resolveCanvas?: (source: unknown) => Canvas2DEngine | undefined;
+  readonly isCanvasSource?: (source: unknown) => boolean;
+  /** Whether a drawImage source is a cross-origin image (taints the canvas). */
+  readonly isCrossOriginImage?: (source: unknown) => boolean;
   /** The element wrapper for `ctx.canvas`. */
   readonly canvasRef: () => unknown;
+  readonly imageData?: CanvasImageDataConstructor;
+  readonly pixelArray?: () => Uint8ClampedArrayConstructor;
+  readonly typeError?: (message: string) => Error;
 }
 
 /** A guest-side gradient/pattern factory result (opaque handle). */
@@ -1486,6 +1932,14 @@ function styleHandle(spec: PaintSpec): CanvasStyleHandle & Record<string, unknow
  */
 export function canvas2dApi(engine: Canvas2DEngine, deps: Canvas2DApiDeps): Record<string, unknown> {
   const st = (): DrawState => engine.state;
+  const ImageData = deps.imageData ?? defaultImageData;
+  const typeError = deps.typeError ?? ((message: string) => new TypeError(message));
+  const drawText = (mode: "fill" | "stroke", args: unknown[]): void => {
+    if (args.length < 3) throw typeError(`${mode}Text requires text, x and y`);
+    const [text, x, y, maxWidth] = args;
+    engine.text(mode, str(text), Number(x), Number(y), maxWidth === undefined ? undefined : Number(maxWidth));
+  };
+  const integer = (value: unknown): number => imageDataInteger(value, typeError);
 
   const parseFillArgs = (args: unknown[]): { path: PathRep; rule: "nonzero" | "evenodd" } => {
     let path = engine.path();
@@ -1568,6 +2022,8 @@ export function canvas2dApi(engine: Canvas2DEngine, deps: Canvas2DApiDeps): Reco
       const s = str(v);
       if (s === "ltr" || s === "rtl" || s === "inherit") engine.setState({ direction: s });
     },
+    get filter() { return st().filter; },
+    set filter(v: unknown) { engine.setState({ filter: str(v) }); },
     get shadowBlur() { return st().shadow.blur; },
     set shadowBlur(v: unknown) {
       const n = num(v);
@@ -1660,18 +2116,19 @@ export function canvas2dApi(engine: Canvas2DEngine, deps: Canvas2DApiDeps): Reco
       engine.clipPath(path, rule);
     },
     clearRect: (x: unknown, y: unknown, w: unknown, h: unknown) =>
-      engine.clearRect(num(x), num(y), num(w), num(h)),
+      engine.clearRect(Number(x), Number(y), Number(w), Number(h)),
     fillRect: (x: unknown, y: unknown, w: unknown, h: unknown) =>
-      engine.fillRect(num(x), num(y), num(w), num(h)),
+      engine.fillRect(Number(x), Number(y), Number(w), Number(h)),
     strokeRect: (x: unknown, y: unknown, w: unknown, h: unknown) =>
-      engine.strokeRect(num(x), num(y), num(w), num(h)),
+      engine.strokeRect(Number(x), Number(y), Number(w), Number(h)),
 
     /* -------- text -------- */
-    fillText: (t: unknown, x: unknown, y: unknown, _maxW?: unknown) =>
-      engine.text("fill", str(t), num(x), num(y)),
-    strokeText: (t: unknown, x: unknown, y: unknown, _maxW?: unknown) =>
-      engine.text("stroke", str(t), num(x), num(y)),
-    measureText: (t: unknown): object => engine.measureText(str(t)),
+    fillText: (...args: unknown[]) => drawText("fill", args),
+    strokeText: (...args: unknown[]) => drawText("stroke", args),
+    measureText: (...args: unknown[]): object => {
+      if (args.length === 0) throw typeError("measureText requires text");
+      return engine.measureText(str(args[0]));
+    },
 
     /* -------- images -------- */
     drawImage: (...args: unknown[]): void => {
@@ -1680,55 +2137,61 @@ export function canvas2dApi(engine: Canvas2DEngine, deps: Canvas2DApiDeps): Reco
         // Spec: an image that isn't fully decodable draws nothing (no throw).
         return;
       }
+      // HTML §4.12.5.1: a cross-origin image (or a source canvas that is
+      // already tainted) clears this canvas's origin-clean flag.
+      // Honest bound: the decoded-image channel does not retain whether the
+      // fetch was CORS-approved, so every cross-origin image taints
+      // (conservative — it can over-taint, never under-taint).
+      if (deps.isCrossOriginImage?.(args[0]) === true) engine.markTainted();
+      const peer = deps.resolveCanvas?.(args[0]);
+      if (peer !== undefined && !peer.originClean) engine.markTainted();
+      const mipmaps = peer === undefined && deps.isCanvasSource?.(args[0]) !== true;
       const rest = args.slice(1).map(num);
+      const size = canvasImageSize(src, engine.bitmapWidth, engine.bitmapHeight);
+      const raster = rasterImageViewport(src, size.width, size.height);
       if (rest.length === 2) {
-        engine.drawImage(src, 0, 0, src.width, src.height, rest[0]!, rest[1]!, src.width, src.height);
+        engine.drawImage(raster, 0, 0, raster.width, raster.height, rest[0]!, rest[1]!, size.width, size.height, mipmaps);
       } else if (rest.length === 4) {
-        engine.drawImage(src, 0, 0, src.width, src.height, rest[0]!, rest[1]!, rest[2]!, rest[3]!);
+        engine.drawImage(raster, 0, 0, raster.width, raster.height, rest[0]!, rest[1]!, rest[2]!, rest[3]!, mipmaps);
       } else if (rest.length === 8) {
-        engine.drawImage(src, rest[0]!, rest[1]!, rest[2]!, rest[3]!, rest[4]!, rest[5]!, rest[6]!, rest[7]!);
+        const xScale = raster.width / size.width;
+        const yScale = raster.height / size.height;
+        engine.drawImage(raster, rest[0]! * xScale, rest[1]! * yScale, rest[2]! * xScale, rest[3]! * yScale,
+          rest[4]!, rest[5]!, rest[6]!, rest[7]!, mipmaps);
       } else {
         throw new TypeError("drawImage: expected 3, 5, or 9 arguments");
       }
     },
     createImageData: (w: unknown, h?: unknown): object => {
-      const iw = typeof w === "object" && w !== null && "width" in (w)
-        ? num((w).width)
-        : num(w);
-      const ih = typeof w === "object" && w !== null && "height" in (w)
-        ? num((w).height)
-        : num(h);
-      const width = Math.max(0, Math.floor(Math.abs(iw)));
-      const height = Math.max(0, Math.floor(Math.abs(ih)));
-      return { width, height, data: new Uint8ClampedArray(width * height * 4), colorSpace: "srgb" };
+      if (imageDataObject(w) && h === undefined) return new ImageData(w.width, w.height);
+      return new ImageData(Math.abs(integer(w)), Math.abs(integer(h)));
     },
     getImageData: (x: unknown, y: unknown, w: unknown, h: unknown): object => {
-      const r = engine.getImageData(num(x), num(y), num(w), num(h));
-      return { data: r.data, width: r.width, height: r.height, colorSpace: "srgb" };
+      const sx = integer(x);
+      const sy = integer(y);
+      const sw = integer(w);
+      const sh = integer(h);
+      if (sw === 0 || sh === 0) throw new DOMException("The image data has a zero dimension", "IndexSizeError");
+      if (!engine.originClean) {
+        throw new DOMException(
+          "The canvas has been tainted by cross-origin data.",
+          "SecurityError",
+        );
+      }
+      const r = engine.getImageData(sx, sy, sw, sh, deps.pixelArray?.() ?? Uint8ClampedArray);
+      return new ImageData(r.data, r.width, r.height);
     },
     putImageData: (data: unknown, x: unknown, y: unknown, ...rest: unknown[]): void => {
-      if (typeof data !== "object" || data === null) throw new TypeError("putImageData: not an ImageData");
-      const img = data as { data?: ArrayLike<number> & { buffer?: ArrayBufferLike }; width?: number; height?: number };
-      // Structural check (realm-agnostic): a byte-ish view + numeric dims.
-      if (
-        img.data === undefined ||
-        typeof img.data.length !== "number" ||
-        typeof img.width !== "number" ||
-        typeof img.height !== "number" ||
-        img.width * img.height * 4 > img.data.length
-      ) {
-        throw new TypeError("putImageData: not an ImageData");
-      }
+      if (!imageDataObject(data)) throw typeError("putImageData requires ImageData");
+      const dx = integer(x);
+      const dy = integer(y);
+      if (rest.length > 0 && rest.length < 4) throw typeError("putImageData requires all four dirty rectangle coordinates");
       const dirty =
         rest.length >= 4
-          ? { x: num(rest[0]), y: num(rest[1]), w: num(rest[2]), h: num(rest[3]) }
+          ? { x: integer(rest[0]), y: integer(rest[1]), w: integer(rest[2]), h: integer(rest[3]) }
           : undefined;
-      engine.putImageData(
-        { data: img.data, width: img.width, height: img.height },
-        num(x),
-        num(y),
-        dirty,
-      );
+      if (data.data.length === 0) throw new DOMException("The ImageData source was detached", "InvalidStateError");
+      engine.putImageData(data, dx, dy, dirty);
     },
 
     /* -------- gradients / patterns -------- */
@@ -1743,7 +2206,9 @@ export function canvas2dApi(engine: Canvas2DEngine, deps: Canvas2DApiDeps): Reco
       if (src === undefined) return null;
       const r = str(rep);
       const repetition = r === "repeat" || r === "repeat-x" || r === "repeat-y" || r === "no-repeat" ? r : "repeat";
-      return styleHandle({ k: "pattern", img: src, rep: repetition });
+      const sourceSize = canvasImageSize(src, engine.bitmapWidth, engine.bitmapHeight);
+      const raster = rasterImageViewport(src, sourceSize.width, sourceSize.height);
+      return styleHandle({ k: "pattern", img: raster === src ? src : { ...raster, sourceSize }, rep: repetition });
     },
 
     /* -------- hit testing -------- */
@@ -1755,8 +2220,12 @@ export function canvas2dApi(engine: Canvas2DEngine, deps: Canvas2DApiDeps): Reco
     },
     getLineDash: (): number[] => [...st().dash],
     isPointInPath: (...args: unknown[]): boolean => {
-      const { path, rule } = parseFillArgs(args.slice(0, -2));
-      return engine.isPointInPath(path, num(args[args.length - 2]), num(args[args.length - 1]), rule);
+      const first = args[0];
+      const offset = first instanceof Path2DImpl ? 1 : 0;
+      const path = first instanceof Path2DImpl ? first.rep : engine.path();
+      const rule = args[offset + 2] ?? "nonzero";
+      if (rule !== "evenodd" && rule !== "nonzero") throw typeError("Invalid CanvasFillRule");
+      return engine.isPointInPath(path, Number(args[offset]), Number(args[offset + 1]), rule);
     },
     isPointInStroke: (...args: unknown[]): boolean => {
       const tail = args.slice(-2);
@@ -1784,6 +2253,34 @@ function resolveDrawSource(src: unknown, deps: Canvas2DApiDeps): DecodedImage | 
   const viaCanvas = deps.resolveCanvas?.(src);
   if (viaCanvas !== undefined) return viaCanvas.rasterize();
   return deps.resolveImage?.(src);
+}
+
+function canvasImageSize(image: DecodedImage, defaultWidth?: number, defaultHeight?: number): { width: number; height: number } {
+  const size = image.sourceSize ?? image.intrinsicSize ?? image;
+  const intrinsic = image.intrinsicSize;
+  if (defaultWidth === undefined || defaultHeight === undefined) return size;
+  const width = intrinsic?.relativeWidth === true ? defaultWidth : size.width;
+  const height = intrinsic?.relativeHeight === true ? defaultHeight : size.height;
+  if (intrinsic?.relativeWidth === true && intrinsic.relativeHeight === true && intrinsic.aspectRatio !== undefined) {
+    const w = Math.min(width, height * intrinsic.aspectRatio);
+    return { width: w, height: w / intrinsic.aspectRatio };
+  }
+  return { width, height };
+}
+
+function clipImageAxis(source: number, sourceLength: number, bound: number, target: number, targetLength: number) {
+  const sourceEnd = source + sourceLength;
+  const targetEnd = target + targetLength;
+  if (sourceLength === 0 || targetLength === 0 || ![source, sourceEnd, target, targetEnd].every(Number.isFinite)) return undefined;
+  const start = Math.min(source, sourceEnd);
+  const end = Math.max(source, sourceEnd);
+  const left = Math.max(0, start);
+  const right = Math.min(bound, end);
+  if (right <= left) return undefined;
+  const size = Math.abs(targetLength);
+  const span = Math.abs(sourceLength);
+  return { source: left, sourceLength: right - left,
+    target: Math.min(target, targetEnd) + ((left - start) / span) * size, targetLength: ((right - left) / span) * size };
 }
 
 function colorToCss(c: Color): string {

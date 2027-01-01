@@ -17,6 +17,7 @@ import assert from "node:assert/strict";
 
 import { FineSession } from "./fine.js";
 import { runScriptsOnSession, runScriptsOnSessionReal, type EventDrivenRun, type GuestBrowserFetch } from "./event-loop.js";
+import type { VirtualResource } from "./virtual-fetch.js";
 
 const DOC = "<html><body><p>doc</p></body></html>";
 const BASE = "https://x.test/app/index.html";
@@ -33,14 +34,14 @@ const pump = async (r: EventDrivenRun): Promise<Record<string, unknown>> => {
   const sandbox = r.sandbox as Record<string, unknown>;
   for (let i = 0; i < 80 && sandbox["__r"] === undefined; i += 1) {
     await new Promise((res) => setImmediate(res));
-    r.drain?.();
+    await r.drain?.();
   }
   return sandbox;
 };
 
 const runVirtual = async (
   src: string,
-  resources: ReadonlyMap<string, string> = RESOURCES,
+  resources: ReadonlyMap<string, VirtualResource> = RESOURCES,
 ): Promise<{ __r: unknown }> => {
   const s = await pump(runScriptsOnSession(new FineSession(DOC, BASE), [src], resources));
   // vm-realm arrays/objects fail cross-realm deepStrictEqual — JSON round-trip.
@@ -220,6 +221,103 @@ void test("XHR: response headers readable; responseType json/arraybuffer decode"
   ]);
 });
 
+void test("XHR: responseXML parses XML and HTML documents, and stays null otherwise", async () => {
+  const s = await runVirtual(`
+    (async () => {
+      const R = [];
+      const xhr = new XMLHttpRequest();
+      xhr.open("GET", "note.xml");
+      xhr.overrideMimeType("text/xml");
+      xhr.onload = () => {
+        const doc = xhr.responseXML;
+        R.push(doc === null ? "null" : doc.documentElement.tagName);
+        R.push(doc === null ? "" : doc.getElementsByTagName("item").length);
+        R.push(doc === null ? "" : doc.querySelector("item").getAttribute("id"));
+        R.push(doc === null ? "" : doc.querySelector("item").textContent);
+        R.push(xhr.responseText.startsWith("<note>") ? "text" : "notext");
+      };
+      xhr.send();
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+      const bad = new XMLHttpRequest();
+      bad.open("GET", "bad.xml");
+      bad.overrideMimeType("text/xml");
+      bad.onload = () => R.push(bad.responseXML === null ? "bad-null" : "bad-doc");
+      bad.send();
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+      const plain = new XMLHttpRequest();
+      plain.open("GET", "note.xml");
+      plain.onload = () => R.push(plain.responseXML === null ? "plain-null" : "plain-doc");
+      plain.send();
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+      const json = new XMLHttpRequest();
+      json.open("GET", "data.json");
+      json.responseType = "json";
+      json.onload = () => {
+        try { void json.responseXML; R.push("json:MISS"); }
+        catch (e) { R.push("json:" + e.name); }
+      };
+      json.send();
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+      const page = new XMLHttpRequest();
+      page.open("GET", "page.html");
+      page.responseType = "document";
+      page.overrideMimeType("text/html");
+      page.onload = () => {
+        const doc = page.response;
+        R.push(doc && doc.querySelector("p") ? doc.querySelector("p").textContent : "nohtml");
+      };
+      page.send();
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+      __r = R;
+    })().catch(e => { __r = ["ERR:" + e.message]; })
+  `, new Map([
+    ...RESOURCES,
+    ["https://x.test/app/note.xml", "<note><item id=\"a\">hi</item></note>"],
+    ["https://x.test/app/bad.xml", "<a></b>"],
+    ["https://x.test/app/page.html", "<p>page</p>"],
+  ]));
+  assert.deepEqual(s["__r"], ["note", 1, "a", "hi", "text", "bad-null", "plain-null", "json:InvalidStateError", "page"]);
+});
+
+void test("XHR document parsing retains response bytes for both HTML and XML", async () => {
+  const result = await runVirtual(`
+    async function read(path, type, override) {
+      const xhr = new XMLHttpRequest();
+      xhr.open("GET", path);
+      xhr.responseType = type;
+      if (override) xhr.overrideMimeType(override);
+      const loaded = new Promise(resolve => xhr.onload = resolve);
+      xhr.send();
+      await loaded;
+      const doc = xhr.responseXML;
+      return [doc.contentType, doc.characterSet, doc.charset, doc.inputEncoding,
+        type === "document" ? doc.querySelector("p").textContent : doc.documentElement.textContent,
+        type === "document" ? xhr.response === doc : xhr.responseText];
+    }
+    Promise.all([read("encoded.html", "document"), read("encoded.xml", ""), read("encoded.xml", "", "application/xml")])
+      .then(result => __r = result)
+      .catch(error => __r = error.message);
+  `, new Map<string, VirtualResource>([
+    ["https://x.test/app/encoded.html", {
+      headers: { "content-type": "text/html" },
+      body: Buffer.concat([
+        Buffer.from('<!doctype html><meta charset="gbk"><p>'),
+        Buffer.from([0xd6, 0xd0, 0xce, 0xc4]),
+        Buffer.from("</p>"),
+      ]),
+    }],
+    ["https://x.test/app/encoded.xml", {
+      headers: { "content-type": "text/xml; charset=windows-1251" },
+      body: Buffer.concat([Buffer.from("<p>"), Buffer.from([0xe6]), Buffer.from("</p>")]),
+    }],
+  ]));
+  assert.deepEqual(result.__r, [
+    ["text/html", "GBK", "GBK", "GBK", "中文", true],
+    ["text/xml", "windows-1251", "windows-1251", "windows-1251", "ж", "<p>ж</p>"],
+    ["application/xml", "windows-1251", "windows-1251", "windows-1251", "ж", "<p>ж</p>"],
+  ]);
+});
+
 void test("XHR: HTTP 404 completes as load (not error); send() state errors are DOMExceptions", async () => {
   const s = await runVirtual(`
     (async () => {
@@ -361,4 +459,231 @@ void test("real runner: transport rejection surfaces as realm TypeError", async 
     await new Promise((r) => setTimeout(r, 10));
   }
   assert.deepEqual(JSON.parse(JSON.stringify(sandbox["__r"])), ["TypeError", true, "socket reset"]);
+});
+
+void test("XHR upload progress reports the encoded body byte count", async () => {
+  const s = await runVirtual(`
+    (async () => {
+      const R = [];
+      const pack = (e) => e.loaded + "/" + e.total + "/" + e.lengthComputable;
+      const xhr = new XMLHttpRequest();
+      const seen = [];
+      xhr.upload.onloadstart = (e) => seen.push("start:" + pack(e));
+      xhr.upload.addEventListener("progress", (e) => seen.push("prog:" + pack(e)));
+      xhr.upload.onload = (e) => seen.push("load:" + pack(e));
+      const order = [];
+      xhr.upload.onloadend = (e) => { seen.push("end:" + pack(e)); order.push("up"); };
+      xhr.onload = () => order.push("xhr");
+      xhr.open("POST", "data.json");
+      xhr.send("你好");
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+      R.push(seen.join(","));
+      R.push(order.join(","));
+
+      const xhr2 = new XMLHttpRequest();
+      let view = "";
+      xhr2.upload.onprogress = (e) => { view = pack(e); };
+      xhr2.open("PUT", "data.json");
+      const raw = new Uint8Array([9, 8, 7, 6, 5]);
+      xhr2.send(raw.subarray(1, 4));
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+      R.push(view);
+
+      const xhr3 = new XMLHttpRequest();
+      let buf = "";
+      xhr3.upload.onload = (e) => { buf = pack(e); };
+      xhr3.open("POST", "data.json");
+      xhr3.send(new Uint8Array([1, 2, 3, 4]).buffer);
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+      R.push(buf);
+
+      const xhr4 = new XMLHttpRequest();
+      let n = 0;
+      xhr4.upload.onloadstart = () => { n += 1; };
+      xhr4.open("GET", "hello.txt");
+      xhr4.send("ignored");
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+      R.push(String(n));
+
+      const xhr5 = new XMLHttpRequest();
+      let empty = "";
+      xhr5.upload.onload = (e) => { empty = pack(e); };
+      xhr5.open("POST", "data.json");
+      xhr5.send("");
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+      R.push(empty);
+
+      const fd = new FormData();
+      fd.append("a", "hi");
+      const expect = (await new Request("data.json", { method: "POST", body: fd }).arrayBuffer()).byteLength;
+      const xhr6 = new XMLHttpRequest();
+      let fdProg = "";
+      xhr6.upload.onprogress = (e) => { fdProg = e.loaded + "/" + e.total; };
+      xhr6.open("POST", "data.json");
+      xhr6.send(fd);
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+      R.push(fdProg + "/" + expect);
+
+      const blob = new Blob(["ab", "c"]);
+      const xhr7 = new XMLHttpRequest();
+      let blobProg = "";
+      xhr7.upload.onload = (e) => { blobProg = pack(e); };
+      xhr7.open("POST", "hello.txt");
+      xhr7.send(blob);
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+      R.push(blobProg);
+
+      const xhr8 = new XMLHttpRequest();
+      let params = "";
+      xhr8.upload.onprogress = (e) => { params = pack(e); };
+      xhr8.open("POST", "data.json");
+      xhr8.send(new URLSearchParams("q=1"));
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+      R.push(params);
+
+      const xhr9 = new XMLHttpRequest();
+      let missing = "";
+      xhr9.upload.onload = (e) => { missing = pack(e); };
+      xhr9.onload = () => { missing += "/" + xhr9.status; };
+      xhr9.open("POST", "missing.txt");
+      xhr9.send("hi");
+      for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+      R.push(missing);
+
+      const xhr10 = new XMLHttpRequest();
+      const aborted = [];
+      xhr10.upload.onloadstart = (e) => aborted.push("start:" + pack(e));
+      xhr10.upload.onabort = (e) => aborted.push("abort:" + pack(e));
+      xhr10.upload.onloadend = (e) => aborted.push("end:" + pack(e));
+      xhr10.upload.onload = () => aborted.push("load");
+      xhr10.open("POST", "data.json");
+      xhr10.send("abcdef");
+      xhr10.abort();
+      for (let i = 0; i < 4; i++) await new Promise(r => setTimeout(r, 0));
+      R.push(aborted.join(","));
+      __r = R;
+    })().catch(e => { __r = ["ERR:" + e.message]; })
+  `);
+  const rows = s["__r"] as string[];
+  assert.deepEqual(rows.filter((_, i) => i !== 6), [
+    "start:0/6/true,prog:6/6/true,load:6/6/true,end:6/6/true",
+    "up,xhr",
+    "3/3/true",
+    "4/4/true",
+    "0",
+    "0/0/false",
+    "3/3/true",
+    "3/3/true",
+    "2/2/true/404",
+    "start:0/6/true,abort:0/0/false,end:0/0/false",
+  ]);
+  const fdRow = rows[6];
+  assert.equal(typeof fdRow, "string");
+  const parts = (fdRow ?? "").split("/");
+  assert.equal(parts.length, 3);
+  assert.equal(parts[0], parts[1]);
+  assert.equal(parts[1], parts[2]);
+  assert.ok(Number(parts[0]) > "hi".length);
+});
+
+void test("XHR upload total matches the bytes the transport receives", async () => {
+  let wire = -1;
+  const browserFetch: GuestBrowserFetch = (url, init) => {
+    const body = (init as { body?: Uint8Array } | undefined)?.body;
+    wire = body === undefined ? 0 : body.byteLength;
+    const text = "ok";
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      url: String(url),
+      headers: {
+        get: () => "text/plain",
+        has: () => true,
+        entries: function* () {
+          yield ["content-type", "text/plain"] as [string, string];
+        },
+      },
+      text: () => Promise.resolve(text),
+      json: () => Promise.resolve(text),
+      arrayBuffer: () => Promise.resolve(new TextEncoder().encode(text).buffer),
+    });
+  };
+  const out = await runScriptsOnSessionReal(
+    new FineSession(DOC, BASE),
+    [`
+      (async () => {
+        const xhr = new XMLHttpRequest();
+        let prog = null;
+        xhr.upload.onprogress = (e) => { prog = [e.loaded, e.total, e.lengthComputable]; };
+        xhr.onload = () => { __r = prog.concat([xhr.status]); };
+        xhr.open("POST", "data.json");
+        xhr.send("你好");
+      })().catch(e => { __r = ["ERR:" + e.message]; })
+    `],
+    undefined,
+    { browserFetch },
+  );
+  const sandbox = out.sandbox as Record<string, unknown>;
+  for (let i = 0; i < 40 && sandbox["__r"] === undefined; i += 1) {
+    await out.flushAsync?.();
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(out.error, null);
+  assert.equal(wire, 6);
+  assert.deepEqual(JSON.parse(JSON.stringify(sandbox["__r"])), [6, 6, true, 200]);
+});
+
+void test("guest body: pipeTo, pipeThrough, and BYOB reader", async () => {
+  const s = await runVirtual(`
+    (async () => {
+      const R = [];
+      const res = await fetch("hello.txt");
+      const reader = res.body.getReader({ mode: "byob" });
+      const view = new Uint8Array(5);
+      const a = await reader.read(view);
+      const b = await reader.read(new Uint8Array(20));
+      const c = await reader.read(new Uint8Array(1));
+      R.push(new TextDecoder().decode(a.value));
+      R.push(a.value.byteLength + "/" + a.value.buffer.byteLength + "/" + a.done);
+      R.push(new TextDecoder().decode(b.value));
+      R.push(String(b.done) + "/" + String(c.done) + "/" + String(c.value));
+      R.push(String(res.bodyUsed));
+      try { await res.text(); R.push("reuse:MISS"); }
+      catch (e) { R.push("reuse:" + e.name); }
+
+      const res2 = await fetch("hello.txt");
+      let closed = false;
+      const parts = [];
+      await res2.body.pipeTo(new WritableStream({
+        write(chunk) { parts.push(new TextDecoder().decode(chunk)); },
+        close() { closed = true; },
+      }));
+      R.push(parts.join("") + "/" + closed + "/" + res2.bodyUsed);
+
+      const res3 = await fetch("blob.bin");
+      const out = res3.body.pipeThrough(new TransformStream({
+        transform(chunk, controller) {
+          const next = new Uint8Array(chunk.byteLength);
+          for (let i = 0; i < chunk.byteLength; i++) next[i] = chunk[i] + 1;
+          controller.enqueue(next);
+        },
+      }));
+      const r = out.getReader();
+      const chunk = await r.read();
+      R.push(new TextDecoder().decode(chunk.value));
+      R.push(String((await r.read()).done));
+      __r = R;
+    })().catch(e => { __r = ["ERR:" + e.name + ":" + e.message]; })
+  `);
+  assert.deepEqual(s["__r"], [
+    "hello",
+    "5/5/false",
+    " world",
+    "false/true/undefined",
+    "true",
+    "reuse:TypeError",
+    "hello world/true/true",
+    "BCDE",
+    "true",
+  ]);
 });

@@ -18,11 +18,35 @@ import {
   runWptHtml,
   runWptScriptFile,
   runWptDirectory,
+  runWptFiles,
   collectWptTests,
   extractScripts,
 } from "./wpt-suite.js";
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "wpt-fixtures");
+
+void test("clearing a WPT harness error preserves the assertion count", async () => {
+  const file = "dom/getelementbyid.html";
+  const assertions = [{ name: "finds the element", status: "PASS", message: null }] as const;
+  const pageFiles = new Set([file]);
+  const broken = await runWptFiles(FIXTURES, [file], {
+    pageFiles,
+    runPage: () => Promise.resolve({
+      subtests: [...assertions, { name: "(harness)", status: "ERROR", message: "setup failed after the assertion" }],
+      passed: 1, failed: 0, harnessError: "setup failed after the assertion",
+    }),
+  });
+  const recovered = await runWptFiles(FIXTURES, [file], {
+    pageFiles,
+    runPage: () => Promise.resolve({ subtests: [...assertions], passed: 1, failed: 0, harnessError: null }),
+  });
+  assert.equal(broken.subtests, 1);
+  assert.equal(recovered.subtests, broken.subtests);
+  assert.equal(broken.harnessErrors, 1);
+  assert.equal(broken.errored, 1);
+  assert.equal(recovered.harnessErrors, 0);
+  assert.equal(recovered.errored, 0);
+});
 
 void test("extractScripts pulls inline and src scripts in document order", () => {
   const scripts = extractScripts(
@@ -287,7 +311,7 @@ void test("WPT: classList / dataset / style reflection", async () => {
 
 void test("WPT: getComputedStyle reads the resolved cascade values (CSSOM)", async () => {
   const html = `<script src="/resources/testharness.js"></script>
-    <head><style>#el { color: red; width: 40px; font-size: 20px }</style></head>
+    <head><style>#el { color: red; width: 40px; font-size: 20px; line-height: 28px }</style></head>
     <body><div id="el">hi</div></body>
     <script>
       test(function () {
@@ -299,10 +323,9 @@ void test("WPT: getComputedStyle reads the resolved cascade values (CSSOM)", asy
       }, "getComputedStyle returns resolved CSSOM strings");
 
       test(function () {
-        // Initial values resolve through the cascade (height defaults to auto).
         var cs = getComputedStyle(document.getElementById("el"));
-        assert_equals(cs.getPropertyValue("height"), "auto", "an unset length resolves to its initial");
-      }, "getComputedStyle reflects initial values");
+        assert_equals(cs.getPropertyValue("height"), "28px", "auto height resolves to the line box height");
+      }, "getComputedStyle exposes the used auto height");
     </script>`;
   const report = await runWptHtml(html);
   assert.equal(report.harnessError, null);

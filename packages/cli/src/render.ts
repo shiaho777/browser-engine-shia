@@ -30,12 +30,12 @@
 import { writeFileSync } from "node:fs";
 import { readFileSync } from "node:fs";
 
-import type { DisplayList, NodeId, Rect } from "@browser-engine/ir";
+import type { ComputedStyle, DecodedImage, DisplayList, NodeId, Rect } from "@browser-engine/ir";
 import { NaiveDb } from "@browser-engine/kernel";
 import { parseHtml } from "@browser-engine/html-parser";
-import { cascade } from "@browser-engine/cascade";
+import { createComputedStyleResolver } from "@browser-engine/cascade";
 import { layout } from "@browser-engine/layout";
-import { paint } from "@browser-engine/paint";
+import { canvasBackground, cssImageSources, paint } from "@browser-engine/paint";
 import {
   createSkiaBackend,
   createSurface,
@@ -47,16 +47,22 @@ import {
 import type { PaintBackend } from "@browser-engine/backend";
 
 import { qPaint, qSheets, SourceBytes, type Url } from "./pipeline.js";
-import { documentStylesheets } from "./stylesheets.js";
-import { collectImages, tryDecode } from "./images.js";
-import { cacheLoader, defaultFetch, discoverSubresources, documentBaseUrl, loadResourcesWithTrace, resolveUrl, type FetchFn } from "./loader.js";
+import { controlChromeOf, decodeCssDataUrl, documentStylesheets, expandStyleImports, loadStyleImports, withParsedStyleSources, type LinkedStylesheet } from "./stylesheets.js";
+import { collectImages, decodeDataUrl, warmDecodeImageBytes } from "./images.js";
+import {
+  cacheLoader, defaultFetch, discoverSubresources, documentBaseUrl, loadResourceUrlsWithTrace,
+  resolveUrl, type FetchFn, type ResourceLoadEvent, type ResourceSource,
+} from "./loader.js";
 import {
   pipelineFaceTable,
   pipelineFontRegistry,
   pipelineRasterSource,
   pipelineShaperFor,
+  characterWidthRatioFor,
+  normalLineHeightFor,
+  browserFontPreferences,
 } from "./fonts.js";
-import { registerFontFaces, registerFontFacesSync } from "./webfonts.js";
+import { layoutWithWebFonts, prepareWebFonts, registerFontFacesSync } from "./webfonts.js";
 import { createStageTraceCollector, type StageTrace, type StageTraceSummary } from "./stage-trace.js";
 
 /**
@@ -161,56 +167,102 @@ export async function renderUrlToPng(
   fetchFn: FetchFn = defaultFetch,
   options: RenderOptions = {},
 ): Promise<RenderResult> {
-  const rootBytes = await fetchFn(url);
+  const sources = new Map<string, ResourceSource>();
+  const fetchResource = fetchFn === defaultFetch
+    ? (address: string) => defaultFetch(address, (responseUrl) => sources.set(address, { url: responseUrl }))
+    : fetchFn;
+  const rootBytes = await fetchResource(url);
   if (rootBytes === undefined) {
     throw new Error(`render: failed to fetch the document at ${url}`);
   }
-  // Warm the Skia codec surface (RFC 0007) so the synchronous collectImages /
-  // imageBySrc decode below covers every raster format, not just PNG+JPEG.
   await loadCanvasKit();
-
-  // Parse, then fetch the document's external subresources into a cache.
-  const dom = parseHtml(rootBytes);
-  const baseUrl = documentBaseUrl(dom, url);
-  const discoveredResources = discoverSubresources(dom, url);
-  const resourceLoad = await loadResourcesWithTrace(dom, url, fetchFn);
-  const load = cacheLoader(resourceLoad.cache, baseUrl);
-
-  // Drive the pure synchronous pipeline with cache-backed loaders. (The async
-  // URL path composes the stages directly rather than via the kernel queries,
-  // which take only `SourceBytes`; incremental URL rendering is later work.)
-  const sheets = documentStylesheets(dom, load);
-  // `@font-face` phase (RFC 0006): register the sheets' font descriptors under
-  // this document's scope BEFORE layout runs — a webfont must be resolveable
-  // the moment `font-family` names it, exactly like a downloaded font that's
-  // ready inside its block period.
-  const fontEvents = await registerFontFaces(sheets, pipelineFontRegistry, baseUrl, url, {
-    cache: resourceLoad.cache,
-    fetchBytes: fetchFn,
-  });
-  void fontEvents;
-  const styleOf = (node: NodeId) => cascade(dom, sheets, node);
-  const images = collectImages(dom, load);
-  // A memoized `background-image: url(...)` resolver. CSS background images live
-  // on the style, not the DOM, so we resolve each url() against the document
-  // base URL, look the bytes up in the pre-fetched resource cache, and decode.
-  // Failed lookups are cached as `undefined` so a repeated url() is not re-decoded.
-  const bgImageCache = new Map<string, import("@browser-engine/ir").DecodedImage | undefined>();
-  const imageBySrc = (src: string): import("@browser-engine/ir").DecodedImage | undefined => {
-    if (bgImageCache.has(src)) {
-      return bgImageCache.get(src);
-    }
-    const resolved = resolveUrl(src, baseUrl) ?? src;
-    const bytes = resourceLoad.cache.get(resolved) ?? resourceLoad.cache.get(src);
-    const decoded = bytes === undefined ? undefined : tryDecode(bytes);
-    bgImageCache.set(src, decoded);
-    return decoded;
+  const documentUrl = sources.get(url)?.url ?? url;
+  const dom = withParsedStyleSources(parseHtml(rootBytes), documentUrl);
+  const baseUrl = documentBaseUrl(dom, documentUrl);
+  const discoveredResources = new Set(discoverSubresources(dom, documentUrl));
+  const resourceLoad = await loadResourceUrlsWithTrace(discoveredResources, fetchResource);
+  const cache = new Map(resourceLoad.cache);
+  for (const address of cache.keys()) {
+    if (!sources.has(address)) sources.set(address, { url: address });
+  }
+  const load = cacheLoader(cache, baseUrl, sources);
+  const importEvents: ResourceLoadEvent[] = [];
+  const requests = new Map<string, Promise<LinkedStylesheet | null>>();
+  const fetchImport = (address: string): Promise<LinkedStylesheet | null> => {
+    const cached = requests.get(address);
+    if (cached !== undefined) return cached;
+    const work = (async (): Promise<LinkedStylesheet | null> => {
+      if (address.startsWith("data:")) {
+        const bytes = decodeCssDataUrl(address);
+        return bytes === undefined ? null : { url: address, bytes };
+      }
+      discoveredResources.add(address);
+      let bytes = cache.get(address);
+      if (bytes === undefined) {
+        bytes = await fetchResource(address).catch(() => undefined);
+        importEvents.push({ url: address, status: bytes === undefined ? "missing" : "loaded", byteLength: bytes?.length ?? 0 });
+        if (bytes === undefined) return null;
+        cache.set(address, bytes);
+      }
+      return { url: sources.get(address)?.url ?? address, bytes };
+    })();
+    requests.set(address, work);
+    return work;
   };
+  const roots = documentStylesheets(dom, load);
+  const sheets = (await Promise.all(roots.map(async (sheet, index) => sheet.imports === undefined ? [sheet] :
+    expandStyleImports(sheet, await loadStyleImports(sheet, fetchImport), undefined, String(index))))).flat();
+  const fontScope = Symbol(url);
+  const fonts = prepareWebFonts(sheets, pipelineFontRegistry, baseUrl, fontScope, {
+    cache,
+    fetchBytes: fetchResource,
+  });
+  const origins = sheets.map((_, index) => index === 0 ? "ua" as const : "author" as const);
+  const cachedStyles = new Map<NodeId, ComputedStyle>();
+  const styleOf = createComputedStyleResolver(dom, sheets, undefined, origins, undefined,
+    { ...browserFontPreferences, documentBaseUrl: baseUrl, characterWidthRatio: characterWidthRatioFor(fontScope),
+      normalLineHeight: normalLineHeightFor(fontScope) }, cachedStyles);
+  const images = collectImages(dom, load);
+  const fragmentTree = await layoutWithWebFonts(fonts, () => {
+    cachedStyles.clear();
+    return layout(dom, styleOf, { shaper: pipelineShaperFor(fontScope), imageOf: (node) => images.get(node) });
+  }).finally(() => fonts.dispose());
+
+  const sourceUrls = new Map<string, string>();
+  const seenStyles = new Set<ComputedStyle>();
+  const gatherImages = (style: ComputedStyle): void => {
+    if (seenStyles.has(style)) return;
+    seenStyles.add(style);
+    for (const source of cssImageSources(style)) {
+      if (source.startsWith("#")) continue;
+      const absolute = resolveUrl(source, baseUrl);
+      if (absolute !== null) sourceUrls.set(source, absolute);
+    }
+  };
+  const canvasStyle = canvasBackground(styleOf, dom)?.style;
+  if (canvasStyle !== undefined) gatherImages(canvasStyle);
+  for (const fragment of fragmentTree.fragments.values()) gatherImages(fragment.paintStyle ?? styleOf(fragment.node));
+
+  const cssUrls = new Set([...sourceUrls.values()].filter((address) => !address.startsWith("data:")));
+  for (const address of cssUrls) discoveredResources.add(address);
+  const cssResources = await loadResourceUrlsWithTrace(cssUrls, fetchResource, cache);
+  const decoded = new Map<string, DecodedImage>();
+  await Promise.all([...new Set(sourceUrls.values())].map(async (address) => {
+    try {
+      const bytes = address.startsWith("data:") ? decodeDataUrl(address) : cssResources.cache.get(address);
+      if (bytes === undefined) return;
+      const result = await warmDecodeImageBytes(bytes);
+      if (result !== undefined) decoded.set(address, result);
+    } catch {
+      return;
+    }
+  }));
+  const imageBySrc = (src: string): DecodedImage | undefined => decoded.get(sourceUrls.get(src) ?? src);
   const displayList = paint(
-    layout(dom, styleOf, { shaper: pipelineShaperFor(url) }),
+    fragmentTree,
     styleOf,
     (node) => images.get(node),
-    { imageBySrc },
+    { dom, imageBySrc, controlOf: controlChromeOf(dom) },
   );
   const authorSheets = sheets.slice(1);
   const authorRuleCount = authorSheets.reduce((sum, sheet) => sum + sheet.rules.length, 0);
@@ -225,8 +277,9 @@ export async function renderUrlToPng(
   if (options.trace !== true) {
     return { png, width: surface.width, height: surface.height };
   }
-  const loadedResources = resourceLoad.events.filter((event) => event.status === "loaded");
-  const missingResources = resourceLoad.events.filter((event) => event.status === "missing");
+  const events = [...resourceLoad.events, ...importEvents, ...cssResources.events];
+  const loadedResources = events.filter((event) => event.status === "loaded");
+  const missingResources = events.filter((event) => event.status === "missing");
   return {
     png,
     width: surface.width,
@@ -282,6 +335,14 @@ export function surfaceSizeFor(list: DisplayList): { width: number; height: numb
       case "text":
         maxX = Math.max(maxX, cmd.at.x);
         maxY = Math.max(maxY, cmd.at.y);
+        break;
+      case "tile":
+        extend(cmd.area);
+        break;
+      case "linear-gradient":
+      case "radial-gradient":
+      case "conic-gradient":
+        extend(cmd.pattern?.area ?? cmd.rect);
         break;
       case "pop-clip":
       case "push-layer":

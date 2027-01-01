@@ -11,10 +11,11 @@
  *   - response-header exposure filtering (safelist + `Expose-Headers`)
  *   - `crossorigin` attribute → { mode, credentials } mapping
  *
- * Bounds (documented): preflight follows a single OPTIONS hop (redirected
- * preflights are NOT re-preflighted); `Access-Control-Allow-Headers: *` does
- * not cover `authorization` (spec carve-out); private-network access is not
- * modeled; `null` origins (sandboxed/opaque) compare literally like spec.
+ * Bounds (documented): a redirected preflight is followed up to five hops and
+ * re-validated at the new target (the redirect itself is not CORS-checked);
+ * `Access-Control-Allow-Headers: *` does not cover `authorization` (spec
+ * carve-out); private-network access is not modeled; `null` origins
+ * (sandboxed/opaque) compare literally like spec.
  */
 
 /** Fetch §CORS-safelisted methods — a request with any other method preflights. */
@@ -58,6 +59,7 @@ export function isCorsSafelistedRequestHeader(name: string, value: string): bool
  */
 const FORBIDDEN_HEADER_NAMES: ReadonlySet<string> = new Set([
   "accept-charset", "accept-encoding", "access-control-request-headers",
+  "access-control-request-private-network",
   "access-control-request-method", "connection", "content-length", "cookie",
   "cookie2", "date", "dnt", "expect", "host", "keep-alive", "origin",
   "referer", "te", "trailer", "transfer-encoding", "upgrade", "via",
@@ -97,7 +99,7 @@ export function acaoAllows(
   const originOk = value === "*" ? !withCredentials : value === origin;
   if (!originOk) return false;
   if (withCredentials) {
-    return headers["access-control-allow-credentials"]?.trim().toLowerCase() === "true";
+    return headers["access-control-allow-credentials"]?.trim() === "true";
   }
   return true;
 }
@@ -139,11 +141,12 @@ export function validatePreflight(
     return { ok: false, reason: "preflight lacks a matching Access-Control-Allow-Origin" };
   }
   const methods = listHeader(res.headers["access-control-allow-methods"]);
-  if (!methods.has("*") && !methods.has(request.method.toLowerCase())) {
+  if (!CORS_SAFELISTED_METHODS.has(request.method.toUpperCase()) &&
+    !methods.has(request.method.toLowerCase()) && !(methods.has("*") && !request.withCredentials)) {
     return { ok: false, reason: `preflight does not allow method ${request.method}` };
   }
   const headers = listHeader(res.headers["access-control-allow-headers"]);
-  const wildcard = headers.has("*");
+  const wildcard = headers.has("*") && !request.withCredentials;
   for (const name of request.headerNames) {
     // Spec carve-out: `*` in AC-Allow-Headers does NOT cover `authorization`.
     if (wildcard && name !== "authorization") continue;
@@ -167,15 +170,15 @@ const SAFELISTED_RESPONSE_HEADERS: ReadonlySet<string> = new Set([
 
 /**
  * The header names a `cors`-mode response exposes to guest code: the response
- * safelist ∪ `Access-Control-Expose-Headers` (`*` ⇒ everything, credentials
- * nuance treated as covering all — a documented approximation).
+ * safelist ∪ `Access-Control-Expose-Headers`.
  */
 export function exposedHeaderNames(
   headers: Readonly<Record<string, string>>,
+  withCredentials = false,
 ): Set<string> {
   const out = new Set<string>(SAFELISTED_RESPONSE_HEADERS);
   const exposed = listHeader(headers["access-control-expose-headers"]);
-  if (exposed.has("*")) {
+  if (exposed.has("*") && !withCredentials) {
     for (const name of Object.keys(headers)) out.add(name.toLowerCase());
     return out;
   }
@@ -186,11 +189,13 @@ export function exposedHeaderNames(
 /** Filter a raw header map to what guest script may read under `mode: "cors"`. */
 export function filterCorsResponseHeaders(
   headers: Readonly<Record<string, string>>,
+  withCredentials = false,
 ): Record<string, string> {
-  const allowed = exposedHeaderNames(headers);
+  const allowed = exposedHeaderNames(headers, withCredentials);
   const out: Record<string, string> = {};
-  for (const [name, value] of Object.entries(headers)) {
-    if (allowed.has(name.toLowerCase())) out[name.toLowerCase()] = value;
+  for (const [originalName, value] of Object.entries(headers)) {
+    const name = originalName.toLowerCase();
+    if (name !== "set-cookie" && name !== "set-cookie2" && allowed.has(name)) out[name] = value;
   }
   return out;
 }
@@ -238,9 +243,10 @@ export class CorsCache {
       this.#entries.delete(CorsCache.#key(origin, url, credentials));
       return false;
     }
-    if (!entry.methods.has("*") && !entry.methods.has(method.toLowerCase())) return false;
+    if (!CORS_SAFELISTED_METHODS.has(method.toUpperCase()) && !entry.methods.has(method.toLowerCase()) &&
+      !(entry.methods.has("*") && !credentials)) return false;
     for (const name of headerNames) {
-      if (entry.headers.has("*") && name !== "authorization") continue;
+      if (entry.headers.has("*") && !credentials && name !== "authorization") continue;
       if (!entry.headers.has(name)) return false;
     }
     return true;
@@ -255,7 +261,7 @@ export class CorsCache {
     now: number = Date.now(),
   ): void {
     const rawAge = Number(preflightHeaders["access-control-max-age"] ?? "5");
-    const maxAge = Number.isFinite(rawAge) && rawAge > 0 ? Math.min(rawAge, 600) : 5;
+    const maxAge = Number.isFinite(rawAge) && rawAge >= 0 ? Math.min(rawAge, 600) : 5;
     const methods = listHeader(preflightHeaders["access-control-allow-methods"]);
     const headers = listHeader(preflightHeaders["access-control-allow-headers"]);
     this.#entries.set(CorsCache.#key(origin, url, credentials), {

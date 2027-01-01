@@ -139,3 +139,30 @@ void test("texImage2D accepts an img element's decoded bitmap", () => {
     `, "<!doctype html><canvas id=c></canvas>");
     assert.equal(sandbox["__err"], 0);
   });
+
+void test("canvas loss delivers cancellable events and restores a fresh backing with the same API", () => {
+  const { sandbox } = run(`
+    const canvas = document.getElementById("c");
+    const gl = canvas.getContext("webgl");
+    const extension = gl.getExtension("WEBGL_lose_context");
+    const old = gl.createBuffer();
+    const readError = gl.getError.bind(gl);
+    globalThis.events = [];
+    canvas.addEventListener("webglcontextlost", e => {
+      e.preventDefault();
+      events.push(e instanceof WebGLContextEvent, e.isTrusted, e.cancelable, gl.isContextLost());
+      extension.restoreContext();
+    });
+    canvas.addEventListener("webglcontextrestored", e => {
+      events.push(!e.cancelable, !gl.isContextLost(), canvas.getContext("webgl") === gl, !gl.isBuffer(old));
+      gl.clearColor(0, 1, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      const pixel = new Uint8Array(4);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      events.push(pixel[1] === 255);
+    });
+    extension.loseContext();
+    events.push(readError() === gl.CONTEXT_LOST_WEBGL, readError() === gl.NO_ERROR);
+  `);
+  assert.deepEqual(Array.from(sandbox["events"] as boolean[]), Array<boolean>(11).fill(true));
+});

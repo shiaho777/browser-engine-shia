@@ -9,6 +9,8 @@
 import { DOMException } from "@browser-engine/guest";
 import type { MediaEnvironment } from "@browser-engine/css-parser";
 
+export const BROWSER_LANGUAGES = Object.freeze(["zh-CN", "zh", "en"] as const);
+
 interface Preference {
   readonly value: string;
   readonly override: string | null;

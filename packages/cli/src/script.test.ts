@@ -11,8 +11,9 @@ import assert from "node:assert/strict";
 
 import type { PaintCmd } from "@browser-engine/ir";
 
+import { retainedFragmentIndex } from "@browser-engine/layout";
 import { FineSession } from "./fine.js";
-import { runScript } from "./script.js";
+import { buildDocumentApi, runScript } from "./script.js";
 import { pipelineFaceTable } from "./fonts.js";
 
 const styled =
@@ -25,6 +26,525 @@ function rectFills(list: { commands: readonly PaintCmd[] }): { r: number; g: num
     .filter((c): c is Extract<PaintCmd, { op: "rect" }> => c.op === "rect")
     .map((c) => ({ r: c.fill.r, g: c.fill.g, b: c.fill.b }));
 }
+
+void test("ordinary HTML elements allow expando fields while controls keep reflected values", () => {
+  const session = new FineSession('<!doctype html><section><span>example</span></section><input><canvas></canvas>');
+  const { document, disposeDocumentResources } = buildDocumentApi(session);
+  try {
+    const doc = document as { querySelector(tag: string): Record<string, unknown> };
+    const section = doc.querySelector("section");
+    const span = doc.querySelector("span");
+    assert.equal("width" in section, false);
+    assert.equal("value" in span, false);
+    section["width"] = 42;
+    span["value"] = "field";
+    assert.equal(doc.querySelector("section")["width"], 42);
+    assert.equal(doc.querySelector("span")["value"], "field");
+    const input = doc.querySelector("input");
+    input["value"] = 13;
+    assert.equal(input["value"], "13");
+    assert.equal(doc.querySelector("canvas")["width"], 300);
+  } finally {
+    disposeDocumentResources();
+  }
+});
+
+void test("synchronous geometry uses the presented fragment tree until layout changes", () => {
+  const session = new FineSession(`<!doctype html><div id="box" style="width:40px;height:20px;color:red"></div>`);
+  const viewport = { width: 800, height: 600, scrollX: 0, scrollY: 0 };
+  const tree = session.layoutSnapshot(viewport);
+  const styles = new Map([...session.dom.nodes.keys()].map(id =>
+    [id, session.layoutSnapshotStyle(tree, id) ?? session.computed(id)] as const));
+  session.publishTextLayout(tree, viewport, id => styles.get(id)!);
+  const layout = session.layoutSnapshot.bind(session);
+  let layouts = 0;
+  session.layoutSnapshot = (...parameters) => {
+    layouts += 1;
+    return layout(...parameters);
+  };
+  const { document, globals } = buildDocumentApi(session, { geometryMode: "cached", viewport: () => viewport });
+  const box = (document as { getElementById(id: string): { offsetWidth: number; style: { width: string; color: string } } }).getElementById("box");
+  const computed = session.computed.bind(session);
+  let cascades = 0;
+  session.computed = id => {
+    cascades += 1;
+    return computed(id);
+  };
+  const style = (globals["getComputedStyle"] as (element: object) => { color: string })(box);
+  assert.equal(style.color, "rgb(255, 0, 0)");
+  assert.equal(cascades, 0);
+  assert.equal(box.offsetWidth, 40);
+  assert.equal(layouts, 0);
+  const uiEpoch = session.uiEpoch;
+  session.setUiState({ hover: undefined });
+  assert.equal(session.uiEpoch, uiEpoch);
+  assert.equal(box.offsetWidth, 40);
+  assert.equal(layouts, 0);
+  box.style.width = "92px";
+  assert.equal(box.offsetWidth, 92);
+  assert.equal(box.offsetWidth, 92);
+  assert.equal(layouts, 1);
+  box.style.color = "blue";
+  assert.equal(style.color, "rgb(0, 0, 255)");
+  assert.equal(cascades, 1);
+});
+
+void test("synchronous geometry drops presented boxes after a live control edit", () => {
+  const session = new FineSession(`<!doctype html><style>
+    #box { width: 40px; height: 20px }
+    #toggle:checked + #box { width: 92px }
+    </style><input id="toggle" type="checkbox"><div id="box"></div>`);
+  const viewport = { width: 800, height: 600, scrollX: 0, scrollY: 0 };
+  const initial = session.layoutSnapshot(viewport);
+  const styles = new Map([...session.dom.nodes.keys()].map(id =>
+    [id, session.layoutSnapshotStyle(initial, id) ?? session.computed(id)] as const));
+  session.publishTextLayout(initial, viewport, id => styles.get(id)!);
+  const { document, globals } = buildDocumentApi(session, { geometryMode: "cached", viewport: () => viewport });
+  const doc = document as { getElementById(id: string): { checked: boolean; offsetWidth: number } };
+  const toggle = doc.getElementById("toggle");
+  const box = doc.getElementById("box");
+  const style = (globals["getComputedStyle"] as (element: object) => { width: string })(box);
+  assert.equal(box.offsetWidth, 40);
+  toggle.checked = true;
+  assert.equal(box.offsetWidth, 92);
+  assert.equal(style.width, "92px");
+  toggle.checked = false;
+  assert.equal(box.offsetWidth, 40);
+  assert.equal(style.width, "40px");
+});
+
+void test("opacity sampling preserves synchronous geometry while CSSOM and layout changes remain current", () => {
+  const session = new FineSession('<!doctype html><div id="box" style="width:40px;height:20px"><span>Text</span></div>');
+  const viewport = { width: 800, height: 600, scrollX: 0, scrollY: 0 };
+  const { document, globals, disposeDocumentResources } = buildDocumentApi(session, { geometryMode: "cached", viewport: () => viewport });
+  const tree = session.layoutSnapshot({ ...viewport, textRangeGeometry: true });
+  session.publishTextLayout(tree, viewport, id => session.layoutSnapshotStyle(tree, id) ?? session.computed(id));
+  const layout = session.layoutSnapshot.bind(session);
+  let layouts = 0;
+  session.layoutSnapshot = (...parameters) => {
+    layouts++;
+    return layout(...parameters);
+  };
+  const box = (document as { getElementById(id: string): {
+    offsetWidth: number;
+    animate(frames: { opacity: number[] }, duration: number): { pause(): void; currentTime: number };
+    style: { width: string };
+  } }).getElementById("box");
+  const computed = globals["getComputedStyle"] as (element: object) => { opacity: string };
+  try {
+    const animation = box.animate({ opacity: [0.2, 0.8] }, 1000);
+    animation.pause();
+    for (const [time, opacity] of [[0, "0.2"], [500, "0.5"], [750, "0.65"]] as const) {
+      animation.currentTime = time;
+      assert.equal(box.offsetWidth, 40);
+      assert.equal(computed(box).opacity, opacity);
+    }
+    assert.equal(layouts, 0);
+    box.style.width = "92px";
+    assert.equal(box.offsetWidth, 92);
+    assert.equal(layouts, 1);
+  } finally {
+    disposeDocumentResources();
+  }
+});
+
+void test("inline transform edits reuse flow fragments and refresh projection, hit and selector geometry", () => {
+  const session = new FineSession(`<!doctype html><style>
+    body { margin:0 }
+    #thumb { width:40px;height:30px;transform:translateX(0px) }
+    #child { position:fixed;top:4px;left:3px;width:20px;height:10px }
+    #selector { width:30px;height:12px;transform:translateX(0px) }
+    #selector[style*="20px"] { width:70px }
+  </style><div id="thumb"><div id="child"></div></div><div id="selector"></div>`);
+  const viewport = { width: 800, height: 600, scrollX: 0, scrollY: 0 };
+  const { document, globals, disposeDocumentResources } = buildDocumentApi(session, { geometryMode: "cached", viewport: () => viewport });
+  const initial = session.layoutSnapshot(viewport);
+  session.publishTextLayout(initial, viewport, id => session.layoutSnapshotStyle(initial, id) ?? session.computed(id));
+  const original = session.layoutSnapshot.bind(session);
+  let layouts = 0;
+  session.layoutSnapshot = (...args) => { layouts++; return original(...args); };
+  type Element = { clientWidth: number; style: { transform: string }; getBoundingClientRect(): { x: number; width: number } };
+  const doc = document as { getElementById(id: string): Element; elementFromPoint(x: number, y: number): Element };
+  const thumb = doc.getElementById("thumb");
+  const child = doc.getElementById("child");
+  const selector = doc.getElementById("selector");
+  const computed = globals["getComputedStyle"] as (element: object) => { transform: string };
+  try {
+    assert.equal(thumb.clientWidth, 40);
+    for (const x of [30, 50, 70]) {
+      thumb.style.transform = `translateX(${x}px)`;
+      assert.equal(thumb.clientWidth, 40);
+      assert.equal(thumb.getBoundingClientRect().x, x);
+      assert.equal(child.getBoundingClientRect().x, x + 3);
+      assert.equal(doc.elementFromPoint(x + 8, 8), child);
+      assert.equal(computed(thumb).transform, `matrix(1, 0, 0, 1, ${x}, 0)`);
+    }
+    assert.equal(layouts, 0);
+    selector.style.transform = "translateX(20px)";
+    assert.equal(selector.clientWidth, 70);
+    assert.equal(layouts, 1);
+    thumb.style.transform = "none";
+    assert.equal(child.getBoundingClientRect().x, 3);
+    assert.equal(layouts, 2);
+  } finally { disposeDocumentResources(); }
+});
+
+void test("class changes that only alter visuals reuse synchronous geometry", () => {
+  const session = new FineSession(`<!doctype html><style>
+    body { margin:0 }
+    #box { width:40px;height:30px;transform:translateX(0px) }
+    #box.active { color:red;opacity:.5;transform:translateX(20px) }
+    #box.wide { width:70px }
+    #box.child-wide span { width:55px;display:inline-block }
+  </style><div id="box"><span>text</span></div>`);
+  const viewport = { width: 800, height: 600, scrollX: 0, scrollY: 0 };
+  const { document, globals, disposeDocumentResources } = buildDocumentApi(session, { geometryMode: "cached", viewport: () => viewport });
+  const initial = session.layoutSnapshot(viewport);
+  session.publishTextLayout(initial, viewport, id => session.layoutSnapshotStyle(initial, id) ?? session.computed(id));
+  const original = session.layoutSnapshot.bind(session);
+  let layouts = 0;
+  session.layoutSnapshot = (...args) => { layouts++; return original(...args); };
+  const box = (document as { getElementById(id: string): { className: string; clientWidth: number; getBoundingClientRect(): { x: number } } }).getElementById("box");
+  const computed = globals["getComputedStyle"] as (target: object) => { color: string; opacity: string };
+  try {
+    assert.equal(box.clientWidth, 40);
+    box.className = "active";
+    assert.equal(box.clientWidth, 40);
+    assert.equal(box.getBoundingClientRect().x, 20);
+    assert.equal(computed(box).opacity, "0.5");
+    assert.equal(computed(box).color, "rgb(255, 0, 0)");
+    assert.equal(layouts, 0);
+    box.className = "wide";
+    assert.equal(box.clientWidth, 70);
+    assert.equal(layouts, 1);
+    box.className = "child-wide";
+    assert.equal(box.clientWidth, 40);
+    assert.equal(layouts, 2);
+  } finally { disposeDocumentResources(); }
+});
+
+void test("a repeated row keeps its pre-change height for a newly enabled transition", () => {
+  const session = new FineSession(`<!doctype html><style>body{margin:0}.row{display:flex;height:20px}
+    .row.tall{height:40px;transition:height 1s linear}</style>
+    <main>${'<section class="row"></section>'.repeat(40)}</main>`);
+  const viewport = { width: 800, height: 600, scrollX: 0, scrollY: 0 };
+  const { document, globals, tickAnimations, disposeDocumentResources } = buildDocumentApi(session, { geometryMode: "cached", viewport: () => viewport });
+  type Row = { className: string; offsetHeight: number };
+  const doc = document as { querySelector(selector: string): Row; querySelectorAll(selector: string): Row[] };
+  const computed = globals["getComputedStyle"] as (element: object) => { height: string };
+  try {
+    const main = doc.querySelector("main");
+    const rows = doc.querySelectorAll(".row");
+    assert.equal(main.offsetHeight, 800);
+    const row = rows[30]!;
+    row.className = "row tall";
+    assert.equal(computed(row).height, "20px");
+    tickAnimations(0);
+    tickAnimations(500);
+    assert.equal(computed(row).height, "30px");
+    assert.equal(rows[31]!.offsetHeight, 20);
+    tickAnimations(1000);
+    assert.equal(computed(row).height, "40px");
+    assert.equal(main.offsetHeight, 820);
+  } finally { disposeDocumentResources(); }
+});
+
+void test("opacity transitions sample without invalidating otherwise-current geometry", () => {
+  const session = new FineSession('<!doctype html><div id="box" style="width:40px;height:20px;opacity:.2;transition:opacity 1s linear"></div>');
+  const viewport = { width: 800, height: 600, scrollX: 0, scrollY: 0 };
+  const { document, globals, tickAnimations, disposeDocumentResources } = buildDocumentApi(session, { geometryMode: "cached", viewport: () => viewport });
+  const box = (document as { getElementById(id: string): { offsetWidth: number; style: { opacity: string } } }).getElementById("box");
+  const computed = globals["getComputedStyle"] as (element: object) => { opacity: string };
+  try {
+    assert.equal(computed(box).opacity, "0.2");
+    box.style.opacity = "0.8";
+    assert.equal(computed(box).opacity, "0.2");
+    tickAnimations(0);
+    assert.equal(box.offsetWidth, 40);
+    let layouts = 0;
+    const original = session.layoutSnapshot.bind(session);
+    session.layoutSnapshot = (...args) => { layouts++; return original(...args); };
+    tickAnimations(500);
+    assert.equal(computed(box).opacity, "0.5");
+    assert.equal(box.offsetWidth, 40);
+    tickAnimations(1000);
+    assert.equal(computed(box).opacity, "0.8");
+    assert.equal(box.offsetWidth, 40);
+    assert.equal(layouts, 0);
+  } finally {
+    disposeDocumentResources();
+  }
+});
+
+void test("keyframe effects report live CSS keyframes, replacement timing and composed values", () => {
+  const session = new FineSession(`<!doctype html><style>
+    @keyframes grow { from { width: 10px; animation-composition:add } to { width: 160px } }
+    #box { width: 50px; height: 20px; animation: grow 1s linear both paused }
+  </style><div id="box"></div><div id="other" style="width:30px;height:20px"></div>`);
+  runScript(session, `
+    const box = document.getElementById("box");
+    const other = document.getElementById("other");
+    const animation = box.getAnimations()[0];
+    if (!(animation instanceof Animation) || !(animation instanceof CSSAnimation)) throw Error("animation identity");
+    const frames = animation.effect.getKeyframes();
+    if (frames.length !== 2 || frames[0].width !== "10px" || frames[0].composite !== "add" ||
+        frames[1].width !== "160px" || frames[1].computedOffset !== 1) throw Error("CSS keyframes");
+    frames[0].width = "99px";
+    animation.currentTime = "500";
+    if (getComputedStyle(box).width !== "110px" || animation.effect.getKeyframes()[0].width !== "10px") throw Error("composition");
+    const replacement = new KeyframeEffect(other, { opacity: [0.2, 0.8] }, { duration: 1000, fill: "both" });
+    animation.effect = replacement;
+    if (animation.effect !== replacement || getComputedStyle(box).width !== "50px" || getComputedStyle(other).opacity !== "0.5") throw Error("retargeting");
+    replacement.setKeyframes([{ opacity: 0.4 }, { offset: .5, opacity: .6 }, { opacity: .8 }]);
+    if (replacement.getKeyframes()[0].offset !== null || replacement.getKeyframes()[2].computedOffset !== 1 ||
+        getComputedStyle(other).opacity !== "0.6") throw Error("keyframe replacement");
+    box.style.animationDuration = "4s";
+    if (animation.effect.getTiming().duration !== 1000) throw Error("replacement timing");
+    animation.effect = null;
+    if (getComputedStyle(other).opacity !== "1" || replacement.getKeyframes().length !== 3) throw Error("effect detachment");
+    const standalone = new Animation(replacement, document.timeline);
+    standalone.currentTime = 500;
+    if (standalone.effect !== replacement || getComputedStyle(other).opacity !== "0.6") throw Error("standalone animation");
+  `);
+});
+
+void test("logical box shorthands expose the winning physical property as writing direction changes", () => {
+  const session = new FineSession('<main style="direction:ltr;margin-left:18px;margin-right:4px"><div id="child"></div></main>');
+  runScript(session, `
+    const child = document.getElementById("child");
+    child.style.setProperty("margin-inline", "11px 19px");
+    child.style.setProperty("margin-left", "7px");
+    child.style.setProperty("inset-block", "8px 12px", "important");
+    const style = getComputedStyle(child);
+    if (child.style.marginInline !== "11px 19px" || style.marginInline !== "7px 19px") throw Error("LTR sides");
+    if (child.style.getPropertyPriority("inset-block") !== "important" ||
+        child.style.insetBlockStart !== "8px") throw Error("inset shorthand");
+    child.dir = "RTL";
+    if (child.dir !== "rtl" || child.getAttribute("dir") !== "RTL" ||
+        style.marginInline !== "11px 7px" || style.marginRight !== "11px") throw Error("RTL sides");
+    child.style.marginInlineStart = "inherit";
+    if (style.marginRight !== "18px" || style.marginInlineStart !== "18px") throw Error("logical inheritance");
+    child.style.setProperty("--flow", "ltr");
+    child.style.direction = "var(--flow)";
+    child.style.marginInlineStart = "32px";
+    if (style.marginLeft !== "32px" || style.marginInlineStart !== "32px") throw Error("variable direction");
+  `);
+});
+
+void test("opposing position offsets stretch only auto sizes and keep the original percentage basis", () => {
+  const session = new FineSession(`
+    <div style="position:relative;width:240px;height:200px">
+      <button id="fixed" style="position:absolute;box-sizing:content-box;border:0;width:60px;height:32px;
+        padding:5px 0 9px;inset-block:24px 27px">target</button>
+      <div id="automatic" style="position:absolute;inset:30px 0 40px;width:50%;padding:5px 0 7px;margin:3px 0 9px"></div>
+    </div>`);
+  runScript(session, `
+    const fixed = document.getElementById("fixed").getBoundingClientRect();
+    const automatic = document.getElementById("automatic");
+    const available = automatic.getBoundingClientRect();
+    automatic.style.maxHeight = "66px";
+    const capped = automatic.getBoundingClientRect();
+    if (fixed.width !== 60 || fixed.height !== 46 || available.width !== 120 || available.height !== 118 ||
+        capped.width !== 120 || capped.height !== 78) throw Error("absolute-position geometry");
+  `);
+});
+
+void test("transform hints establish the actual percentage basis for positioned padding", () => {
+  const session = new FineSession(`
+    <body style="margin:0">
+      <section id="holder" style="margin:80px 0 0 40px;width:200px;height:170px;will-change:transform">
+        <div style="width:0">
+          <div id="abs" style="position:absolute;top:10px;left:25px;width:30px;height:24px;
+            padding-block-start:calc(10% + 40px);padding-inline-start:calc(10% - 40px)"></div>
+          <div id="fixed" style="position:fixed;top:10px;left:120px;width:30px;height:24px;
+            padding-block-start:calc(10% + 40px);padding-inline-start:calc(10% - 40px)"></div>
+        </div>
+      </section>
+    </body>`);
+  runScript(session, `
+    const holder = document.getElementById("holder");
+    const absolute = document.getElementById("abs");
+    const fixed = document.getElementById("fixed");
+    const check = (element, left) => {
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      if (rect.left !== left || rect.top !== 90 || rect.height !== 84 ||
+          style.paddingBlockStart !== "60px" || style.paddingInlineStart !== "0px") throw Error("containing block");
+    };
+    check(absolute, 65);
+    check(fixed, 160);
+    holder.style.willChange = "opacity";
+    if (absolute.getBoundingClientRect().left !== 25 || fixed.getBoundingClientRect().left !== 120) throw Error("viewport");
+    holder.style.willChange = "opacity, transform";
+    check(absolute, 65);
+    check(fixed, 160);
+    holder.style.willChange = "auto";
+    holder.style.transform = "translateX(0px)";
+    check(absolute, 65);
+    check(fixed, 160);
+  `);
+});
+
+void test("TreeWalker can walk a live template clone before the fragment is inserted", () => {
+  const session = new FineSession('<main id="root"><footer></footer></main>');
+  runScript(session, `
+    const root = document.getElementById('root');
+    const template = document.createElement('template');
+    const content = template.content;
+    template.innerHTML = '<section><!--marker--><span>visible</span><aside><b>blocked</b></aside></section><hr>';
+    const fragment = document.importNode(content, true);
+    if (!(fragment instanceof DocumentFragment) || fragment.nodeType !== 11) throw Error('fragment identity');
+    const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_COMMENT, {
+      acceptNode(node) {
+        if (node.nodeName === 'SECTION') return NodeFilter.FILTER_SKIP;
+        if (node.nodeName === 'ASIDE') return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    if (walker.root !== fragment || walker.currentNode !== fragment) throw Error('walker root');
+    if (walker.nextNode().nodeName !== '#comment' || walker.nextNode().nodeName !== 'SPAN') throw Error('walk order');
+    if (walker.nextSibling().nodeName !== 'HR' || walker.nextNode() !== null) throw Error('filter');
+    if (walker.previousNode().nodeName !== 'SPAN') throw Error('reverse walk');
+    if (root.insertBefore(fragment, root.firstChild) !== fragment || fragment.firstChild !== null) throw Error('insertion');
+    if (root.firstChild.nodeName !== 'SECTION' || content.firstChild.nodeName !== 'SECTION') throw Error('cloning');
+    const empty = document.createDocumentFragment();
+    empty.appendChild(document.createElement('header'));
+    root.appendChild(empty);
+    if (root.lastChild.nodeName !== 'HEADER' || empty.firstChild !== null) throw Error('append fragment');
+  `);
+});
+
+void test("DOM selector lists match in document order without duplicate or nested comma matches", () => {
+  const session = new FineSession(`
+    <h3 id="section"><a id="first" href="#section" data-name="Topic, types"><span>Types</span></a></h3>
+    <h2 id="other"><a id="second">Other topic</a></h2>`);
+  runScript(session, `
+    const permalinks = 'h2#other a, h3#section a[href="#section"], [data-name="Topic, types"]';
+    const first = document.getElementById('first');
+    const all = document.querySelectorAll(permalinks);
+    if (all.length !== 2 || all[0] !== first || all[1].id !== 'second') throw Error('tree order or duplicates');
+    if (document.querySelector(permalinks) !== first) throw Error('first match');
+    if (!first.matches('a:is([data-name="Topic, types"], .alternate), h2')) throw Error('nested selector list');
+    if (first.querySelector('span').closest('h3#section, #missing') !== first.parentElement) throw Error('ancestor');
+    if (first.parentElement.querySelectorAll(permalinks).length !== 1) throw Error('scoped list');
+  `);
+});
+
+void test("constructed and document stylesheets expose the CSSStyleSheet interface", () => {
+  const session = new FineSession('<style>div { color: red }</style><div></div>');
+  runScript(session, `
+    const owner = document.querySelector('style');
+    const attached = owner.sheet;
+    const sheet = new CSSStyleSheet();
+    if (!(sheet instanceof CSSStyleSheet) || !(attached instanceof CSSStyleSheet)) throw Error('sheet identity');
+    if (sheet.ownerNode !== null || attached.ownerNode !== owner) throw Error('sheet owners');
+    sheet.replaceSync('p { color: green }');
+    sheet.insertRule('a { color: blue }', 0);
+    if (sheet.cssRules.length !== 2 || sheet.cssRules[0].cssText !== 'a { color: blue }') throw Error('CSS rules');
+    sheet.deleteRule(0);
+    if (sheet.cssRules.length !== 1 || sheet.cssRules[0].cssText !== 'p { color: green }') throw Error('deleted rule');
+    try {
+      attached.replaceSync('');
+      throw Error('attached sheet was replaced');
+    } catch (error) {
+      if (error.name !== 'NotAllowedError') throw error;
+    }
+  `);
+});
+
+void test("keyframe CSSOM edits preserve rule identity and update sampled author animations", () => {
+  const session = new FineSession(`<!doctype html><style>
+    @keyframes sample { from { opacity: .2 } 50% { opacity: .4 } to { opacity: .8 } }
+    div { animation: sample 1000ms -500ms linear paused }
+  </style><div></div>`);
+  runScript(session, `
+    const sheet = document.styleSheets[0];
+    const rule = sheet.cssRules[0];
+    const child = rule.cssRules[1];
+    const div = document.querySelector("div");
+    if (!(rule instanceof CSSKeyframesRule) || !(child instanceof CSSKeyframeRule)) throw Error("keyframe types");
+    if (rule[1] !== child || rule.cssRules !== rule.cssRules || child.parentStyleSheet !== sheet || child.parentRule !== rule) throw Error("rule identity");
+    if (child.style.opacity !== "0.4" || getComputedStyle(div).opacity !== "0.4") throw Error("initial sample");
+    child.style.opacity = "0.6";
+    if (rule.cssRules[1] !== child || getComputedStyle(div).opacity !== "0.6") throw Error("edited sample");
+    rule.appendRule("50% { opacity: .7 }");
+    if (rule.findRule("50%").style.opacity !== "0.7" || getComputedStyle(div).opacity !== "0.7") throw Error("appended sample");
+    rule.deleteRule("50%");
+    if (rule.findRule("50%") !== child || getComputedStyle(div).opacity !== "0.6") throw Error("removed sample");
+    child.keyText = "from, 25%";
+    if (child.keyText !== "0%, 25%") throw Error("selector serialization");
+    try { child.keyText = "-1%"; throw Error("invalid selector"); } catch (error) { if (error.name !== "SyntaxError") throw error; }
+    try { sheet.insertRule("@keyframes none {}", 0); throw Error("invalid name"); } catch (error) { if (error.name !== "SyntaxError") throw error; }
+    sheet.deleteRule(0);
+    if (rule.parentStyleSheet !== null || child.parentStyleSheet !== null || child.parentRule !== rule) throw Error("detached rule");
+  `);
+});
+
+void test("DOM ranges create detached HTML fragments and maintain their boundaries", () => {
+  const session = new FineSession('<main><p>first</p><p>second</p></main>');
+  runScript(session, `
+    const range = document.createRange();
+    const main = document.querySelector('main');
+    if (!(range instanceof Range) || range.startContainer !== document || !range.collapsed) throw Error('initial range');
+    range.selectNode(main.lastChild);
+    if (range.startContainer !== main || range.startOffset !== 1 || range.endOffset !== 2) throw Error('selected node');
+    const clone = range.cloneRange();
+    clone.collapse(true);
+    if (!clone.collapsed || range.collapsed) throw Error('clone boundaries');
+    const overlay = range.createContextualFragment('<span class="message">text</span>');
+    if (!(overlay instanceof DocumentFragment) || overlay.firstChild.textContent !== 'text') throw Error('detached fragment');
+    main.appendChild(overlay);
+    if (main.querySelector('.message') !== main.lastChild) throw Error('inserted fragment');
+  `);
+});
+
+void test("CDATA from XML keeps text boundaries and its node type across document adoption", () => {
+  const session = new FineSession("<main></main>");
+  runScript(session, `
+    const xml = document.implementation.createDocument(null, "element");
+    const section = xml.createCDATASection("<x> & text");
+    xml.documentElement.appendChild(section);
+    if (!(section instanceof CDATASection) || !(section instanceof Text) ||
+        section.nodeType !== 4 || section.nodeName !== "#cdata-section" || section.length !== 10) throw Error("CDATA interface");
+    if (xml.documentElement.innerHTML !== "<![CDATA[<x> & text]]>") throw Error("XML contents");
+    const range = xml.createRange();
+    range.setStart(section, 1);
+    range.setEnd(section, 6);
+    const following = section.splitText(3);
+    if (following.nodeType !== 4 || range.endContainer !== following ||
+        range.endOffset !== 3 || range.toString() !== "x> & ") throw Error("CDATA range split");
+    const html = document.querySelector("main");
+    html.appendChild(document.adoptNode(following));
+    if (following.nodeType !== 4 || following.ownerDocument !== document ||
+        html.innerHTML !== " &amp; text") throw Error("CDATA adoption");
+    for (const [owner, source, name] of [[document, "x", "NotSupportedError"], [xml, "]]>", "InvalidCharacterError"]]) {
+      try {
+        owner.createCDATASection(source);
+        throw Error("Invalid CDATA accepted");
+      } catch (error) {
+        if (error.name !== name) throw error;
+      }
+    }
+  `);
+});
+
+void test("SVG attributes retain their namespaces and custom controls can define options", () => {
+  const session = new FineSession('<svg><use></use></svg><widget-menu></widget-menu><select><option>item</option></select>');
+  runScript(session, `
+    const xlink = 'http://www.w3.org/1999/xlink';
+    const use = document.querySelector('use');
+    use.setAttributeNS(xlink, 'xlink:href', '#icon');
+    if (use.getAttributeNS(xlink, 'href') !== '#icon' || use.getAttribute('xlink:href') !== '#icon') throw Error('namespaced value');
+    const clone = use.cloneNode();
+    if (!clone.hasAttributeNS(xlink, 'href')) throw Error('cloned attribute');
+    clone.removeAttributeNS(xlink, 'href');
+    if (clone.hasAttributeNS(xlink, 'href') || !use.hasAttributeNS(xlink, 'href')) throw Error('removed attribute');
+    const menu = document.querySelector('widget-menu');
+    if ('options' in menu) throw Error('select property on a custom element');
+    menu.options = ['first'];
+    if (menu.options[0] !== 'first' || document.querySelector('select').options.length !== 1) throw Error('control options');
+  `);
+});
 
 /**
  * Decode rendered glyphs back to code points: `glyphId` is a REAL font-local
@@ -133,6 +653,52 @@ void test("real JS observes document and node baseURI through the shared documen
   assert.equal(result.mutations, 2);
 });
 
+void test("resource src reflects the current absolute URL independently of whether an image loaded", () => {
+  const session = new FineSession('<base id="base" href="https://cdn.test/images/">' +
+    '<img id="lazy" src="first.png" loading="lazy"><video id="video" src="clip.mp4"></video>',
+    "https://site.test/page/index.html");
+  runScript(session, `
+    const lazy = document.getElementById("lazy");
+    const video = document.getElementById("video");
+    const detached = new Image();
+    if (lazy.src !== "https://cdn.test/images/first.png" || video.src !== "https://cdn.test/images/clip.mp4" ||
+        lazy.getAttribute("src") !== "first.png" || detached.src !== "") throw Error("initial source");
+    detached.src = "second.png";
+    if (detached.src !== "https://cdn.test/images/second.png" || detached.getAttribute("src") !== "second.png") throw Error("detached source");
+    detached.setAttribute("src", "third.png");
+    document.getElementById("base").href = "https://other.test/content/";
+    if (lazy.src !== "https://other.test/content/first.png" || detached.src !== "https://other.test/content/third.png") throw Error("live source");
+    detached.removeAttribute("src");
+    lazy.setAttribute("src", "invalid://bad host/image.png");
+    if (detached.src !== "" || lazy.src !== "invalid://bad host/image.png") throw Error("missing or invalid source");
+  `);
+});
+
+void test("parsed template contents stay detached with a shared inert owner through clone and adoption", () => {
+  const session = new FineSession('<template id="outer"><strong id="leaf">Item</strong><template></template></template>',
+    "https://site.test/catalog");
+  runScript(session, `
+    const template = document.getElementById("outer");
+    if (template.childNodes.length !== 0 || document.getElementById("leaf") || document.querySelector("strong") ||
+        template.querySelector("strong")) throw Error("template contents were exposed in the document tree");
+    const content = template.content;
+    const inert = content.ownerDocument;
+    const leaf = content.querySelector("strong");
+    if (inert === document || inert.defaultView !== null || leaf.ownerDocument !== inert || leaf.baseURI !== "about:blank" ||
+        content.querySelector("template").content.ownerDocument !== inert || leaf.isConnected) throw Error("incorrect inert ownership");
+    const clone = template.cloneNode(true);
+    const retained = clone.content;
+    const receiver = document.implementation.createHTMLDocument("");
+    receiver.adoptNode(clone);
+    if (clone.ownerDocument !== receiver || clone.content !== retained || retained.ownerDocument === inert ||
+        retained.querySelector("strong").ownerDocument !== retained.ownerDocument ||
+        !clone.outerHTML.includes("<strong")) throw Error("template clone lost content or receiving ownership");
+    document.body.appendChild(content.cloneNode(true));
+    const mounted = document.getElementById("leaf");
+    if (mounted === leaf || !mounted.isConnected || mounted.ownerDocument !== document) throw Error("content did not activate when inserted");
+  `);
+});
+
 void test("real JS observes document URL as baseURI when the first base href is invalid or missing", () => {
   const missing = new FineSession('<html><body><div id="x"></div></body></html>', "https://site.test/pages/index.html");
   runScript(
@@ -189,7 +755,7 @@ void test("real JS toggleAttribute mutates only when the final attribute presenc
      if (x.toggleAttribute("data-on") !== false) throw new Error("present no-force toggle did not return false");
      if (x.hasAttribute("data-on")) throw new Error("attribute survived no-force removal");
      if (x.matches("[data-on]")) throw new Error("presence selector still matches after remove");
-     if (getComputedStyle(x).getPropertyValue("height") !== "auto") throw new Error("computed style did not update after remove");
+     if (getComputedStyle(x).getPropertyValue("height") !== "0px") throw new Error("computed style did not update after remove");
      if (x.toggleAttribute("data-on", false) !== false) throw new Error("force=false did not return false");`,
   );
 
@@ -435,6 +1001,14 @@ void test("real JS CharacterData.data reflects text and comment node data", () =
      const visible = document.getElementById("visible");
      const text = document.createTextNode("alpha");
      host.appendChild(text);
+     const characterData = Object.getOwnPropertyDescriptor(CharacterData.prototype, "data");
+     const parentNode = Object.getOwnPropertyDescriptor(Node.prototype, "parentNode");
+     if (text.hasOwnProperty("data") || characterData.get.call(text) !== "alpha" || parentNode.get.call(text) !== host) {
+       throw new Error("text does not use shared DOM prototypes");
+     }
+     if (text.cloneNode !== visible.cloneNode || !text.isSameNode(host.lastChild) || text === text.cloneNode()) {
+       throw new Error("shared Node methods lost text node identity");
+     }
      if (text.data !== "alpha") throw new Error("text data read mismatch: " + text.data);
      if (text.textContent !== "alpha") throw new Error("text textContent precondition failed");
      text.data = "beta";
@@ -657,6 +1231,31 @@ void test("scripted mutation re-renders incrementally (only the edited node reco
   assert.ok(delta < 10, `one scripted edit recomputes O(1), not O(N): delta=${delta}`);
   // And exactly one box turned blue.
   assert.equal(session.render().commands.filter((c) => c.op === "rect" && c.fill.b === 255).length, 1);
+});
+
+void test("the app script runtime reads fragment-tree geometry", async () => {
+  const { runScriptsOnSessionReal } = await import("./event-loop.js");
+  const session = new FineSession(
+    '<html><body><div id="b" style="width:120px;height:40px"></div></body></html>',
+    "https://example.test/",
+  );
+  const run = await runScriptsOnSessionReal(
+    session,
+    [
+      `var b = document.getElementById("b");
+var r = b.getBoundingClientRect();
+globalThis.rect = JSON.stringify({ w: r.width, h: r.height });
+new IntersectionObserver(function (entries) {
+  var e = entries[0];
+  globalThis.io = e.isIntersecting + ":" + e.intersectionRatio + ":" + e.boundingClientRect.width;
+}).observe(b);`,
+    ],
+    undefined,
+    {},
+  );
+  assert.equal(run.error, null);
+  assert.deepEqual(JSON.parse(String(run.sandbox?.["rect"])), { w: 120, h: 40 });
+  assert.equal(run.sandbox?.["io"], "true:1:120");
 });
 
 void test("innerHTML parses table rows with implied tbody (HTML5 in-table insertion)", async () => {
@@ -1062,12 +1661,17 @@ void test("dynamic script fires load on the element after evaluation (webpack ha
     const s = document.createElement("script");
     s.addEventListener("load", function () { globalThis.marks.push("load"); });
     s.addEventListener("error", function () { globalThis.marks.push("error"); });
+    s.onload = function (event) {
+      globalThis.marks.push(event.currentTarget === this ? "handler" : "wrong target");
+    };
+    globalThis.onloadRetained = !Object.hasOwn(s, "onload") && typeof s.onload === "function";
     s.src = "/chunk.js";
     document.head.appendChild(s);
   `], undefined, { browserFetch });
   assert.equal(run.error, null);
   await run.flushAsync!();
-  assert.equal(JSON.stringify(run.sandbox?.["marks"]), '["load"]');
+  assert.equal(JSON.stringify(run.sandbox?.["marks"]), '["load","handler"]');
+  assert.equal(run.sandbox?.["onloadRetained"], true);
   assert.equal(Boolean(run.sandbox?.["chunkRan"]), true);
 });
 
@@ -1122,7 +1726,7 @@ void test("@media insertRule exposes a serialized mediaText", async () => {
   assert.equal(run.sandbox?.["mediaText"], "(display-mode: browser)");
 });
 
-void test("document.styleSheets + element.sheet + insertRule rewrite style text", async () => {
+void test("CSSOM edits update the active sheet without rewriting the owner's text", async () => {
   const { runScriptsOnSessionReal } = await import("./event-loop.js");
   const session = new FineSession(
     "<html><head><style id='s'>body { color: red; }</style></head><body></body></html>",
@@ -1133,21 +1737,358 @@ void test("document.styleSheets + element.sheet + insertRule rewrite style text"
     globalThis.ownerIsStyle = sheet.ownerNode.getAttribute("id") === "s";
     globalThis.ruleCount = sheet.cssRules.length;
     globalThis.docSheetCount = document.styleSheets.length;
-    sheet.insertRule(".feed { color: blue; }");
-    globalThis.afterInsert = document.getElementById("s").textContent.includes(".feed");
+    const element = document.getElementById("s");
+    sheet.insertRule("body { color: blue; }", 1);
+    globalThis.afterInsert = [
+      sheet === element.sheet,
+      element.textContent,
+      getComputedStyle(document.body).color,
+    ];
+    element.textContent = element.textContent;
+    sheet.insertRule("body { color: green; }", 2);
+    globalThis.afterReplace = [
+      sheet !== element.sheet,
+      sheet.ownerNode === null,
+      getComputedStyle(document.body).color,
+    ];
   `], undefined, {});
   assert.equal(run.error, null);
   assert.equal(Boolean(run.sandbox?.["ownerIsStyle"]), true);
   assert.equal(Number(run.sandbox?.["ruleCount"]), 1);
   assert.equal(Number(run.sandbox?.["docSheetCount"]), 1);
-  assert.equal(Boolean(run.sandbox?.["afterInsert"]), true);
-  // the rewrite must land in the SESSION DOM (the cascade re-reads it)
-  const style = [...session.dom.nodes.values()].find((n) => n.attrs?.get("id") === "s");
-  const text = (style?.children ?? []).map((c) => {
-    const node = session.dom.nodes.get(c);
-    return node && "text" in node ? String((node as { text?: string }).text ?? "") : "";
-  }).join("");
-  assert.ok(text.includes("body { color: red; }"), "original rule survives");
-  assert.ok(text.includes(".feed { color: blue; }"), "insertRule rewrites the element text");
+  assert.deepEqual(Array.from(run.sandbox?.["afterInsert"] as unknown[]), [true, "body { color: red; }", "rgb(0, 0, 255)"]);
+  assert.deepEqual(Array.from(run.sandbox?.["afterReplace"] as unknown[]), [true, true, "rgb(255, 0, 0)"]);
 });
 
+void test("document input attaches each stylesheet against the base available in parse order", async () => {
+  const { runScriptsOnSessionReal } = await import("./event-loop.js");
+  const session = new FineSession("<!doctype html><body></body>", "https://example.test/article/index.html");
+  const run = await runScriptsOnSessionReal(session, [`
+    document.open();
+    document.write('<!doctype html><style>#early { background-image: url(early.svg) }</style>');
+    document.write('<base href="/assets/"><style>#late { background-image: url(late.svg) }</style>');
+    document.write('<div id="early"></div><div id="late"></div>');
+    document.close();
+    document.querySelector("base").href = "/other/";
+    globalThis.resources = JSON.stringify(["early", "late"].map(
+      id => getComputedStyle(document.getElementById(id)).backgroundImage));
+  `], undefined, {});
+  assert.equal(run.error, null);
+  assert.equal(run.sandbox?.["resources"], JSON.stringify([
+    'url("https://example.test/article/early.svg")', 'url("https://example.test/assets/late.svg")',
+  ]));
+});
+
+
+void test("SVG path metrics follow the cascade, hidden geometry, malformed tails and live updates", () => {
+  const session = new FineSession(`<style>#curve { d: path("M0 0H30V40") }</style>
+    <svg viewBox="0 0 100 100" style="display:none">
+      <path id="curve" d="M0 0H10" pathLength="700"/>
+      <circle id="circle" cx="20" cy="10" r="5"/>
+      <rect id="empty"/>
+    </svg>`);
+  const result = runScript(session, `
+    const path = document.getElementById("curve");
+    const circle = document.getElementById("circle");
+    const p = path.getPointAtLength(55);
+    if (!(path instanceof SVGGeometryElement) || !(p instanceof DOMPoint) || p.x !== 30 || p.y !== 25 ||
+        path.getTotalLength() !== 70) throw Error("path");
+    path.removeAttribute("id");
+    path.setAttribute("d", "M0 0L3\\f4L15. 20");
+    if (path.getTotalLength() !== 5 || path.getPointAtLength(500).y !== 4) throw Error("prefix");
+    circle.style.r = "10px";
+    if (Math.abs(circle.getTotalLength() - 20 * Math.PI) > .05) throw Error("radius");
+    let failure;
+    try { document.getElementById("empty").getPointAtLength(0); } catch (e) { failure = e.name; }
+    if (failure !== "InvalidStateError") throw Error("empty");
+  `);
+  assert.ok(result.mutations >= 3);
+});
+
+void test("selector queries stop at the first hit and preserve duplicates, scopes and static lists", async () => {
+  const { runScriptsOnSessionReal } = await import("./event-loop.js");
+  const session = new FineSession("<main><i id=same class=item></i><i id=same class=item></i></main>", "https://example.test/");
+  const run = await runScriptsOnSessionReal(session, [`
+    const host = document.querySelector('main');
+    const first = host.querySelector('.item');
+    const snapshot = host.querySelectorAll('.item');
+    const root = host.attachShadow({mode:'open'});
+    root.innerHTML = '<span class=item></span>';
+    const counts = [document.querySelectorAll('#same').length, root.querySelectorAll('.item').length];
+    first.className = 'other';
+    first.id = 'new';
+    counts.push(host.querySelectorAll('.item').length, snapshot.length, document.querySelectorAll('#same').length);
+    counts.push(Number(host.querySelector('i.other') === first), Number(document.querySelector('.item') === snapshot[1]));
+    globalThis.result = counts.join(',');
+  `], undefined, {});
+  assert.equal(run.error, null);
+  assert.equal(run.sandbox?.["result"], "2,1,1,2,1,1,1");
+});
+
+void test("size reads outside a positioned progress bar skip layout until its flow changes", () => {
+  const session = new FineSession(`<!doctype html><div id="bar" style="position:relative;width:320px">
+    <div id="progress" style="position:absolute;width:12px;height:8px">0</div></div>`);
+  const viewport = { width: 800, height: 600, scrollX: 0, scrollY: 0 };
+  const { document, disposeDocumentResources } = buildDocumentApi(session, { geometryMode: "cached", viewport: () => viewport });
+  const find = (id: string) => (document as { getElementById(id: string): {
+    style: { width: string; position: string }; textContent: string; offsetWidth: number; clientWidth: number; offsetHeight: number;
+  } }).getElementById(id);
+  const bar = find("bar"), progress = find("progress");
+  const layout = session.layoutSnapshot.bind(session);
+  let count = 0;
+  session.layoutSnapshot = options => { count++; return layout(options); };
+  try {
+    assert.equal(bar.clientWidth, 320);
+    for (let i = 1; i <= 20; i++) {
+      progress.style.width = i + "px";
+      assert.equal(bar.offsetWidth, 320);
+      progress.textContent = String(i);
+      assert.equal(bar.clientWidth, 320);
+    }
+    assert.equal(count, 1);
+    assert.equal(progress.offsetWidth, 20);
+    assert.equal(count, 2);
+    progress.style.position = "static";
+    assert.equal(bar.offsetHeight, 8);
+    assert.equal(count, 3);
+  } finally { disposeDocumentResources?.(); }
+});
+
+void test("a first size read after a positioned edit uses published geometry only outside the changed subtree", () => {
+  const session = new FineSession('<!doctype html><div id="track" style="position:relative;width:200px"><div id="thumb" style="position:absolute;width:10px">A</div></div>');
+  const viewport = { width: 800, height: 600, scrollX: 0, scrollY: 0 };
+  const api = buildDocumentApi(session, { geometryMode: "cached", viewport: () => viewport });
+  const document = api.document as { getElementById(id: string): {
+    firstChild: { nodeValue: string }; style: { width: string }; offsetWidth: number; clientWidth: number;
+  } };
+  try {
+    const tree = session.layoutSnapshot(viewport);
+    session.publishTextLayout(tree, viewport, id => session.layoutSnapshotStyle(tree, id) ?? session.computed(id));
+    const track = document.getElementById("track");
+    const thumb = document.getElementById("thumb");
+    const layout = session.layoutSnapshot.bind(session);
+    let layouts = 0;
+    session.layoutSnapshot = options => { layouts++; return layout(options); };
+    const original = session.geometryEpoch;
+    let edits = 0;
+    session.onMutation(change => { if (change.kind === "characterData") edits++; });
+    thumb.firstChild.nodeValue = "A";
+    assert.equal(edits, 1);
+    assert.equal(session.geometryEpoch, original);
+    thumb.style.width = "60px";
+    assert.equal(track.clientWidth, 200);
+    assert.equal(layouts, 0);
+    assert.equal(thumb.offsetWidth, 60);
+    assert.equal(layouts, 1);
+    track.style.width = "260px";
+    assert.equal(track.clientWidth, 260);
+    assert.equal(layouts, 2);
+  } finally { api.disposeDocumentResources(); }
+});
+
+void test("indexed DOM queries track id, class, mixed sibling ranks and moves while snapshots stay static", async () => {
+  const { runScriptsOnSessionReal } = await import("./event-loop.js");
+  const session = new FineSession("<main>" + Array.from({ length: 40 }, (_, i) =>
+    (i % 2 ? "<b>" : "<i>") + i + (i % 2 ? "</b>" : "</i>") + " ").join("") + "</main>", "https://example.test/");
+  const run = await runScriptsOnSessionReal(session, [`
+    const parent = document.querySelector("main");
+    const before = parent.querySelectorAll("*");
+    const item = before[19];
+    const checks = [];
+    checks.push(item.matches("b:nth-child(20):nth-last-child(21):nth-of-type(10):nth-last-of-type(11)"));
+    checks.push(parent.querySelectorAll(".chosen").length === 0 && document.getElementById("pin") === null);
+    item.className = "chosen";
+    item.id = "pin";
+    checks.push(parent.querySelector(".chosen") === item && document.getElementById("pin") === item);
+    checks.push(before[18].matches("i:has(+ .chosen)") && before[20].matches(".chosen + i"));
+    parent.prepend(item);
+    checks.push(item.matches("b:first-child:nth-of-type(1)") && document.querySelector("main > i:nth-child(2)") === before[0]);
+    checks.push(before[19] === item && !(40 in before) && parent.querySelectorAll("*")[0] === item);
+    item.removeAttribute("id");
+    item.removeAttribute("class");
+    checks.push(document.getElementById("pin") === null && parent.querySelector(".chosen") === null);
+    globalThis.results = checks.join(",");
+  `], undefined, {});
+  assert.equal(run.error, null);
+  assert.equal(run.sandbox?.["results"], Array(7).fill("true").join(","));
+});
+
+void test("unused metadata edits retain layout while nested class and attribute selectors still update", () => {
+  const html = '<style>.wide .box{width:90px}.box{width:44px}main:not([data-small]) .box{height:28px}main[data-small] .box{height:12px}</style>' +
+    '<main id="list">' + '<div class="box"></div>'.repeat(144) + '</main>';
+  const session = new FineSession(html, "https://example.test/");
+  const viewport = { width: 800, height: 600, scrollX: 0, scrollY: 0 };
+  const { document, disposeDocumentResources } = buildDocumentApi(session, { geometryMode: "cached", viewport: () => viewport });
+  const doc = document as { querySelector(selector: string): {
+    offsetWidth: number; offsetHeight: number; className: string; setAttribute(name: string, value: string): void;
+  } };
+  const list = doc.querySelector("main");
+  const box = doc.querySelector(".box");
+  assert.equal(box.offsetWidth, 44);
+  assert.equal(box.offsetHeight, 28);
+  const epoch = session.layoutGeometryEpoch;
+  list.className = "tracking";
+  list.setAttribute("data-load", "complete");
+  assert.equal(session.layoutGeometryEpoch, epoch);
+  list.className = "tracking wide";
+  assert.equal(box.offsetWidth, 90);
+  list.setAttribute("data-small", "");
+  assert.equal(box.offsetHeight, 12);
+  disposeDocumentResources?.();
+});
+
+void test("cached geometry projects scrolling and keeps formatted feed updates local", () => {
+  const session = new FineSession(`<!doctype html><style>
+    body { margin:0 }
+    header { position:sticky;top:0;height:30px }
+    aside { position:fixed;top:6px;height:18px }
+    section { display:flex;height:36.5px }
+    section.wide { height:60.5px }
+    span { width:48px }
+    .wide span { width:80px }
+  </style><header id="sticky"></header><aside id="fixed"></aside><main id="feed">
+    ${Array.from({ length: 48 }, (_, i) => `<section id="r${i}"><span id="s${i}">${i}</span></section>`).join("\n  ")}
+  </main>`);
+  const viewport = { width: 600, height: 300, scrollX: 0, scrollY: 0 };
+  const { document, globals, disposeDocumentResources } = buildDocumentApi(session, { geometryMode: "cached", viewport: () => viewport });
+  const snapshot = session.layoutSnapshot.bind(session);
+  const trees: ReturnType<typeof snapshot>[] = [];
+  session.layoutSnapshot = (...args) => {
+    const tree = snapshot(...args);
+    trees.push(tree);
+    return tree;
+  };
+  type Element = { className: string; textContent: string; offsetWidth: number; offsetHeight: number; getBoundingClientRect(): { top: number } };
+  const doc = document as { getElementById(id: string): Element };
+  const scroll = globals["scrollTo"] as (x: number, y: number) => void;
+  const feed = doc.getElementById("feed");
+  const row = doc.getElementById("r3");
+  const score = doc.getElementById("s3");
+  const tail = doc.getElementById("r47");
+  try {
+    assert.equal(feed.offsetHeight, 1752);
+    row.className = "wide";
+    assert.equal(score.offsetWidth, 80);
+    assert.equal(feed.offsetHeight, 1776);
+    assert.equal(tail.getBoundingClientRect().top, 1769.5);
+    assert.ok(retainedFragmentIndex(trees.at(-1)!));
+    score.textContent = "New";
+    assert.equal(score.offsetWidth, 80);
+    assert.ok(retainedFragmentIndex(trees.at(-1)!));
+    const count = trees.length;
+    for (const y of [120, 440, 25, 0]) {
+      scroll(0, y);
+      assert.equal(tail.getBoundingClientRect().top, 1769.5 - y);
+      assert.equal(doc.getElementById("sticky").getBoundingClientRect().top, 0);
+      assert.equal(doc.getElementById("fixed").getBoundingClientRect().top, 6);
+    }
+    assert.equal(trees.length, count);
+    row.className = "";
+    assert.equal(feed.offsetHeight, 1752);
+    assert.equal(score.offsetWidth, 48);
+  } finally {
+    disposeDocumentResources();
+  }
+});
+
+void test("cached text ranges share one snapshot with box reads and refresh after edits or hiding", () => {
+  const session = new FineSession('<!doctype html><div id="line" style="width:200px;font-size:16px">HELLO 23</div>');
+  const viewport = { width: 500, height: 300, scrollX: 0, scrollY: 0 };
+  const api = buildDocumentApi(session, { geometryMode: "cached", viewport: () => viewport });
+  const doc = api.document as {
+    getElementById(id: string): { firstChild: object; style: { fontSize: string }; offsetWidth: number };
+    createRange(): {
+      setStart(node: object, start: number): void;
+      setEnd(node: object, end: number): void;
+      getBoundingClientRect(): { width: number };
+    };
+  };
+  const layout = session.layoutSnapshot.bind(session);
+  let count = 0;
+  session.layoutSnapshot = options => { count++; return layout(options); };
+  try {
+    const line = doc.getElementById("line");
+    const range = doc.createRange();
+    range.setStart(line.firstChild, 1);
+    range.setEnd(line.firstChild, 4);
+    const width = range.getBoundingClientRect().width;
+    assert.ok(width > 0);
+    assert.equal(line.offsetWidth, 200);
+    assert.equal(range.getBoundingClientRect().width, width);
+    assert.equal(count, 1);
+    line.style.fontSize = "24px";
+    assert.equal(line.offsetWidth, 200);
+    const larger = range.getBoundingClientRect().width;
+    assert.ok(larger > width);
+    assert.equal(count, 3);
+    api.setHidden?.(true);
+    api.setHidden?.(false);
+    assert.equal(range.getBoundingClientRect().width, larger);
+    assert.equal(count, 4);
+  } finally { api.disposeDocumentResources?.(); }
+});
+
+void test("definite flow queries defer descendants, update cumulative heights and fall back on intrinsic sizing", () => {
+  const html = `<!doctype html><style>
+    body { margin:0 }
+    main { width:500px; padding:5px 8px; border:2px solid }
+    section { display:flex; gap:3px; height:30.5px }
+    section:nth-child(even) { height:42px }
+    main section.big { height:58px }
+    span { width:100px }
+    .big .second { width:140px }
+    main section.wrap { height:auto }
+  </style><main id="list">${Array.from({length:40}, (_, i) =>
+    `<section id="r${i}"><span>A</span><span class="second" id="s${i}">A longer label ${i}</span></section>`).join("\n")}</main>`;
+  type Item = { offsetHeight: number; offsetWidth: number; clientHeight: number; className: string;
+    textContent: string; getBoundingClientRect(): { top: number; left: number; width: number; height: number } };
+  function setup(mode: "cached" | "full") {
+    const session = new FineSession(html);
+    const api = buildDocumentApi(session, { geometryMode: mode });
+    const get = (id: string) => (api.document as { getElementById(id: string): Item }).getElementById(id);
+    const original = session.layoutSnapshot.bind(session);
+    let calls = 0;
+    session.layoutSnapshot = (...args) => { calls++; return original(...args); };
+    const read = () => [get("list").offsetHeight, get("list").clientHeight, get("s9").offsetWidth,
+      get("r31").getBoundingClientRect().top, get("s9").getBoundingClientRect().left, get("s9").offsetHeight];
+    return { get, read, calls: () => calls, dispose: api.disposeDocumentResources };
+  }
+  const fast = setup("cached"), full = setup("full");
+  try {
+    assert.deepEqual(fast.read(), full.read());
+    for (const view of [fast, full]) {
+      view.get("r27").className = "big";
+      view.get("r9").className = "big";
+      view.get("s9").textContent = "新标题";
+      view.get("r0").className = "big";
+    }
+    assert.deepEqual(fast.read(), full.read());
+    assert.equal(fast.calls(), 0);
+    for (const view of [fast, full]) view.get("r9").className = "wrap";
+    assert.deepEqual(fast.read(), full.read());
+    assert.equal(fast.calls(), 1);
+  } finally {
+    fast.dispose();
+    full.dispose();
+  }
+});
+
+void test("element methods share their document prototype and resolve the receiver on every call", () => {
+  const first = buildDocumentApi(new FineSession("<div id=a></div><span id=b></span>"));
+  const other = buildDocumentApi(new FineSession("<div id=c></div>"));
+  type Element = { getAttribute: (name: string) => string | null; className: string };
+  const get = (doc: unknown, id: string) => (doc as { getElementById(key: string): Element }).getElementById(id);
+  try {
+    const a = get(first.document, "a"), b = get(first.document, "b"), c = get(other.document, "c");
+    assert.equal(a.getAttribute, b.getAttribute);
+    assert.notEqual(a.getAttribute, c.getAttribute);
+    assert.equal(a.getAttribute.call(b, "id"), "b");
+    assert.throws(() => a.getAttribute.call(c, "id"));
+    a.className = "changed";
+    assert.equal(b.className, "");
+    assert.equal(a.getAttribute("class"), "changed");
+  } finally {
+    first.disposeDocumentResources();
+    other.disposeDocumentResources();
+  }
+});

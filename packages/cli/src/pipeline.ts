@@ -34,6 +34,7 @@
  */
 import {
   type ComputedStyle,
+  type DecodedImage,
   type DisplayList,
   type DomTree,
   type FragmentTree,
@@ -46,8 +47,8 @@ import { cascade } from "@browser-engine/cascade";
 import { layout } from "@browser-engine/layout";
 import { paint } from "@browser-engine/paint";
 
-import { documentStylesheets } from "./stylesheets.js";
-import { collectImages } from "./images.js";
+import { controlChromeOf, documentStylesheets, withParsedStyleSources } from "./stylesheets.js";
+import { collectImages, decodeInlineImage } from "./images.js";
 import { pipelineShaperFor } from "./fonts.js";
 
 /** A document address — the pipeline's per-document cache key (design.md §7.2). */
@@ -78,7 +79,7 @@ export const SourceBytes: InputSlot<Url, Uint8Array> = defineInput<Url, Uint8Arr
  * Phase 0: `parseHtml` throws `NotImplemented`, so this query throws when run.
  */
 export const qDom: QueryDef<Url, DomTree> = define(
-  (db, url) => parseHtml(db.getInput(SourceBytes, url)),
+  (db, url) => withParsedStyleSources(parseHtml(db.getInput(SourceBytes, url)), url),
   "qDom",
 );
 
@@ -121,16 +122,20 @@ export const qComputed: QueryDef<NodeRef, ComputedStyle> = define((db, ref) => {
   return cascade(dom, sheets, ref.node, undefined, origins, layerOrder.length > 0 ? layerOrder : undefined);
 }, "qComputed");
 
-/**
- * `qLayout` — lay the document out into the FragmentTree IR, the sole source of
- * geometry (design.md §7.2, §8.2). Reads `qDom` + per-node `qComputed`.
- * Phase 0: `layout` throws `NotImplemented`.
- */
+const qImages: QueryDef<Url, ReadonlyMap<NodeId, DecodedImage>> = define(
+  (db, url) => collectImages(db.query(qDom, url)),
+  "qImages",
+);
+
 export const qLayout: QueryDef<Url, FragmentTree> = define((db, url) => {
   const dom = db.query(qDom, url);
   // Scoped shaper (RFC 0006): the query sees the faces this document's
   // `@font-face` phase registered under `url`, never another page's.
-  return layout(dom, (node) => db.query(qComputed, { url, node }), { shaper: pipelineShaperFor(url) });
+  const images = db.query(qImages, url);
+  return layout(dom, (node) => db.query(qComputed, { url, node }), {
+    shaper: pipelineShaperFor(url),
+    imageOf: (node) => images.get(node),
+  });
 }, "qLayout");
 
 /**
@@ -141,10 +146,11 @@ export const qLayout: QueryDef<Url, FragmentTree> = define((db, url) => {
 export const qPaint: QueryDef<Url, DisplayList> = define((db, url) => {
   const fragments = db.query(qLayout, url);
   const dom = db.query(qDom, url);
-  const images = collectImages(dom);
+  const images = db.query(qImages, url);
   return paint(
     fragments,
     (node) => db.query(qComputed, { url, node }),
     (node) => images.get(node),
+    { dom, controlOf: controlChromeOf(dom), imageBySrc: decodeInlineImage },
   );
 }, "qPaint");
