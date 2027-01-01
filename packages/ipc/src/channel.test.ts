@@ -49,8 +49,8 @@ void test("concurrent requests correlate replies by requestId", async () => {
         kind: "navStateReply",
         nav: { canGoBack: false, canGoForward: false, url: "u", title: "t", hasPage: true, pendingNewTabs: [],
     pendingDownloads: [],
-    closeRequested: false, pendingPostMessages: [],
-    focusRequests: [], coep: "unsafe-none", coop: "unsafe-none", crossOriginIsolated: false, originAgentCluster: false },
+    closeRequested: false,
+    focusRequests: [], openerTabId: null, openerDisowned: false, auxiliaryCloseRequests: [], coep: "unsafe-none", coop: "unsafe-none", crossOriginIsolated: false, originAgentCluster: false },
       };
     }
     return { kind: "statusReply", ok: true, fonts: "x" };

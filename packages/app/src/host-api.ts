@@ -33,6 +33,16 @@ export interface EngineHitInfo {
   readonly cursor: "default" | "pointer";
 }
 
+export interface WheelInput {
+  readonly x: number;
+  readonly y: number;
+  readonly dx: number;
+  readonly dy: number;
+  readonly modifiers: number;
+}
+
+export type WheelRemainder = readonly [number, number] | null;
+
 export interface EngineClickResult {
   readonly hit: EngineHitInfo;
   readonly navigated: boolean;
@@ -79,6 +89,9 @@ export function normalizeViewport(
   };
 }
 
-export function viewportChanged(a: EngineViewport, b: EngineViewport, tolerance = 2): boolean {
-  return Math.abs(a.width - b.width) > tolerance || Math.abs(a.height - b.height) > tolerance;
+export function viewportChanged(a: EngineViewport, b: EngineViewport): boolean {
+  return a.width !== b.width || a.height !== b.height ||
+    (a.devicePixelRatio ?? 1) !== (b.devicePixelRatio ?? 1) ||
+    (a.prefersColorScheme ?? "light") !== (b.prefersColorScheme ?? "light") ||
+    (a.prefersReducedMotion ?? false) !== (b.prefersReducedMotion ?? false);
 }

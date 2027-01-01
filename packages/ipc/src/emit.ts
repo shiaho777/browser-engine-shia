@@ -147,7 +147,11 @@ function emitMessage(name: string, dir: "req" | "rep", fields: readonly FieldDef
     fields.length === 0
       ? "    void w;\n    void v;\n"
       : fields.map((f) => emitWriteField(f, `v.${f.name}`)).join("\n") + "\n";
-  const decls = fields.map((f) => `    const ${f.name} = ${decodeExpr(f.type)};`).join("\n");
+  const decls = fields.map(f => {
+    const expr = decodeExpr(f.type);
+    const value = name === "SurfaceReply" && f.name === "pixels" ? expr.replace("r.bytes()", "r.bytes(true)") : expr;
+    return `    const ${f.name} = ${value};`;
+  }).join("\n");
   const values =
     fields.length === 0
       ? `      kind: "${lowerCamel(name)}",`
@@ -189,7 +193,7 @@ export class Writer {
 
   #need(n: number): void {
     if (this.#len + n <= this.#buf.byteLength) return;
-    let cap = this.#buf.byteLength * 2;
+    let cap = Math.max(256, this.#buf.byteLength * 2);
     while (cap < this.#len + n) cap *= 2;
     const next = new ArrayBuffer(cap);
     new Uint8Array(next).set(this.#u8.subarray(0, this.#len));
@@ -259,7 +263,8 @@ export class Writer {
   }
 
   /** Detach the written prefix as its own transferable buffer. */
-  finish(): ArrayBuffer {
+  finish(consume = false): ArrayBuffer {
+    if (consume && this.#len === this.#buf.byteLength) return this.#buf;
     return this.#buf.slice(0, this.#len);
   }
 }
@@ -336,10 +341,10 @@ export class Reader {
     return new TextDecoder().decode(this.#u8.subarray(at, at + len));
   }
 
-  bytes(): Uint8Array {
+  bytes(borrow = false): Uint8Array {
     const len = this.u32();
     const at = this.#take(len);
-    return this.#u8.slice(at, at + len);
+    return borrow ? this.#u8.subarray(at, at + len) : this.#u8.slice(at, at + len);
   }
 }`;
 
@@ -417,7 +422,9 @@ ${requests.map((m) => `    case ${tagOf.get(m.name)}: msg = read${m.name}(r); br
 }
 
 export function encodeReply(requestId: number, msg: AppReply): ArrayBuffer {
-  const w = new Writer();
+  const w = msg.kind === "surfaceReply" && msg.pixels && msg.journey === null
+    ? new Writer(38 + msg.pixels.byteLength + new TextEncoder().encode(msg.generation).length)
+    : new Writer();
   w.u32(0);
   w.u64(requestId);
   const tag: number = MessageTag[msg.kind as keyof typeof MessageTag];
@@ -426,7 +433,7 @@ export function encodeReply(requestId: number, msg: AppReply): ArrayBuffer {
 ${replies.map((m) => `    case "${lowerCamel(m.name)}": write${m.name}(w, msg); break;`).join("\n")}
   }
   w.patchU32(0, w.length);
-  return w.finish();
+  return w.finish(true);
 }
 
 export function decodeReply(buf: ArrayBuffer | Uint8Array): { requestId: number; msg: AppReply } {

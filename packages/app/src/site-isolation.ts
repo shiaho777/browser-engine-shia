@@ -13,6 +13,10 @@
  * children keep the in-process path so `contentDocument` still reaches.
  */
 
+import { CspContext, cspFromHeaders } from "@browser-engine/cli/transport";
+import type { NetworkResponse } from "@browser-engine/guest";
+import type { LoadNavigationOptions } from "./session.js";
+
 /** The isolation key for a URL, or null when the URL is never isolated. */
 export function siteIsolationKey(url: string): string | null {
   try {
@@ -34,4 +38,34 @@ export function shouldIsolateFrame(embedderUrl: string, childUrl: string): boole
   const embedder = siteIsolationKey(embedderUrl);
   const child = siteIsolationKey(childUrl);
   return embedder !== null && child !== null && embedder !== child;
+}
+export interface FrameResponseHandoff {
+  readonly requestedUrl: string;
+  readonly response: NetworkResponse;
+  readonly push: boolean;
+  readonly credentialless?: boolean;
+}
+
+export interface FrameRequestHandoff {
+  readonly historyIndex?: number;
+  readonly requestedUrl: string;
+  readonly initiator: string;
+  readonly options: LoadNavigationOptions;
+  readonly push: boolean;
+  readonly credentialless?: boolean;
+  readonly referrer?: string;
+  readonly redirectLimit?: number;
+}
+
+export type FrameNavigationHandoff = FrameRequestHandoff | FrameResponseHandoff;
+
+export function canRejoinFrame(
+  embedderUrl: string,
+  response: NetworkResponse,
+  sandbox: ReadonlySet<string> | undefined,
+): boolean {
+  const origin = siteIsolationKey(embedderUrl);
+  if (origin === null || !response.ok || siteIsolationKey(response.url) !== origin) return false;
+  const policy = new CspContext(cspFromHeaders(response.headers), response.url, undefined, sandbox);
+  return policy.allowsSandbox("allow-same-origin");
 }

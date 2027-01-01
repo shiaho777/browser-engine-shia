@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 
 import { decodePng } from "@browser-engine/test-harness";
 
-import { loadPage, repaintPage } from "./page.js";
+import { loadPage, pumpFrame, repaintPage } from "./page.js";
 
 const VIEWPORT = { width: 800, height: 600, devicePixelRatio: 1 };
 
@@ -89,6 +89,29 @@ void test("canvas repaint: post-load drawing is visible in the next render", asy
     const q = pixelAt(repainted.pngBytes, VIEWPORT.width, 25, 25);
     assert.equal(q[0], 255, `expected yellow, got ${q.join(",")}`);
     assert.equal(q[1], 255, `expected yellow, got ${q.join(",")}`);
+  } finally {
+    page.runtime?.disposeWorkers?.();
+  }
+});
+
+void test("canvas-only changes repaint on the next turn without a layout or idle repaint", async () => {
+  const viewport = { width: 320, height: 240, devicePixelRatio: 1 };
+  const page = await loadPage(`<!doctype html><body style="margin:0"><canvas width="50" height="40"></canvas><p>Stable text</p>
+    <script>const ctx = document.querySelector("canvas").getContext("2d");
+    ctx.fillStyle="red";ctx.fillRect(0,0,50,40);
+    window.paint=()=>{ctx.fillStyle="blue";ctx.fillRect(0,0,50,40)}</script>`,
+  { viewport, runScripts: true, keepAlive: true });
+  assert.ok(page);
+  try {
+    const paint = page.runtime?.globals?.["paint"] as () => void;
+    assert.deepEqual(pixelAt(page.pngBytes, 320, 10, 10), [255, 0, 0, 255]);
+    paint();
+    const next = await pumpFrame(page, 0);
+    assert.equal(next.fragmentTree === page.fragmentTree, true);
+    const text = page.displayList.commands.find(command => command.op === "text");
+    assert.ok(text && next.displayList.commands.includes(text));
+    assert.deepEqual(pixelAt(next.pngBytes, 320, 10, 10), [0, 0, 255, 255]);
+    assert.equal((await pumpFrame(next, 0)).frameRev, next.frameRev);
   } finally {
     page.runtime?.disposeWorkers?.();
   }

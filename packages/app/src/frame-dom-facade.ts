@@ -15,8 +15,9 @@
  * cross-origin callers get per spec).
  */
 
-import { ruleMatches } from "@browser-engine/cascade";
-import type { DomTree, NodeId, StyleRule } from "@browser-engine/ir";
+import { selectorListMatcher } from "@browser-engine/cascade";
+import type { DomTree, NodeId } from "@browser-engine/ir";
+import { elementNamespaceOf, isHtmlElement } from "@browser-engine/ir";
 
 function textContent(dom: DomTree, id: NodeId): string {
   const node = dom.nodes.get(id);
@@ -36,16 +37,10 @@ export function domFacadeDocument(
   title: string,
 ): Record<string, unknown> {
   const elementCache = new Map<NodeId, Record<string, unknown>>();
+  const contentType = dom.nodes.get(dom.root)?.documentContentType ?? "text/html";
+  const encoding = dom.nodes.get(dom.root)?.documentEncoding ?? "UTF-8";
 
   const isElement = (id: NodeId): boolean => dom.nodes.get(id)?.kind === "element";
-
-  const ruleMatchesSafe = (rule: StyleRule, id: NodeId): boolean => {
-    try {
-      return ruleMatches(rule, dom, id);
-    } catch {
-      return false;
-    }
-  };
 
   const probeFor = (selector: string): ((id: NodeId) => boolean) => {
     const trimmed = selector.trim();
@@ -55,13 +50,8 @@ export function domFacadeDocument(
       const want = trimmed.slice(1);
       return (id) => dom.nodes.get(id)?.attrs?.get("id") === want;
     }
-    const rule: StyleRule = {
-      selector: [{ text: trimmed }],
-      declarations: [],
-      specificity: [0, 0, 0],
-      order: 0,
-    };
-    return (id) => ruleMatchesSafe(rule, id);
+    const matches = selectorListMatcher(trimmed);
+    return (id) => matches(dom, id);
   };
 
   const matchesSelector = (id: NodeId, selector: string): boolean =>
@@ -96,8 +86,12 @@ export function domFacadeDocument(
       node.children.filter((c) => isElement(c)).map((c) => element(c)!);
     const el: Record<string, unknown> = {
       get tagName(): string {
-        return (node.tag ?? "").toUpperCase();
+        const tag = node.tag ?? "";
+        const name = node.prefix === undefined ? tag : `${node.prefix}:${tag}`;
+        return contentType === "text/html" && isHtmlElement(node) ? name.toUpperCase() : name;
       },
+      get namespaceURI(): string | null { return elementNamespaceOf(node); },
+      get prefix(): string | null { return node.prefix ?? null; },
       get localName(): string {
         return node.tag ?? "";
       },
@@ -144,9 +138,10 @@ export function domFacadeDocument(
         queryAll(String(sel), id).map((c) => element(c)!),
       matches: (sel: unknown): boolean => matchesSelector(id, String(sel)),
       closest: (sel: unknown): object | null => {
+        const matches = probeFor(String(sel));
         let cur: NodeId | null = id;
         while (cur !== null) {
-          if (matchesSelector(cur, String(sel))) return element(cur);
+          if (isElement(cur) && matches(cur)) return element(cur);
           cur = dom.nodes.get(cur)?.parent ?? null;
         }
         return null;
@@ -185,6 +180,10 @@ export function domFacadeDocument(
 
   return {
     nodeType: 9,
+    contentType,
+    characterSet: encoding,
+    charset: encoding,
+    inputEncoding: encoding,
     get URL(): string {
       return url;
     },
@@ -198,7 +197,7 @@ export function domFacadeDocument(
       return "complete";
     },
     get compatMode(): string {
-      return "CSS1Compat";
+      return dom.nodes.get(dom.root)?.documentMode === "quirks" ? "BackCompat" : "CSS1Compat";
     },
     get cookie(): string {
       return ""; // scriptless documents expose no cookie jar to readers

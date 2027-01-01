@@ -1,5 +1,6 @@
 // @ts-check
 import eslint from "@eslint/js";
+import globals from "globals";
 import tseslint from "typescript-eslint";
 import local from "./tools/eslint-rules/index.js";
 
@@ -26,11 +27,8 @@ export default tseslint.config(
       "artifacts/**",
       ".codebuddy/**",
       ".zcode/**",
-      // Plain-JS runtime glue outside the typed source tree (bin launchers,
-      // Electron main process, preload bridge).
+      // Plain-JS runtime glue outside the typed source tree (bin launchers).
       "**/bin/**",
-      "packages/app/electron/**",
-      "packages/app/preload/**",
     ],
   },
   eslint.configs.recommended,
@@ -62,6 +60,17 @@ export default tseslint.config(
         "error",
         { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
       ],
+    },
+  },
+  {
+    // The shell UI is plain browser JS served as-is; it sits outside every
+    // tsconfig, so type-aware rules cannot run on it.
+    files: ["packages/app/client/**/*.js"],
+    ...tseslint.configs.disableTypeChecked,
+    languageOptions: {
+      ...tseslint.configs.disableTypeChecked.languageOptions,
+      sourceType: "module",
+      globals: globals.browser,
     },
   },
 );

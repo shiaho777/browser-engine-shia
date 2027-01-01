@@ -47,6 +47,7 @@ interface ManifestCheck {
 interface SiteManifest {
   readonly site: string;
   readonly url: string;
+  readonly blockedTitleContains?: readonly string[];
   readonly checks: readonly ManifestCheck[];
 }
 
@@ -153,7 +154,7 @@ export async function checkSite(
     networkEvents: frame?.networkEvents ?? 0,
     contentHeight: frame?.contentHeight ?? 0,
     viewportHeight: viewport.height,
-    pngBytes: frame?.png.byteLength ?? 0,
+    pngBytes: frame?.png?.byteLength ?? 0,
     durationMs: performance.now() - started,
   });
   try {
@@ -190,6 +191,10 @@ export async function checkSite(
           results.push({ id: check.id, passed: false, detail: `load ${check.url} failed: ${message}` });
           continue;
         }
+      }
+      if (manifest.blockedTitleContains?.some((title) => current.title.includes(title)) === true) {
+        results.push({ id: check.id, passed: false, detail: `site returned an access interstitial: ${JSON.stringify(current.title)}` });
+        continue;
       }
       if (check.kind === "pump-mutations") {
         const pump = await client.pump(check.frames ?? 1, { settleMs: 250, idleStop: true });

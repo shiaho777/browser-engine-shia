@@ -1,84 +1,63 @@
+import { escapeHtml, version } from "./about.js";
+
 export const HOME_URL = "engine://home";
 
 export const HOME_HTML = `<!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>browser-engine-shia</title>
+<title>新标签页 · Shia</title>
 <style>
-  body {
-    margin: 0;
-    background-color: #0f172a;
-    color: #e2e8f0;
-    font-family: sans-serif;
-  }
-  main {
-    width: 640px;
-    margin: 48px auto;
-    padding: 28px 32px;
-    background-color: #1e293b;
-    border: 1px solid #475569;
-  }
-  h1 {
-    margin: 0 0 12px;
-    font-size: 32px;
-    color: #f8fafc;
-  }
-  p {
-    margin: 10px 0;
-    font-size: 15px;
-    color: #cbd5e1;
-  }
-  a.demo {
-    display: block;
-    width: 280px;
-    margin: 10px 0;
-    padding: 14px 16px;
-    background-color: #38bdf8;
-    color: #0f172a;
-    text-decoration: none;
-    font-weight: 700;
-  }
-  a.alt { background-color: #a78bfa; }
-  a.green { background-color: #34d399; }
-  a.amber { background-color: #fbbf24; }
-  #boot-badge {
-    margin-top: 12px;
-    padding: 6px 10px;
-    background-color: #14532d;
-    color: #bbf7d0;
-    font-size: 12px;
-    font-weight: 700;
-  }
-  .hint {
-    margin-top: 18px;
-    font-size: 13px;
-    color: #94a3b8;
-  }
+  body { margin: 0; background: #f3f6f9; color: #17334b; font: 15px sans-serif; }
+  main { max-width: 680px; margin: 0 auto; padding: 76px 24px 36px; }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  h1 { margin: 0; color: #122c43; font-size: 40px; line-height: 52px; }
+  .tag { color: #246960; background: #d8f1ea; padding: 5px 10px; border-radius: 16px; font-size: 12px; }
+  form { margin: 32px 0; padding: 7px; background: white; border: 1px solid #d1dfe7; border-radius: 16px; display: flex; }
+  input { flex: 1; width: 1px; min-width: 0; border: 0; background: white; font-size: 17px; color: #16344f; padding: 10px 12px; }
+  button { color: white; background: #0d7067; border: 0; border-radius: 10px; padding: 12px 22px; font-size: 16px; }
+  h2 { margin: 0 0 14px; font-size: 16px; }
+  .links { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  a { color: #17334b; text-decoration: none; }
+  a.card { display: block; background: white; border: 1px solid #dfe7ed; padding: 16px 18px; border-radius: 12px; }
+  a.card:hover { border-color: #0d8579; background: #effbf7; }
+  strong { font-size: 17px; }
+  small { display: block; color: #587189; margin-top: 5px; font-size: 13px; }
+  footer { border-top: 1px solid #d1dfe7; padding-top: 18px; margin-top: 32px; color: #50677a; font-size: 13px; line-height: 24px; }
+  footer a { color: #0d7067; }
+  @media (max-width: 520px) { main { padding: 28px 16px; } .links { grid-template-columns: 1fr; } footer { font-size: 12px; } }
 </style>
 </head>
 <body>
   <main>
-    <h1>browser-engine-shia</h1>
-    <p>Engine shell: layout, paint, hit-test. Page scripts run on FineSession before paint.</p>
-    <p>中文渲染测试：你好，浏览器内核。</p>
-    <div id="boot-badge">scripts idle</div>
-    <p>
-      <a class="demo" href="https://example.com">Open example.com</a>
-      <a class="demo alt" href="engine://demo">Open engine demo page</a>
-      <a class="demo amber" href="engine://live">Open live JS demo</a>
-      <a class="demo green" href="engine://home">Reload home</a>
-      <a class="demo amber" href="engine://fonts">Open font / 中文测试</a>
-      <a class="demo green" href="engine://form">Open form / 输入测试</a>
-    </p>
-    <p class="hint">Click links for hit-testing. Prefer engine:// pages and example.com. Fonts: system TTF + builtin fallback.</p>
+    <div class="brand">
+      <svg width="48" height="48" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
+        <rect width="48" height="48" rx="15" fill="#0d7067"/>
+        <path fill="#a4f1d2" d="M11 23Q12 10 26 10H38L31 18H23Q17 18 11 23Z"/>
+        <path fill="white" d="M37 25Q36 38 22 38H10L17 30H25Q31 30 37 25Z"/>
+      </svg>
+      <h1>Shia</h1><span class="tag">${escapeHtml(version)}</span>
+    </div>
+    <form action="https://html.duckduckgo.com/html/" method="get">
+      <input type="search" name="q" placeholder="搜索网页" aria-label="搜索网页" required>
+      <button type="submit">搜索</button>
+    </form>
+    <h2>离线体验</h2>
+    <div class="links">
+      <a class="card" href="engine://form"><strong>表单与输入</strong><small>试试中文输入、选择与编辑</small></a>
+      <a class="card" href="engine://fonts"><strong>字体与排版</strong><small>查看中英文混排和字体回退</small></a>
+      <a class="card" href="engine://live"><strong>动态页面</strong><small>通过交互更新页面内容</small></a>
+      <a class="card" href="engine://demo"><strong>布局与绘制</strong><small>浏览引擎渲染示例</small></a>
+    </div>
+    <footer>
+      <div id="keys"></div>
+      搜索由 DuckDuckGo 提供。站点隔离仍在完善，请勿输入敏感信息。
+      <a href="engine://about">关于与隐私</a>　<a href="engine://licenses">第三方许可</a>
+    </footer>
   </main>
   <script>
-    var badge = document.getElementById("boot-badge");
-    if (badge) {
-      badge.setAttribute("style", "background-color:#1d4ed8;color:#dbeafe");
-      badge.textContent = "engine JS booted";
-    }
+    var mod = /Mac/i.test(navigator.platform) ? "⌘" : "Ctrl+";
+    document.getElementById("keys").textContent = mod+"L 地址栏\u3000"+mod+"D 收藏\u3000"+mod+"Shift+B 书签\u3000"+mod+"Shift+T 恢复标签页";
   </script>
 </body>
 </html>
@@ -340,14 +319,19 @@ export const FONTS_HTML = `<!DOCTYPE html>
 
 export const ERROR_URL = "engine://error";
 
-export function errorPageHtml(target: string, message: string): string {
+export function errorPageHtml(target: string, message: string, certificate?: { readonly hsts: boolean }): string {
   const safeTarget = escapeHtml(target);
   const safeMessage = escapeHtml(message);
+  const title = certificate === undefined ? "Load error" : "Certificate error";
+  const heading = certificate === undefined ? "Load failed" : "Shia couldn’t verify this site";
+  const explanation = certificate === undefined
+    ? "Complex SPA sites (scripts, XHR, modules) are out of scope for this kernel demo. Prefer engine:// pages or simple static HTML."
+    : certificate.hsts ? "This site requires a verified HTTPS connection (HSTS)." : "Shia stopped the connection before loading the page.";
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Load error</title>
+<title>${title}</title>
 <style>
   body {
     margin: 0;
@@ -390,24 +374,16 @@ export function errorPageHtml(target: string, message: string): string {
 </head>
 <body>
   <main>
-    <h1>Load failed</h1>
-    <p>Target: <code>${safeTarget}</code></p>
+    <h1>${heading}</h1>
+    <p><code>${safeTarget}</code></p>
     <p>${safeMessage}</p>
-    <p>Complex SPA sites (scripts, XHR, modules) are out of scope for this kernel demo. Prefer engine:// pages or simple static HTML.</p>
+    <p>${explanation}</p>
     <a href="engine://home">Home</a>
-    <a class="alt" href="engine://fonts">Font lab</a>
+    ${certificate === undefined ? '<a class="alt" href="engine://fonts">Font lab</a>' : ''}
   </main>
 </body>
 </html>
 `;
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
 }
 
 export const FORM_URL = "engine://form";

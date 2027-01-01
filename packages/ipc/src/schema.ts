@@ -39,15 +39,44 @@ export interface MessageDef {
 export const ENUMS: Readonly<Record<string, readonly string[]>> = {
   Cursor: ["default", "pointer", "text"],
   DownloadState: ["started", "progress", "completed", "failed"],
+  KeyPhase: ["press", "down", "up"],
+  CompositionPhase: ["start", "update", "commit", "cancel"],
+  PointerPhase: ["down", "up", "cancel"],
+  TouchPhase: ["down", "move", "up", "cancel"],
+  ClipboardAction: ["copy", "paste", "cut"],
+  AudioStreamEnd: ["unconfirmed", "known", "reached"],
 };
 
 export const STRUCTS: readonly StructDef[] = [
+  {
+    name: "AudioPlayback",
+    fields: [
+      { name: "key", type: "string" },
+      { name: "revision", type: "u32" },
+      { name: "time", type: "f64" },
+      { name: "bufferedEnd", type: "f64" },
+      { name: "rate", type: "f64" },
+      { name: "volume", type: "f64" },
+      { name: "playing", type: "bool" },
+      { name: "video", type: "bool" },
+      { name: "streamEnd", type: "enum:AudioStreamEnd" },
+    ],
+  },
   {
     name: "Viewport",
     fields: [
       { name: "width", type: "f64" },
       { name: "height", type: "f64" },
       { name: "devicePixelRatio", type: "f64" },
+    ],
+  },
+  {
+    name: "SelectChoice",
+    fields: [
+      { name: "id", type: "string" },
+      { name: "label", type: "string" },
+      { name: "disabled", type: "bool" },
+      { name: "selected", type: "bool" },
     ],
   },
   {
@@ -61,6 +90,9 @@ export const STRUCTS: readonly StructDef[] = [
       { name: "width", type: "f64" },
       { name: "height", type: "f64" },
       { name: "multiline", type: "bool" },
+      { name: "password", type: "bool" },
+      { name: "dir", type: "string" },
+      { name: "choices", type: "struct:SelectChoice[]?" },
     ],
   },
   {
@@ -73,6 +105,24 @@ export const STRUCTS: readonly StructDef[] = [
       { name: "href", type: "string?" },
       { name: "cursor", type: "enum:Cursor" },
       { name: "editable", type: "struct:EditableHit?" },
+    ],
+  },
+  {
+    name: "TextInputArea",
+    fields: [
+      { name: "x", type: "f64" },
+      { name: "y", type: "f64" },
+      { name: "width", type: "f64" },
+      { name: "height", type: "f64" },
+    ],
+  },
+  {
+    name: "TextEditorState",
+    fields: [
+      { name: "nodeId", type: "string" },
+      { name: "value", type: "string" },
+      { name: "multiline", type: "bool" },
+      { name: "area", type: "struct:TextInputArea?" },
     ],
   },
   {
@@ -93,12 +143,12 @@ export const STRUCTS: readonly StructDef[] = [
       { name: "pendingDownloads", type: "struct:DownloadEvent[]" },
       /** `window.close()` on a script-opened context — the shell closes tab. */
       { name: "closeRequested", type: "bool" },
-      /** `opener`/`e.source` postMessages addressed to OTHER tabs — the host
-       *  routes them (worker→worker messaging goes through the browser proc). */
-      { name: "pendingPostMessages", type: "struct:PendingPostMessage[]" },
       /** `window.focus()` targets (own id or a remote tab's) — the shell
        *  activates that tab. `blur` is a no-op (no chrome focus model). */
       { name: "focusRequests", type: "i32[]" },
+      { name: "openerTabId", type: "i32?" },
+      { name: "openerDisowned", type: "bool" },
+      { name: "auxiliaryCloseRequests", type: "string[]" },
       /** RFC 0031: the committed document's embedder policy (chrome may
        *  surface isolation state). */
       { name: "coep", type: "string" },
@@ -117,6 +167,16 @@ export const STRUCTS: readonly StructDef[] = [
     name: "NewTabRequest",
     fields: [
       { name: "url", type: "string" },
+      { name: "initiator", type: "string?" },
+      { name: "initiatorAddressSpace", type: "string?" },
+      { name: "navigationFromDocument", type: "bool" },
+      { name: "method", type: "string?" },
+      { name: "body", type: "string?" },
+      { name: "contentType", type: "string?" },
+      { name: "opaqueInitiator", type: "bool" },
+      { name: "suppressAttachment", type: "bool" },
+      { name: "formActionPolicy", type: "string?" },
+      { name: "sandboxTokens", type: "string?" },
       /** Set when the opener asked for `noreferrer` (implies noopener). */
       { name: "referrerPolicy", type: "string?" },
       { name: "popup", type: "bool" },
@@ -126,6 +186,7 @@ export const STRUCTS: readonly StructDef[] = [
       { name: "name", type: "string?" },
       /** `window.open` ⇒ the new tab may `window.close()` itself (spec). */
       { name: "scriptOpened", type: "bool" },
+      { name: "windowReferenceId", type: "string?" },
       /** When set, the new tab gets NO `window.opener` (noopener/noreferrer). */
       { name: "noopener", type: "bool" },
       /** RFC 0031: the OPENER's document origin — the opened tab's own COOP
@@ -134,17 +195,9 @@ export const STRUCTS: readonly StructDef[] = [
       /** RFC 0031: the OPENER's COOP — a `same-origin` opener severs the
        *  link when this request's target lands cross-origin. */
       { name: "openerCoop", type: "string?" },
-    ],
-  },
-  {
-    /** A `postMessage` that must reach another tab's top-level context. */
-    name: "PendingPostMessage",
-    fields: [
-      { name: "targetTabId", type: "i32" },
-      { name: "fromTabId", type: "i32" },
-      { name: "fromUrl", type: "string" },
-      { name: "dataJson", type: "string" },
-      { name: "targetOrigin", type: "string?" },
+      { name: "openerUrl", type: "string?" },
+      { name: "openerCoopReportOnly", type: "string?" },
+      { name: "openerReportingEndpoint", type: "string?" },
     ],
   },
   {
@@ -192,17 +245,43 @@ export const STRUCTS: readonly StructDef[] = [
     ],
   },
   {
-    /**
-     * A rendered frame: PNG pixels cross as raw `bytes` (transferred, never
-     * base64 on the wire) plus the metadata the chrome layer renders.
-     */
+    name: "JourneyNode",
+    fields: [
+      { name: "selector", type: "string" },
+      { name: "text", type: "string" },
+      { name: "x", type: "f64" },
+      { name: "y", type: "f64" },
+      { name: "width", type: "f64" },
+      { name: "height", type: "f64" },
+      { name: "display", type: "string" },
+      { name: "fontFamily", type: "string" },
+      { name: "fontSize", type: "string" },
+      { name: "lineHeight", type: "string" },
+      { name: "color", type: "string" },
+      { name: "visibility", type: "string" },
+    ],
+  },
+  {
+    name: "JourneySnapshot",
+    fields: [
+      { name: "url", type: "string" },
+      { name: "title", type: "string" },
+      { name: "scrollY", type: "f64" },
+      { name: "viewport", type: "struct:Viewport" },
+      { name: "nodes", type: "struct:JourneyNode[]" },
+      { name: "status", type: "u16?" },
+      { name: "scriptError", type: "string?" },
+    ],
+  },
+  {
     name: "Frame",
     fields: [
       { name: "url", type: "string" },
       { name: "title", type: "string" },
       { name: "width", type: "u32" },
       { name: "height", type: "u32" },
-      { name: "png", type: "bytes" },
+      { name: "png", type: "bytes?" },
+      { name: "surfaceId", type: "string?" },
       { name: "durationMs", type: "f64" },
       { name: "frameRev", type: "u32" },
       { name: "scriptsRun", type: "u32" },
@@ -218,6 +297,9 @@ export const STRUCTS: readonly StructDef[] = [
       { name: "esmSupported", type: "bool" },
       { name: "scrollY", type: "f64" },
       { name: "contentHeight", type: "f64" },
+      { name: "imageFrameAt", type: "f64?" },
+      { name: "taskAt", type: "f64?" },
+      { name: "audio", type: "struct:AudioPlayback[]" },
     ],
   },
 ];
@@ -234,6 +316,15 @@ export const MESSAGES: readonly MessageDef[] = [
       { name: "push", type: "bool" },
       /** Window-opener referrer override (window.open "noreferrer"). */
       { name: "referrerPolicy", type: "string?" },
+      { name: "initiator", type: "string?" },
+      { name: "method", type: "string?" },
+      { name: "initiatorAddressSpace", type: "string?" },
+      { name: "navigationFromDocument", type: "bool" },
+      { name: "body", type: "string?" },
+      { name: "contentType", type: "string?" },
+      { name: "opaqueInitiator", type: "bool" },
+      { name: "suppressAttachment", type: "bool" },
+      { name: "formActionPolicy", type: "string?" },
     ],
     reply: "FrameReply",
   },
@@ -319,12 +410,24 @@ export const MESSAGES: readonly MessageDef[] = [
     reply: "FrameReply",
   },
   {
+    name: "CommitSelect",
+    dir: "req",
+    fields: [
+      { name: "nodeId", type: "string" },
+      { name: "optionId", type: "string" },
+    ],
+    reply: "FrameReply",
+  },
+  {
     name: "Pump",
     dir: "req",
     fields: [
       { name: "count", type: "u32" },
       { name: "settleMs", type: "u32" },
       { name: "idleStop", type: "bool" },
+      { name: "splitVideo", type: "bool" },
+      { name: "skipUnchanged", type: "bool" },
+      { name: "surfaceBase", type: "string?" },
     ],
     reply: "PumpReply",
   },
@@ -333,6 +436,12 @@ export const MESSAGES: readonly MessageDef[] = [
     dir: "req",
     fields: [],
     reply: "FrameBytesReply",
+  },
+  {
+    name: "GetAudio",
+    dir: "req",
+    fields: [{ name: "key", type: "string" }, { name: "start", type: "u32" }, { name: "revision", type: "u32?" }],
+    reply: "AudioReply",
   },
   {
     name: "GetNav",
@@ -371,18 +480,10 @@ export const MESSAGES: readonly MessageDef[] = [
     /** Restore a persisted history — then reload the current entry. */
     name: "ImportHistory",
     dir: "req",
-    fields: [{ name: "snapshot", type: "struct:HistorySnapshot" }],
-    reply: "FrameReply",
-  },
-  {
-    /** Deliver a cross-tab postMessage into this tab's top-level context. */
-    name: "DeliverMessage",
-    dir: "req",
     fields: [
-      { name: "fromTabId", type: "i32" },
-      { name: "fromUrl", type: "string" },
-      { name: "dataJson", type: "string" },
-      { name: "targetOrigin", type: "string?" },
+      { name: "snapshot", type: "struct:HistorySnapshot" },
+      { name: "viewport", type: "struct:Viewport?" },
+      { name: "deferLoad", type: "bool" },
     ],
     reply: "FrameReply",
   },
@@ -415,7 +516,9 @@ export const MESSAGES: readonly MessageDef[] = [
       { name: "frames", type: "u32" },
       { name: "mutations", type: "u32" },
       { name: "frameRev", type: "u32" },
+      { name: "taskAt", type: "f64?" },
       { name: "frame", type: "struct:Frame?" },
+      { name: "surfaceRows", type: "bytes?" },
       { name: "nav", type: "struct:NavState" },
     ],
   },
@@ -425,6 +528,15 @@ export const MESSAGES: readonly MessageDef[] = [
     fields: [
       { name: "png", type: "bytes?" },
       { name: "frameRev", type: "u32" },
+    ],
+  },
+  {
+    name: "AudioReply",
+    dir: "rep",
+    fields: [
+      { name: "samples", type: "bytes?" },
+      { name: "sampleRate", type: "u32" },
+      { name: "channels", type: "u32" },
     ],
   },
   {
@@ -440,6 +552,7 @@ export const MESSAGES: readonly MessageDef[] = [
       { name: "navigated", type: "bool" },
       { name: "frame", type: "struct:Frame?" },
       { name: "editable", type: "struct:EditableHit?" },
+      { name: "editor", type: "struct:TextEditorState?" },
       { name: "nav", type: "struct:NavState" },
     ],
   },
@@ -468,6 +581,155 @@ export const MESSAGES: readonly MessageDef[] = [
     name: "Error",
     dir: "rep",
     fields: [{ name: "message", type: "string" }],
+  },
+  {
+    name: "GetSurface",
+    dir: "req",
+    fields: [{ name: "journeySelectors", type: "string[]?" }, { name: "base", type: "string?" }],
+    reply: "SurfaceReply",
+  },
+  {
+    name: "SurfaceReply",
+    dir: "rep",
+    fields: [
+      { name: "width", type: "u32" },
+      { name: "height", type: "u32" },
+      { name: "frameRev", type: "u32" },
+      { name: "pixels", type: "bytes?" },
+      { name: "generation", type: "string" },
+      { name: "patch", type: "bool" },
+      { name: "compression", type: "u8" },
+      { name: "journey", type: "struct:JourneySnapshot?" },
+    ],
+  },
+  {
+    name: "PressKey",
+    dir: "req",
+    fields: [
+      { name: "key", type: "string" },
+      { name: "code", type: "string" },
+      { name: "phase", type: "enum:KeyPhase" },
+      { name: "repeat", type: "bool" },
+      { name: "shiftKey", type: "bool" },
+      { name: "ctrlKey", type: "bool" },
+      { name: "altKey", type: "bool" },
+      { name: "metaKey", type: "bool" },
+    ],
+    reply: "KeyReply",
+  },
+  {
+    name: "KeyReply",
+    dir: "rep",
+    fields: [
+      { name: "frame", type: "struct:Frame?" },
+      { name: "nav", type: "struct:NavState" },
+      { name: "editor", type: "struct:TextEditorState?" },
+    ],
+  },
+  {
+    name: "EditComposition",
+    dir: "req",
+    fields: [
+      { name: "phase", type: "enum:CompositionPhase" },
+      { name: "nodeId", type: "string" },
+      { name: "text", type: "string" },
+      { name: "start", type: "i32" },
+      { name: "length", type: "i32" },
+    ],
+    reply: "KeyReply",
+  },
+  {
+    name: "MovePointer",
+    dir: "req",
+    fields: [
+      { name: "x", type: "f64" },
+      { name: "y", type: "f64" },
+      { name: "leave", type: "bool" },
+    ],
+    reply: "MovePointerReply",
+  },
+  {
+    name: "MovePointerReply",
+    dir: "rep",
+    fields: [
+      { name: "hit", type: "struct:HitInfo" },
+      { name: "frame", type: "struct:Frame?" },
+      { name: "nav", type: "struct:NavState" },
+    ],
+  },
+  {
+    name: "InsertText",
+    dir: "req",
+    fields: [
+      { name: "nodeId", type: "string" },
+      { name: "text", type: "string" },
+    ],
+    reply: "KeyReply",
+  },
+  {
+    name: "PointerButton",
+    dir: "req",
+    fields: [
+      { name: "x", type: "f64" },
+      { name: "y", type: "f64" },
+      { name: "phase", type: "enum:PointerPhase" },
+      { name: "button", type: "u8" },
+    ],
+    reply: "KeyReply",
+  },
+  {
+    name: "Clipboard",
+    dir: "req",
+    fields: [
+      { name: "action", type: "enum:ClipboardAction" },
+      { name: "text", type: "string" },
+      { name: "modifiers", type: "u8" },
+    ],
+    reply: "ClipboardReply",
+  },
+  {
+    name: "ClipboardReply",
+    dir: "rep",
+    fields: [
+      { name: "frame", type: "struct:Frame?" },
+      { name: "nav", type: "struct:NavState" },
+      { name: "editor", type: "struct:TextEditorState?" },
+      { name: "text", type: "string?" },
+      { name: "cutId", type: "string?" },
+    ],
+  },
+  {
+    name: "FinishCut",
+    dir: "req",
+    fields: [
+      { name: "id", type: "string" },
+      { name: "written", type: "bool" },
+    ],
+    reply: "KeyReply",
+  },
+  {
+    name: "Wheel",
+    dir: "req",
+    fields: [
+      { name: "x", type: "f64" },
+      { name: "y", type: "f64" },
+      { name: "dx", type: "f64" },
+      { name: "dy", type: "f64" },
+      { name: "modifiers", type: "u8" },
+    ],
+    reply: "FrameReply",
+  },
+  {
+    name: "TouchContact",
+    dir: "req",
+    fields: [
+      { name: "pointerId", type: "u32" },
+      { name: "x", type: "f64" },
+      { name: "y", type: "f64" },
+      { name: "phase", type: "enum:TouchPhase" },
+      { name: "pressure", type: "f64" },
+    ],
+    reply: "KeyReply",
   },
 ];
 
