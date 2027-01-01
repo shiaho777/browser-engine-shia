@@ -1907,23 +1907,28 @@ interface ScrollOutput {
   packet: Buffer;
 }
 
-function clippedScrollDamage(before: readonly PaintCmd[], after: readonly PaintCmd[], dpr: number): Rect[] | undefined {
-  type Clip = { cmd: PaintCmd; parent?: Clip | undefined };
+function clippedScrollDamage(before: readonly PaintCmd[], after: readonly PaintCmd[], dpr: number,
+    delta: number, height: number): Rect[] | undefined {
+  const start = Math.max(0, -delta) * dpr;
+  const end = (height - Math.max(0, delta)) * dpr;
+  const outside = (rect: Rect) => Math.floor(rect.y * dpr) >= end || Math.ceil((rect.y + rect.height) * dpr) <= start;
+  type Clip = { cmd: PaintCmd; parent: Clip | undefined; hidden: boolean };
   const collect = (list: readonly PaintCmd[]) => {
     const draws: { cmd: PaintCmd; clip: Clip | undefined }[] = [];
     let clip: Clip | undefined;
     for (const cmd of list) {
-      if (cmd.op === "push-clip") clip = { cmd, parent: clip };
+      if (cmd.op === "push-clip") clip = { cmd, parent: clip, hidden: !!clip?.hidden || outside(cmd.rect) };
       else if (cmd.op === "pop-clip") {
         if (!clip) return;
         clip = clip.parent;
       } else if (cmd.op === "push-layer" || cmd.op === "pop-layer") return;
-      else draws.push({ cmd, clip });
+      else if (!clip?.hidden && !(cmd.op === "rect" && outside(cmd.rect))) draws.push({ cmd, clip });
     }
     return clip ? undefined : draws;
   };
   const prev = collect(before), next = collect(after);
   if (!prev || !next) return;
+  const lookahead = Math.abs(delta) * 3 >= height ? 96 : 24;
   let budget = 16 * (before.length + after.length);
   const same = (i: number, j: number) => {
     const a = prev[i], b = next[j];
@@ -1940,7 +1945,7 @@ function clippedScrollDamage(before: readonly PaintCmd[], after: readonly PaintC
   for (let i = 0, j = 0; i < prev.length || j < next.length;) {
     if (same(i, j)) { i++; j++; continue; }
     let old = i < prev.length ? 1 : 0, fresh = j < next.length ? 1 : 0;
-    if (old && fresh) for (let k = 1; k <= 24; k++) {
+    if (old && fresh) for (let k = 1; k <= lookahead && (i + k < prev.length || j + k < next.length); k++) {
       if (same(i + k, j)) { old = k; fresh = 0; break; }
       if (same(i, j + k)) { old = 0; fresh = k; break; }
       if (--budget < 0) return;
@@ -1950,7 +1955,7 @@ function clippedScrollDamage(before: readonly PaintCmd[], after: readonly PaintC
       if (old) old--; else fresh--;
       const box = paintCmdRasterBounds(item.cmd, pipelineRasterSource, dpr);
       if (!box || damages.length >= 512) return;
-      damages.push(box);
+      if (!outside(box)) damages.push(box);
     }
   }
   return damages;
@@ -1964,7 +1969,7 @@ function scrollOutput(source: ScrollSource, list: DisplayList, width: number, he
   const w = width * dpr, h = height * dpr;
   const viewport = { x: px(0), y: px(0), width: px(width), height: px(height) };
   const damages = moved.some(c => c.op === "push-clip") || list.commands.some(c => c.op === "push-clip")
-    ? clippedScrollDamage(moved, list.commands, dpr)
+    ? clippedScrollDamage(moved, list.commands, dpr, delta, height)
     : diffCommands(moved, list.commands, viewport, cmd => paintCmdRasterBounds(cmd, pipelineRasterSource, dpr), dpr).damages;
   if (!damages) return;
   const dy = delta * dpr;
@@ -3288,18 +3293,23 @@ async function stylesheetResult<T>(work: Promise<T>, timeout: number): Promise<T
   }
 }
 
-function selfContainedDocument(dom: DomTree): boolean {
+function localResourcePlan(dom: DomTree): "static" | "inline" | undefined {
+  let inline = false;
   for (const node of dom.nodes.values()) {
     if (node.kind !== "element") continue;
-    if (/^(?:script|img|image|link|object|embed|iframe|frame|source|video|audio|track|use|input|portal)$/.test(node.tag ?? "")) return false;
-    if (node.tag === "style" && node.children.some(id => /[@\\]|url\s*\(|image-set\s*\(/i.test(dom.nodes.get(id)?.text ?? ""))) return false;
+    if (node.tag === "script") {
+      if (node.attrs?.has("src") || node.attrs?.has("href") || node.attrs?.get("type")?.trim().toLowerCase() === "module") return;
+      inline = true;
+    }
+    if (/^(?:img|image|link|object|embed|iframe|frame|source|video|audio|track|use|input|portal)$/.test(node.tag ?? "")) return;
+    if (node.tag === "style" && node.children.some(id => /[@\\]|url\s*\(|image-set\s*\(/i.test(dom.nodes.get(id)?.text ?? ""))) return;
     if (!node.attrs?.size) continue;
     for (const [name, value] of node.attrs) {
       if (/^(?:on|src$|srcset$|background$|http-equiv$|poster$|xlink:href$)/i.test(name) ||
-          name === "style" && /[\\]|url\s*\(|image-set\s*\(/i.test(value)) return false;
+          name === "style" && /[\\]|url\s*\(|image-set\s*\(/i.test(value)) return;
     }
   }
-  return true;
+  return inline ? "inline" : "static";
 }
 
 async function renderHtmlEngine(
@@ -3312,6 +3322,7 @@ async function renderHtmlEngine(
     readonly loadExternalSheet?: ReturnType<typeof cacheLoader>;
     readonly resourceLoader?: ReturnType<typeof cacheLoader>;
     readonly resourceCache?: Map<string, Uint8Array> | ReadonlyMap<string, Uint8Array>;
+    readonly inlineResourcesOnly?: boolean;
     readonly documentImage?: readonly [string, Uint8Array];
     readonly images?: DocumentImages;
     readonly resourceSources?: ReadonlyMap<string, ResourceSource>;
@@ -3605,6 +3616,9 @@ async function renderHtmlEngine(
   const pumpResourceStamp = imageResourceStamp(warmImageBytes, imageFetch);
   tBoot = mark("prefetchWait", tBoot);
   if (PROFILE) console.error(`[profile] warmBytes=${warmImageBytes.size}`);
+  if (options.inlineResourcesOnly && !boot.scripts.mutations && !boot.scripts.externalUrls.length && !boot.scripts.moduleUrls.length &&
+      !boot.scripts.error && !boot.scripts.modulesEvaluated && !boot.scripts.scriptsFailed && !warmImageBytes.size && !options.documentLoadSignal?.aborted)
+    releaseIdleNetwork("inline");
   const rendered = await renderDom(
     boot.session.dom,
     url,
@@ -5183,10 +5197,12 @@ export async function loadPage(
     opts.navigationSignal?.throwIfAborted();
     for (const timing of earlyStyleTimings) if (earlyStylesheets.has(timing.name)) resourceTiming.report(timing);
     const load = cacheLoader(resourceLoad.cache, baseUrl, resourceSources, plan.elementRequests);
-    if (nativeSurface && !images && !viewer && !plan.blocking.size && !plan.elementRequests.size &&
-        !opts.embeddingDestination && selfContainedDocument(provisionalDom)) releaseIdleNetwork();
+    const local = nativeSurface && !images && !viewer && !plan.blocking.size && !plan.elementRequests.size &&
+      !opts.embeddingDestination ? localResourcePlan(provisionalDom) : undefined;
+    if (local === "static") releaseIdleNetwork();
     return await renderHtmlEngine(provisionalDom, documentUrl, viewport, {
       ...documentOpts,
+      inlineResourcesOnly: local === "inline",
       resourceTiming,
       loadExternalSheet: load,
       resourceLoader: load,
